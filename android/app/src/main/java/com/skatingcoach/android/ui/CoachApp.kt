@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -207,8 +208,10 @@ private fun PlanScreen(state: CoachUiState, vm: CoachViewModel) {
     val rows = if (recovery) state.recoveryBody?.elements.orEmpty() else state.draft.elements
     val evaluation = if (recovery) state.recoveryEvaluation else state.evaluation
     val editVersion = if (recovery) state.recoveryBody else state.draft.elements
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.candidates) { if (state.candidates.isNotEmpty()) listState.scrollToItem(0) }
     LaunchedEffect(editVersion, state.connected) { if (state.connected && rows.isNotEmpty()) { kotlinx.coroutines.delay(650); vm.evaluate(recovery) } }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(state = listState, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { ScreenHeading("02 / PROGRAM", "主编排与失误预案", "每一行都可以修改。计划时间用于判断后半程，分值由服务端核算。") }
         item {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

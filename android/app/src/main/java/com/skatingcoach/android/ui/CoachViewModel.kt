@@ -269,7 +269,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 put("completedPrefix", json.encodeToJsonElement(planBody.completedPrefix))
                 put("proposedElements", json.encodeToJsonElement(planBody.elements))
                 put("ruleSet", planBody.ruleSet ?: JsonNull)
-                put("selection", json.encodeToJsonElement(selection()))
+                put("selection", optionalSelection()?.let { json.encodeToJsonElement(it) } ?: JsonNull)
                 put("failureDescription", snapshot.recoveryDescription)
                 planBody.videoReview?.let { put("videoReview",json.encodeToJsonElement(it)) }
             }).plan
@@ -393,18 +393,19 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val elements = draft.elements.take(index) + performed + draft.elements.drop(index + 1)
         localEditVersion++
         val reference = state.value.pendingVideoReview?.let { ReviewRef(it.id,it.revision) }
-        mutableState.update { it.copy(recoveryMode = true, recoveryBody = PlanBody(elements, draft.ruleSet, description, completedPrefix = elements.take(index + 1), sourcePlanId = draft.planId, failureDescription = description, selection = selection(), videoReview = reference), recoveryFrozenCount = index + 1, recoveryDescription = description, recoverySaved = null, recoveryEvaluation = null, pendingVideoReview = null) }
+        mutableState.update { it.copy(recoveryMode = true, recoveryBody = PlanBody(elements, draft.ruleSet, description, completedPrefix = elements.take(index + 1), sourcePlanId = draft.planId, failureDescription = description, selection = optionalSelection(), videoReview = reference), recoveryFrozenCount = index + 1, recoveryDescription = description, recoverySaved = null, recoveryEvaluation = null, pendingVideoReview = null) }
         evaluate(true)
     }
     fun defaultRecovery(onChooseScenario: () -> Unit) = operation("正在确定默认失误情景") {
         val client = requireApi()
         try {
             val draft = state.value.draft
+            val sel = optionalSelection()
             val scenario = client.post<FailureScenario>("/api/v1/scoring/default-failure", buildJsonObject {
-                put("elements", json.encodeToJsonElement(draft.elements)); put("ruleSet", draft.ruleSet ?: JsonNull); put("selection", json.encodeToJsonElement(selection()))
+                put("elements", json.encodeToJsonElement(draft.elements)); put("ruleSet", draft.ruleSet ?: JsonNull); put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
             })
             localEditVersion++
-            val recovery = PlanBody(elements = scenario.completedPrefix + scenario.unchangedSuffix, ruleSet = draft.ruleSet, completedPrefix = scenario.completedPrefix, sourcePlanId = draft.planId, failureDescription = scenario.description, selection = selection())
+            val recovery = PlanBody(elements = scenario.completedPrefix + scenario.unchangedSuffix, ruleSet = draft.ruleSet, completedPrefix = scenario.completedPrefix, sourcePlanId = draft.planId, failureDescription = scenario.description, selection = sel)
             mutableState.update { it.copy(recoveryMode = true, recoveryBody = recovery, recoveryFrozenCount = scenario.completedPrefix.size, recoveryDescription = scenario.description, recoverySaved = null, recoveryEvaluation = null) }
             evaluate(true)
         } catch (e: ApiException) {
