@@ -30,6 +30,8 @@ spring:
       max-request-size: ${UPLOAD_MAX_REQUEST_SIZE:256MB}
 skating:
   dev-login-enabled: false
+  auth:
+    api-token: ${SKATING_API_TOKEN:}
   video:
     enabled: ${SKATING_RUN_LIVE_LUNA:false}
   llm:

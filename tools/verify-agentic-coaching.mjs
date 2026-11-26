@@ -9,7 +9,7 @@ const base = process.env.LIVE_API_BASE || 'http://127.0.0.1:8085/api/v1';
 
 await mkdir(outDir, { recursive: true });
 
-let token = '';
+let token = (process.env.LIVE_API_TOKEN || '').trim();
 async function api(method, endpoint, body) {
   const res = await fetch(base + endpoint, {
     method,
@@ -49,8 +49,13 @@ try {
   assert.equal(health.status, 'UP');
   assert.equal(health.modelConfigured, true, 'Cloud LLM must be configured');
 
-  const dev = await api('POST', '/dev/session', {});
-  token = dev.token;
+  if (!token) {
+    const dev = await api('POST', '/dev/session', {});
+    token = dev.token;
+  } else {
+    const me = await api('GET', '/me');
+    assert.ok(me.athleteId, 'Remote API token must authenticate');
+  }
 
   await runCheck('1. Agent-Native Competition Encyclopedia search, champions & executable RuleSet', async () => {
     const all = await api('GET', '/competitions?limit=25');

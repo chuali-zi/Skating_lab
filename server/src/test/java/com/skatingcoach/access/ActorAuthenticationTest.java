@@ -63,4 +63,14 @@ class ActorAuthenticationTest {
         request.addHeader("X-Forwarded-For", "127.0.0.1");
         assertThatThrownBy(() -> controller.create(request)).isInstanceOf(ApiException.class);
     }
+
+    @Test void configuredRemoteApiTokenAuthenticatesSafely() {
+        var shortTokenRegistry = new DevSessionRegistry("too-short-token");
+        assertThat(shortTokenRegistry.authenticate("too-short-token")).isEmpty();
+
+        String validToken = "skating-remote-bearer-token-2026-secure";
+        var registry = new DevSessionRegistry(validToken);
+        assertThat(registry.authenticate(validToken)).isPresent();
+        assertThat(registry.authenticate("wrong-token-of-similar-length-0000")).isEmpty();
+    }
 }

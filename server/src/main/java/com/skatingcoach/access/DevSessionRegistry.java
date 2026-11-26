@@ -1,5 +1,7 @@
 package com.skatingcoach.access;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -9,6 +11,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -18,9 +22,21 @@ public class DevSessionRegistry {
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
     private final Clock clock;
+    private final byte[] configuredApiTokenBytes;
 
-    public DevSessionRegistry() { this(Clock.systemUTC()); }
-    DevSessionRegistry(Clock clock) { this.clock = clock; }
+    public DevSessionRegistry() { this(Clock.systemUTC(), ""); }
+    DevSessionRegistry(Clock clock) { this(clock, ""); }
+
+    @Autowired
+    public DevSessionRegistry(@Value("${skating.auth.api-token:}") String configuredApiToken) {
+        this(Clock.systemUTC(), configuredApiToken);
+    }
+
+    DevSessionRegistry(Clock clock, String configuredApiToken) {
+        this.clock = clock;
+        String trimmed = configuredApiToken == null ? "" : configuredApiToken.strip();
+        this.configuredApiTokenBytes = trimmed.length() >= 24 ? trimmed.getBytes(StandardCharsets.UTF_8) : null;
+    }
 
     public Session create() {
         Instant now = clock.instant();
@@ -34,10 +50,16 @@ public class DevSessionRegistry {
     }
 
     public Optional<CurrentActor> authenticate(String token) {
-        Session session = sessions.get(token);
+        if (token == null || token.isBlank()) return Optional.empty();
+        String trimmed = token.strip();
+        if (configuredApiTokenBytes != null
+                && MessageDigest.isEqual(configuredApiTokenBytes, trimmed.getBytes(StandardCharsets.UTF_8))) {
+            return Optional.of(new CurrentActor(DEMO_ACTOR_ID, DEMO_ATHLETE_ID));
+        }
+        Session session = sessions.get(trimmed);
         if (session == null) return Optional.empty();
         if (!session.expiresAt().isAfter(clock.instant())) {
-            sessions.remove(token);
+            sessions.remove(trimmed);
             return Optional.empty();
         }
         return Optional.of(session.actor());
