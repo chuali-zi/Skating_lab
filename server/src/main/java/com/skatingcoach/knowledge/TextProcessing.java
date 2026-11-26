@@ -28,10 +28,10 @@ public final class TextProcessing {
         String clean=text.replace('\u0000',' ').strip();
         int start=0,part=1;
         while(start<clean.length()) {
-            int end=Math.min(start+1800,clean.length());
+            int end=Math.min(start+420,clean.length());
             if(end<clean.length()) {
                 int paragraph=clean.lastIndexOf('\n',end);
-                if(paragraph>start+600) end=paragraph;
+                if(paragraph>start+140) end=paragraph;
                 if(end>start&&Character.isHighSurrogate(clean.charAt(end-1))) end--;
             }
             String block=clean.substring(start,end).strip();

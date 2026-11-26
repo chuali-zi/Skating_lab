@@ -118,8 +118,9 @@ try {
   });
 
   await check('withdraw only the generated test document and exclude it from search', async () => {
-    await ui.find('我的资料', 'down');
-    const title = await ui.find(name);
+    await ui.tap('资料');
+    await ui.find('我的资料', 'down', 25);
+    const title = await ui.find(name, 'up', 25);
     let elements = await ui.read();
     let withdraw = elements.find(e => e.text === '撤回' && e.coordinates.y > title.coordinates.y);
     if (!withdraw) { await ui.swipe('up', 300); elements = await ui.read(); withdraw = elements.find(e => e.text === '撤回'); }

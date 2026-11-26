@@ -136,6 +136,7 @@ public class CoachingLibraryService {
         this.knowledge = knowledge;
         loadEntries(mapper, "library/coaching-knowledge-base.json");
         loadEntries(mapper, "library/coaching-blogs-and-cases.json");
+        loadEntries(mapper, "library/coaching-field-notes-and-qa.json");
         Stream.concat(expert.rules.stream(), expert.coaching.stream()).map(this::expertEntry).forEach(this::add);
         publicEntries.forEach((id, entry) -> frequencies(entry).forEach((term, tf) ->
                 postings.computeIfAbsent(term, k -> new HashMap<>()).put(id, 1 + Math.log(tf))));

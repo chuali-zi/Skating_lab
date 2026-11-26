@@ -25,7 +25,7 @@ import java.security.MessageDigest
 internal fun parsePlanTime(input: String): Double? = input.toDoubleOrNull()?.takeIf { it.isFinite() }
 
 enum class Destination(val label: String) { PREPARE("准备"), PLAN("编排"), KNOWLEDGE("资料"), MEMORY("档案") }
-data class Candidate(val title: String, val body: PlanBody, val kind: String = "MAIN", val rationale: String = "", val evidenceIds: Set<String> = emptySet())
+data class Candidate(val title: String, val body: PlanBody, val kind: String = "MAIN", val rationale: String = "", val evidenceIds: Set<String> = emptySet(), val evaluation: Evaluation? = null)
 data class CoachUiState(
     val destination: Destination = Destination.PREPARE,
     val recoveryMode: Boolean = false,
@@ -33,15 +33,18 @@ data class CoachUiState(
     val connected: Boolean = false,
     val displayName: String = "",
     val busy: String? = null,
+    val agentTrace: List<String> = emptyList(),
     val error: String? = null,
     val notice: String? = null,
     val draft: LocalDraft = LocalDraft(),
     val catalog: List<JumpOption> = emptyList(),
+    val competitions: List<CompetitionSummary> = emptyList(),
     val plans: List<PlanView> = emptyList(),
     val evaluation: Evaluation? = null,
     val evaluating: Boolean = false,
     val memories: List<MemoryItem> = emptyList(),
     val memorySource: MemorySource? = null,
+    val selectedEvidence: SearchHit? = null,
     val knowledge: List<KnowledgeItem> = emptyList(),
     val professionalSources: List<ProfessionalSource> = emptyList(),
     val knowledgeDetail: KnowledgeDetail? = null,
@@ -90,6 +93,27 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun clearError() { mutableState.update { it.copy(error = null) } }
     fun closeKnowledgeDetail() { mutableState.update { it.copy(knowledgeDetail = null) } }
     fun closeMemorySource() { mutableState.update { it.copy(memorySource = null) } }
+    fun openEvidence(evidence: SearchHit) { mutableState.update { it.copy(selectedEvidence = evidence) } }
+    fun closeEvidence() { mutableState.update { it.copy(selectedEvidence = null) } }
+
+    fun selectCompetition(item: CompetitionSummary) {
+        val togglingOff = state.value.draft.competition == item.name || state.value.draft.competition == item.key
+        if (togglingOff) {
+            changeDraft { it.copy(competition = "", ruleSet = null) }
+            return
+        }
+        changeDraft { it.copy(competition = item.name) }
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching {
+                val detail = client.get<JsonObject>("/api/v1/competitions/${Uri.encode(item.key)}")
+                val rules = detail["executableRuleSet"] ?: detail["ruleSet"]
+                if (rules != null && rules !is JsonNull) {
+                    changeDraft { if (it.competition == item.name) it.copy(ruleSet = rules) else it }
+                }
+            }
+        }
+    }
 
     private fun changeDraft(transform: (LocalDraft) -> LocalDraft) {
         val previous = state.value.draft
@@ -139,7 +163,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             val wasInvalidated = state.value.draft.contextInvalidated
             changeDraft { it.copy(title = plan.title, elements = plan.body.elements, situation = plan.body.notes, planId = plan.id, planRevision = plan.revision, ruleSet = plan.body.ruleSet, contextInvalidated = plan.contextInvalidated, selectedSingles = plan.body.selection?.selectedSingles?.toSet() ?: it.selectedSingles, selectedCombinations = plan.body.selection?.selectedCombinations?.toSet() ?: it.selectedCombinations) }
             if (wasInvalidated || plan.contextInvalidated) undoDraft = null
-            mutableState.update { it.copy(destination = Destination.PLAN, recoveryMode = false, explanation = plan.body.notes, recoveryBody = null, recoverySaved = null) }
+            mutableState.update { it.copy(destination = Destination.PLAN, recoveryMode = false, explanation = "", recoveryBody = null, recoverySaved = null) }
         }
         evaluate(plan.kind == "RECOVERY")
     }
@@ -178,25 +202,32 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val memories = client.get<MemoryEnvelope>("/api/v1/memory")
         val knowledge = client.get<KnowledgeEnvelope>("/api/v1/knowledge")
         val catalog = client.get<ProfessionalCatalog>("/api/v1/knowledge/catalog")
+        val competitions = runCatching { client.get<CompetitionSearchEnvelope>("/api/v1/competitions?limit=10").items }.getOrDefault(emptyList())
         val revoked = privacyEpoch != null && privacyEpoch != memories.privacyEpoch
         if (revoked) undoDraft = null
         privacyEpoch = memories.privacyEpoch
         mutableState.update {
             val invalidated = plans.firstOrNull { plan -> plan.id == it.draft.planId }?.contextInvalidated ?: it.draft.contextInvalidated
             it.copy(plans = plans, memories = memories.items, knowledge = knowledge.items, professionalSources = catalog.items,
+                competitions = competitions,
                 draft = it.draft.copy(contextInvalidated = invalidated),
                 explanation = if (revoked || invalidated) "" else it.explanation,
                 candidates = if (revoked || invalidated) emptyList() else it.candidates,
                 recommendationEvidence = if (revoked || invalidated) emptyList() else it.recommendationEvidence,
                 memorySource = if (revoked) null else it.memorySource,
+                selectedEvidence = if (revoked) null else it.selectedEvidence,
                 knowledgeDetail = if (revoked) null else it.knowledgeDetail,
                 searchResult = if (revoked) null else it.searchResult,
             )
         }
     }
 
-    private fun body() = PlanBody(state.value.draft.elements, state.value.draft.ruleSet, state.value.draft.situation, selection = selection())
+    private fun body() = PlanBody(state.value.draft.elements, state.value.draft.ruleSet, state.value.draft.situation, selection = optionalSelection())
     private fun selection() = Selection(state.value.draft.selectedSingles.toList(), state.value.draft.selectedCombinations.toList())
+    private fun optionalSelection(): Selection? {
+        val d = state.value.draft
+        return if (d.selectedSingles.isEmpty() && d.selectedCombinations.isEmpty()) null else selection()
+    }
     fun evaluate(recovery: Boolean = false) {
         val client = api ?: return
         val version = localEditVersion
@@ -204,11 +235,12 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.update { it.copy(evaluating = true) }
         viewModelScope.launch {
             try {
+                val sel = optionalSelection()
                 val payload = buildJsonObject {
                     put(if (recovery) "proposedElements" else "elements", json.encodeToJsonElement(planBody.elements))
                     if (recovery) put("completedPrefix", json.encodeToJsonElement(planBody.completedPrefix))
                     put("ruleSet", planBody.ruleSet ?: JsonNull)
-                    put("selection", json.encodeToJsonElement(selection()))
+                    put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
                 }
                 val result = if (recovery) client.post<RecoveryEvaluation>("/api/v1/scoring/recovery", payload).evaluation else client.post<Evaluation>("/api/v1/scoring/evaluate", payload)
                 if (version == localEditVersion) mutableState.update { if (recovery) it.copy(recoveryEvaluation = result) else it.copy(evaluation = result) }
@@ -256,7 +288,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val session = conversationId ?: error("请重新连接服务")
         val snapshot = state.value
         if (recovery) check(snapshot.draft.planId != null) { "请先保存主编排，再分析与它关联的失误预案。" }
-        mutableState.update { it.copy(explanation = "", candidates = emptyList(), recommendationEvidence = emptyList()) }
+        mutableState.update { it.copy(explanation = "", candidates = emptyList(), recommendationEvidence = emptyList(), agentTrace = emptyList()) }
         val prompt = buildString {
             appendLine("请为我生成可编辑的跳跃编排与解释，考虑能力、偏好和疲劳，不仅追求 BV。")
             appendLine("已选单跳（可用而非必须）：${snapshot.draft.selectedSingles.joinToString()}。")
@@ -265,11 +297,12 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             appendLine("我的说明：${snapshot.draft.situation}")
             if (recovery) appendLine("失误情景：${snapshot.recoveryDescription}。实际已完成前缀：${json.encodeToString(snapshot.recoveryBody?.elements?.take(snapshot.recoveryFrozenCount))}。保持已发生动作不变，仅调整剩余部分。")
         }
+        val sel = optionalSelection()
         val run = client.post<RecommendationRun>("/api/v1/recommendations", buildJsonObject {
             put("requestId", UUID.randomUUID().toString()); put("sessionId", session); put("prompt", prompt)
             snapshot.draft.planId?.let { put("planId", it) }
             put("competitionKey", snapshot.draft.competition)
-            put("selection", json.encodeToJsonElement(selection()))
+            sel?.let { put("selection", json.encodeToJsonElement(it)) }
             if (recovery) {
                 put("completedPrefix", json.encodeToJsonElement(snapshot.recoveryBody?.completedPrefix.orEmpty()))
                 snapshot.recoveryBody?.videoReview?.let { put("videoReview",json.encodeToJsonElement(it)) }
@@ -287,10 +320,21 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         var run = initial
         prefs.edit().putString("$draftStorageKey.recommendation", run.id).apply()
         mutableState.update { it.copy(runId = run.id) }
-        repeat(30) {
+        repeat(150) {
             if (run.status !in setOf("PENDING", "RUNNING", "QUEUED")) return@repeat
             delay(1000)
             run = requireApi().get("/api/v1/recommendations/${run.id}")
+            val prog = run.progress?.jsonObject
+            val label = prog?.get("stageLabel")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val steps = prog?.get("steps")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+            if (label != null || steps.isNotEmpty()) {
+                val busyText = when {
+                    label == null -> state.value.busy
+                    label.startsWith("正在") -> label
+                    else -> "正在$label"
+                }
+                mutableState.update { it.copy(busy = busyText, agentTrace = steps) }
+            }
         }
         if (run.status == "PROVIDER_UNAVAILABLE") {
             if (run.errorCode == "PROVIDER_NOT_CONFIGURED") error("服务端尚未配置云端模型，资料和草稿已保留。配置后可以重新生成。")
@@ -307,6 +351,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         }
         check(run.status == "SUCCEEDED") { "服务返回了尚未完成的分析状态，请稍后重新查看。" }
         val result = run.result?.jsonObject
+        val traceFromResult = result?.get("agentSummary")?.jsonObject?.get("steps")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
         val explanation = buildString {
             append(result?.get("explanation")?.jsonPrimitive?.contentOrNull.orEmpty())
             result?.get("unknowns")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.distinct()?.forEach { append("\n待核 · ").append(it) }
@@ -315,13 +360,15 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val candidate = element.jsonObject
                 val candidateBody = candidate["body"] ?: buildJsonObject { put("elements", candidate["elements"] ?: JsonArray(emptyList())); put("ruleSet", result["ruleSet"] ?: JsonNull) }
+                val candEval = candidate["evaluation"]?.let { runCatching { json.decodeFromJsonElement<Evaluation>(it) }.getOrNull() }
                 Candidate(candidate["title"]?.jsonPrimitive?.contentOrNull ?: "建议方案", json.decodeFromJsonElement<PlanBody>(candidateBody),
                     candidate["kind"]?.jsonPrimitive?.contentOrNull ?: "MAIN", candidate["rationale"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    candidate["evidenceIds"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet().orEmpty())
+                    candidate["evidenceIds"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet().orEmpty(),
+                    candEval)
             }.getOrNull()
         }.orEmpty()
         val evidence = result?.get("evidence")?.let { runCatching { json.decodeFromJsonElement<List<SearchHit>>(it) }.getOrDefault(emptyList()) }.orEmpty()
-        mutableState.update { it.copy(explanation = explanation.ifBlank { "分析已完成，服务端没有返回说明。" }, candidates = candidates, recommendationEvidence = evidence, destination = Destination.PLAN) }
+        mutableState.update { it.copy(explanation = explanation.ifBlank { "分析已完成，服务端没有返回说明。" }, candidates = candidates, recommendationEvidence = evidence, agentTrace = traceFromResult.ifEmpty { it.agentTrace }, destination = Destination.PLAN) }
     }
 
     fun useCandidate(candidate: Candidate) {

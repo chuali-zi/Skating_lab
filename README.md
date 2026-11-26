@@ -14,7 +14,7 @@
 - [个性化记忆设计](docs/personal-memory-design.md)：每位选手的长期档案、当前情境、来源、自动更新、冲突、纠正与遗忘。
 - [知识库与混合检索设计](docs/knowledge-rag-design.md)：文档入库、规则版本、结构化查询、RAG、原文展开、引用与知识管理。
 
-**当前产品以 2026-11-14 的手绘需求、后续用户修正和 PRD v0.8 为准。首版用户端是原生 Android。** 手机负责交互，Java 服务负责计算、检索、外部模型调用和结果核验。服务端结合已有模型、花滑知识库及每位选手的档案形成建议。本机已联调 GLM-5.3 编排和 OpenAI gpt-6-luna 视频帧观察。中文 BGE 检索模型在服务端 CPU 运行。
+**当前产品以 2026-11-14 的手绘需求、后续用户修正和 PRD v0.8 为准。首版用户端是原生 Android。** 手机负责交互，Java 服务负责多轮工具调用教练 Agent（`CoachingAgent`）、容错方案归一化（`ResilientPlanNormalizer`）、确定性计分沙盒、赛事百科检索、花滑知识库混合检索（TF-IDF + 本地 512d BGE + RRF）和每位选手的专属档案记忆。本机已联调 GLM-5.3 与 OpenAI `gpt-6-luna` 多轮 Agent 编排及视频帧观察。中文 BGE 检索模型在服务端 CPU 运行。
 
 三份架构文档记录 v0.1 目标设计。Android、Java 服务、计算、数据库和知识处理的早期实现见[11 月 14 日记录](docs/implementation-status-2026-11-14.md)。当前规则知识、真实比赛裁判表核对、手机复核和云端编排验证见[专家知识与验收](docs/expert-knowledge-research.md)。产品以主编排编辑和失误预案为核心。
 
@@ -41,10 +41,12 @@ Windows PowerShell 7、Docker Desktop 和完整 JDK 17 就绪后：
 
 ~~~powershell
 .\scripts\install-expert-embedding.ps1
+# 使用 GLM Coding Plan（读取 GLM_API_KEY）或 OpenAI（读取 OPENAI_API_KEY）启动多轮教练 Agent：
 .\scripts\start-server.ps1 -GlmCodingPlan -VideoObservations
+# 或：.\scripts\start-server.ps1 -OpenAiAgent -VideoObservations
 ~~~
 
-Windows 已设置 `GLM_API_KEY` 时，可用 `scripts/start-server.ps1 -GlmCodingPlan` 启动本机真实模型开发联调；密钥仅从环境读取，具体行为和适用范围见[服务端说明](server/README.md)。
+Windows 已设置 `GLM_API_KEY` 或 `OPENAI_API_KEY` 时，可用 `scripts/start-server.ps1 -GlmCodingPlan` 或 `scripts/start-server.ps1 -OpenAiAgent` 启动本机真实模型开发联调，并用 `node tools/verify-agentic-coaching.mjs` 验证多轮工具检索、沙盒试算与自我反思闭环；密钥仅从环境读取，具体行为和适用范围见[服务端说明](server/README.md)。
 
 2026-11-15 的 GLM 实际调用、个人记忆/知识验证和 Android 端到端结果见 [真实模型联调记录](docs/glm-live-validation-2026-11-15.md)。它验证开发链路，不代替教练盲评或真实运动员效果评估。
 

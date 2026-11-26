@@ -28,19 +28,23 @@ Spring Boot 从进程环境读取以下变量，**不会自动读取仓库根目
 | `LLM_API_KEY` / `LLM_MODEL` | 仅服务端保存的提供商配置 |
 | `LLM_TIMEOUT_SECONDS` | 单次模型调用超时，默认 90 秒 |
 
-Windows 本机使用已存在的 `GLM_API_KEY` 做 GLM Coding Plan 开发联调时，在仓库根目录运行：
+Windows 本机使用已存在的 `GLM_API_KEY` 或 `OPENAI_API_KEY` 做真实模型开发联调时，在仓库根目录运行：
 
 ```powershell
+# GLM Coding Plan（默认 glm-5.3，可用 -GlmModel 指定）
 .\scripts\start-server.ps1 -GlmCodingPlan
-# 已完成构建时可以加 -SkipBuild；模型默认 glm-5.3，可用 -GlmModel 显式选择。
-# 已有服务占用 8080 时，可加 -Port 8081 启动独立验证实例。
+
+# 或 OpenAI 多轮教练 Agent（默认 gpt-6-luna，可用 -OpenAiModel 指定）
+.\scripts\start-server.ps1 -OpenAiAgent
+
+# 已完成构建时可以加 -SkipBuild；已有服务占用 8080 时，可加 -Port 8081 启动独立验证实例。
 ```
 
-脚本先完成构建，再按 Process → User → Machine 顺序读取密钥，仅注入当前服务进程；不会回显、写入 `.env` 或修改 Windows 持久环境。端点为 `https://open.bigmodel.cn/api/coding/paas/v4/chat/completions`，单次请求超时 180 秒。服务退出后恢复原进程的 LLM 环境。没有该开关时，仍遵循原有 `LLM_*` 配置。
+脚本先完成构建，再按 Process → User → Machine 顺序读取密钥，仅注入当前服务进程；不会回显、写入 `.env` 或修改 Windows 持久环境。GLM 端点为 `https://open.bigmodel.cn/api/coding/paas/v4/chat/completions`（自动关闭长耗时隐式思考以加速多轮 Function Calling），OpenAI 端点为 `https://api.openai.com/v1/chat/completions`。服务退出后恢复原进程的 LLM 环境。没有上述开关时，仍遵循原有 `LLM_*` 配置。
 
 官方说明 Coding Plan 限定支持的工具和产品环境，自建产品应使用标准 API 服务；这里的显式开关用于本机开发联调，不作为生产服务默认配置。[套餐适用说明](https://docs.bigmodel.cn/cn/coding-plan/faq)、[端点说明](https://docs.bigmodel.cn/cn/coding-plan/tool/others)
 
-真实模型联调在服务启动后执行 `node tools/live-model-smoke.mjs`，会产生实际云端调用和合成开发数据；报告在 Git 忽略的 `tmp/glm-live/`。测试通过本机服务访问模型，不读取密钥。不要与其他修改同一开发选手资料的测试并行执行，以免正确触发上下文过期。
+真实模型联调在服务启动后执行 `node tools/verify-agentic-coaching.mjs`（验证多轮教练 Agent、赛事百科检索、知识库混合检索、沙盒试算、自我反思与冻结前缀补救）或 `node tools/live-model-smoke.mjs`，会产生实际云端调用和合成开发数据；报告在 Git 忽略的 `tmp/`。测试通过本机服务访问模型，不读取密钥。不要与其他修改同一开发选手资料的测试并行执行，以免正确触发上下文过期。
 
 测试另一个本机端口时，先设置 `$env:LIVE_API_BASE='http://127.0.0.1:8081/api/v1'`。Android 实测脚本为 `node tools/mobile-testing/live-coach.mjs`，使用相同变量，并需先建立对应端口的 `adb reverse tcp:8081 tcp:8081`。
 
@@ -72,7 +76,9 @@ Windows 本机使用已存在的 `GLM_API_KEY` 做 GLM Coding Plan 开发联调�
 | `POST /scoring/recovery`、`POST /scoring/compare` | 冻结前缀检查、方案差异和 BV 对比 |
 | `POST /scoring/default-failure` | 可确定时选择最高 BV 连跳的默认失误情景；不存在时 404 |
 | `POST /recommendations` | 保存推荐任务；包含 `requestId/sessionId/prompt`，可带 `planId/competitionKey/completedPrefix/selection`（兼容旧 `ruleBundleId` 字段） |
-| `GET /recommendations/{id}` | 查询结果，按需续跑排队或租约已过期的任务 |
+| `GET /recommendations/{id}` | 查询结果与实时 Agent 阶段轨迹（`progress`），按需续跑排队或租约已过期的任务 |
+| `GET /competitions`、`GET /competitions/{key}` | Agent 原生赛事百科检索引擎（49 项国际/国内/青少年/考级/成年组赛事、116 条历届冠军与裁判表基准、114 套参考跳跃布局及可执行 `ruleSet`） |
+| `GET /knowledge/library`、`GET /knowledge/library/{id}` | Agent 原生花滑知识库混合检索引擎（267 条技术力学、连跳构造、体能节奏、教练博客、临场补救手册、冠军案例与问答 + 选手私有 RAG 文档） |
 | GET /knowledge/expert/catalog | 当前官方比赛范围、版本、有效期、指纹、来源和数量 |
 | GET /knowledge/expert?q=…&competitionKey=… | 查已核规则或训练研究，可附 revision 及重复的 sources 参数。返回回答、条件、来源、页码和匹配／冲突／过期／资料不足状态 |
 | GET /assets/video-jobs | 当前运动员的最近 50 个任务、启用状态和视频规格 |
@@ -90,11 +96,11 @@ Windows 本机使用已存在的 `GLM_API_KEY` 做 GLM Coding Plan 开发联调�
 
 推荐任务持久化到 PostgreSQL，状态为 `QUEUED → RUNNING → SUCCEEDED`，或 `PROVIDER_UNAVAILABLE/FAILED/STALE/REDACTED`。后台执行池使用数据库租约和结束时的租约检查；进程重启后，客户端继续查询即可恢复排队/过期任务。当前尚未实现无人查询时自动扫描所有选手队列的独立调度器。
 
-执行流程：保存输入 → 提取个人记录 → 构建知识与个人上下文 → 调用云端模型 → 验证输出结构、证据引用和动作 → 使用服务端规则快照计算 → 检查上下文及方案版本 → 发布结果。网络调用发生在数据库事务之外。
+执行流程（`CoachingAgent` 多轮闭环）：保存输入 → 提取个人记忆记录 → 启动支持最高 6 轮工具调用的教练 Agent（按需调用 `query_athlete_memory`、`search_competitions`、`get_competition_details`、`search_skating_knowledge`、`read_knowledge_entry`、`evaluate_candidate_plan`）→ 在服务端确定性计分沙盒试算候选编排并自我反思是否贴合选手体能/稳定性/失误情景 → 通过 `ResilientPlanNormalizer` 容错归一化 JSON、动作编号、时间戳、冻结前缀与引用（自动剥离幻觉引用而不粗暴丢弃有效编排，必要时从沙盒试算历史兜底救援）→ 检查上下文及方案版本 → 发布结果与完整实时轨迹（`progress`）。网络调用发生在数据库事务之外。
 
-没有模型配置时，输入仍保存，任务明确返回 `PROVIDER_UNAVAILABLE`。没有可执行比赛规则快照时，模型可依据已读原文提出带未知项的候选，但精确评分保持未知。模型自行输出的规则、评分和未经授权的引用不会作为权威结果。
+没有模型配置时，输入仍保存，任务明确返回 `PROVIDER_UNAVAILABLE`。没有显式传入规则快照但命中赛事百科时，自动加载该赛事可执行 `RuleSet`；确无可执行规则快照时，模型可依据已读资料提出带未知项的候选，精确评分保持未知。模型自行输出的分值和未核验引用不会覆盖服务端权威计分器。
 
-LLM 的候选可按结构、证据引用、选择范围或冻结前缀错误修复一次，全程通过同一套服务端检查。成功结果记录 validationAttempts 和 repairReasons。文字编排通过 LanguageModelGateway 使用 chat-completions 接口，采样图像通过独立的 Responses 接口处理。推荐和失误预案可携带 videoReview，其中 id、revision 必须对应当前选手主动选择的有效复核记录。模型自行给出的分值不进入计分器。[专家知识、研究与验收](../docs/expert-knowledge-research.md)
+文字编排通过 `LanguageModelGateway` 使用原生 `tools` 多轮 chat-completions 接口（对不支持工具循环的测试桩自动兼容旧单轮验证流），采样图像通过独立的 Responses 接口处理。推荐和失误预案可携带 `videoReview`，其中 `id`、`revision` 必须对应当前选手主动选择的有效复核记录。[专家知识、研究与验收](../docs/expert-knowledge-research.md)
 
 用户更正、撤回或遗忘导致版本失效时，旧任务不能重新发布；已生成结果再次读取也检查上下文版本。保存的历史方案通过 `contextInvalidated` 提醒来源发生变化，并阻止直接作为推荐或预案基线；读取清理后的新版本、明确重新保存当前编排后才能继续。方案 JSON 通过类型投影去除未知嵌套字段，避免产生不受来源管理的私人证据副本。恢复方案的已发生前缀在保存后冻结，纠正实际情景应创建新预案。
 

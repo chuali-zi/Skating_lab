@@ -111,6 +111,22 @@ public class ExpertCorpus {
     public boolean applicableScope(String scope) {
         return scope!=null && Set.of(SCOPE,LABEL,revision()).contains(scope.strip());
     }
+    public Map<String,BigDecimal> verifiedBaseValues() {
+        Map<String,BigDecimal> values=new LinkedHashMap<>();
+        for(var fact:pack.facts) {
+            if(fact.key.startsWith("bv.")) values.put(fact.key.substring(3),new BigDecimal(fact.value.asText()));
+        }
+        return Collections.unmodifiableMap(values);
+    }
+    public Optional<Evidence> findPublicEvidence(UUID id) {
+        return id==null?Optional.empty():Optional.ofNullable(byId.get(id));
+    }
+    public List<Evidence> publicPassages() {
+        List<Evidence> out=new ArrayList<>(rules.size()+coaching.size());
+        for(var p:rules) out.add(p.evidence);
+        for(var p:coaching) out.add(p.evidence);
+        return Collections.unmodifiableList(out);
+    }
     private static <T> T read(ObjectMapper mapper,String file,TypeReference<T> type) throws IOException {
         try(var in=new ClassPathResource("expert/"+file).getInputStream()) { return mapper.readValue(in,type); }
     }

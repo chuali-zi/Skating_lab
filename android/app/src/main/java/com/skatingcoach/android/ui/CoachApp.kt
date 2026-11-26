@@ -50,7 +50,14 @@ fun CoachApp(vm: CoachViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     var showConnection by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    BackHandler(enabled = state.destination != Destination.PREPARE) { vm.destination(Destination.PREPARE) }
+    BackHandler(enabled = state.destination != Destination.PREPARE || state.knowledgeDetail != null || state.memorySource != null || state.selectedEvidence != null) {
+        when {
+            state.selectedEvidence != null -> vm.closeEvidence()
+            state.knowledgeDetail != null -> vm.closeKnowledgeDetail()
+            state.memorySource != null -> vm.closeMemorySource()
+            else -> vm.destination(Destination.PREPARE)
+        }
+    }
     LaunchedEffect(state.notice) { state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() } }
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -81,7 +88,10 @@ fun CoachApp(vm: CoachViewModel) {
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (state.busy != null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(state.busy.orEmpty(), Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                Text(state.busy.orEmpty(), Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (state.agentTrace.isNotEmpty()) {
+                    Text(state.agentTrace.last(), Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             state.error?.let { message ->
                 Surface(color = MaterialTheme.colorScheme.errorContainer) {
@@ -110,6 +120,16 @@ fun CoachApp(vm: CoachViewModel) {
                 Text("这条记忆的来源", style = MaterialTheme.typography.headlineSmall)
                 Text(source.createdAt.take(19).replace('T', ' '), style = MaterialTheme.typography.labelMedium)
                 Text(source.content, style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+    state.selectedEvidence?.let { ev ->
+        ModalBottomSheet(onDismissRequest = vm::closeEvidence) {
+            Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(ev.title, style = MaterialTheme.typography.headlineSmall)
+                if (ev.locator.isNotBlank()) Text(ev.locator, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(ev.text.ifBlank { "已核参考条目，详见官方规则或赛事档案。" }, style = MaterialTheme.typography.bodyLarge)
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -160,8 +180,15 @@ private fun PrepareScreen(state: CoachUiState, vm: CoachViewModel, onConnect: ()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { state.draft.selectedCombinations.forEach { combo -> InputChip(selected = true, onClick = { vm.toggleCombination(combo) }, label = { Text(combo) }, trailingIcon = { Icon(Icons.Outlined.Close, "移除$combo", Modifier.size(16.dp)) }) } }
         }
         item { OutlinedTextField(state.draft.situation, vm::updateSituation, Modifier.fillMaxWidth(), minLines = 4, label = { Text("说说你的状态与想法") }, placeholder = { Text("例如：3S 比较稳，后半程容易累，这场先求稳。") }, supportingText = { Text("可以说偏好、训练经历、临时状态，不需要填写成功率。") }) }
-        item { OutlinedTextField(state.draft.competition, vm::updateCompetition, Modifier.fillMaxWidth(), label = { Text("比赛或训练情境") }, placeholder = { Text("比赛名称、组别，或直接描述这次练习") }, supportingText = { Text("规则文件和截图可在「资料」中上传。") }) }
-        item { FilterChip(selected = state.draft.competition == ISU_SCOPE_LABEL, onClick = { vm.updateCompetition(if (state.draft.competition == ISU_SCOPE_LABEL) "" else ISU_SCOPE_LABEL) }, label = { Text(ISU_SCOPE_LABEL) }) }
+        item { OutlinedTextField(state.draft.competition, vm::updateCompetition, Modifier.fillMaxWidth(), label = { Text("比赛或训练情境") }, placeholder = { Text("比赛名称、组别，或直接描述这次练习") }, supportingText = { Text("点选下方赛事可自动匹配规则参数，也可自由填写。") }) }
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilterChip(selected = state.draft.competition == ISU_SCOPE_LABEL, onClick = { vm.updateCompetition(if (state.draft.competition == ISU_SCOPE_LABEL) "" else ISU_SCOPE_LABEL) }, label = { Text(ISU_SCOPE_LABEL) })
+                state.competitions.filterNot { it.name == ISU_SCOPE_LABEL }.take(6).forEach { comp ->
+                    FilterChip(selected = state.draft.competition == comp.name || state.draft.competition == comp.key, onClick = { vm.selectCompetition(comp) }, label = { Text(comp.name) })
+                }
+            }
+        }
         item { Button(onClick = { vm.recommend() }, enabled = state.busy == null, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("结合我的情况生成编排") } }
         if (state.runId != null) item { OutlinedButton(onClick = vm::resumeRun, enabled = state.busy == null, modifier = Modifier.fillMaxWidth()) { Text("查看最近一次分析") } }
         item { TextButton(onClick = vm::newPlan) { Text("从空白方案开始编写") } }
@@ -199,10 +226,21 @@ private fun PlanScreen(state: CoachUiState, vm: CoachViewModel) {
         item { ScoreSummary(evaluation, state.evaluating) }
         if (state.explanation.isNotBlank()) item { OutlinedCard { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("建议依据", style = MaterialTheme.typography.titleMedium); Text(state.explanation) } } }
         items(state.candidates) { candidate -> OutlinedCard { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(candidate.title, style = MaterialTheme.typography.titleMedium)
-            Text(candidate.body.elements.joinToString(" → ") { it.jumps.joinToString("+") })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(candidate.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                val bvText = candidate.evaluation?.let { ev ->
+                    if (ev.scoreComplete && ev.evaluatedTotal != null) "BV ${formatBv(ev.evaluatedTotal)}"
+                    else if (ev.knownSubtotal > 0.0) "参考 ${formatBv(ev.knownSubtotal)}"
+                    else null
+                }
+                if (bvText != null) Text(bvText, style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
+            }
+            Text(candidate.body.elements.joinToString(" → ") { el ->
+                val t = el.plannedStartSeconds?.let { "@${it.toInt()}s" }.orEmpty()
+                "${el.jumps.joinToString("+")}$t"
+            })
             if (candidate.rationale.isNotBlank()) Text(candidate.rationale, style = MaterialTheme.typography.bodyMedium)
-            state.recommendationEvidence.filter { it.id in candidate.evidenceIds }.forEach { EvidenceButton(it,vm) }
+            state.recommendationEvidence.filter { it.id in candidate.evidenceIds }.take(4).forEach { EvidenceButton(it,vm) }
             OutlinedButton(onClick = { vm.useCandidate(candidate) }) { Text(if (candidate.kind == "RECOVERY") "使用这份预案" else "使用这份方案") }
         } } }
         if(state.candidates.all { it.evidenceIds.isEmpty() } && state.recommendationEvidence.isNotEmpty()) {
@@ -241,14 +279,19 @@ private fun PlanScreen(state: CoachUiState, vm: CoachViewModel) {
 @Composable
 private fun EvidenceButton(evidence: SearchHit,vm: CoachViewModel) {
     val links=LocalUriHandler.current
+    val displayLabel = if (evidence.locator.startsWith("memory:")) {
+        val snippet = evidence.text.lineSequence().firstOrNull().orEmpty().take(24)
+        if (snippet.isNotBlank()) "${evidence.title} · $snippet" else evidence.title
+    } else "${evidence.title} · ${evidence.locator}"
     TextButton(onClick = {
         when {
             evidence.sourceKind in setOf("official_rule","coaching_research") && evidence.sourceUrl?.startsWith("https://") == true -> links.openUri(evidence.sourceUrl)
             evidence.sourceKind == "reviewed_video" -> vm.openVideo(evidence.sourceId)
             evidence.sourceKind.startsWith("personal_") -> vm.readMemorySource(evidence.id)
-            else -> vm.readKnowledge(evidence.sourceId)
+            evidence.sourceKind in setOf("user_document", "private_rule") -> vm.readKnowledge(evidence.sourceId)
+            else -> vm.openEvidence(evidence)
         }
-    }) { Icon(Icons.Outlined.Description,null,Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("${evidence.title} · ${evidence.locator}") }
+    }) { Icon(Icons.Outlined.Description,null,Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(displayLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 private fun planTimeText(seconds: Double?): String =
@@ -368,7 +411,7 @@ private fun MemoryScreen(state: CoachUiState, vm: CoachViewModel) {
         item { OutlinedTextField(newStatement, { newStatement = it }, Modifier.fillMaxWidth(), minLines = 3, label = { Text("补充一条希望长期记住的信息") }, placeholder = { Text("例如：我更喜欢前半程安排 3S+3T。") }) }
         item { FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Button(onClick = { vm.addMemory(newStatement) }, enabled = state.busy == null && newStatement.isNotBlank()) { Text("记住这条描述") }; TextButton(onClick = vm::refresh, enabled = state.busy == null) { Text("刷新档案") } } }
         if (state.memories.isEmpty()) item { EmptyPanel("档案会随着你的反馈逐渐形成", "没有记录不代表没有能力。当前状态也可以直接在「准备」中告诉系统。") }
-        items(state.memories, key = { it.id }) { item -> OutlinedCard {
+        items(state.memories.asReversed(), key = { it.id }) { item -> OutlinedCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(item.statement, style = MaterialTheme.typography.bodyLarge)
                 Text("${sourceLabel(item.evidenceKind)} · ${scopeLabel(item.scopeType)} · ${statusLabel(item.status)}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
@@ -423,7 +466,8 @@ private fun ScoreSummary(evaluation: Evaluation?, evaluating: Boolean) {
         Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("跳跃基础分 · BV", style = MaterialTheme.typography.labelLarge)
-                Text(when { evaluating -> "服务端正在核算"; evaluation == null -> "编辑后从服务端更新"; !evaluation.scoreComplete -> "规则或时间仍有待核实内容"; !evaluation.checksComplete -> "分值已计算，部分条件仍待核对"; evaluation.hasViolations -> "存在需调整的规则条件"; else -> "按当前规则版本计算" }, style = MaterialTheme.typography.bodySmall)
+                val subNote = if (evaluation != null && !evaluation.scoreComplete && evaluation.knownSubtotal > 0.0) "（已知动作小计 ${formatBv(evaluation.knownSubtotal)}）" else ""
+                Text(when { evaluating -> "服务端正在核算"; evaluation == null -> "编辑后从服务端更新"; !evaluation.scoreComplete -> "规则或时间仍有待核实内容$subNote"; !evaluation.checksComplete -> "分值已计算，部分条件仍待核对"; evaluation.hasViolations -> "存在需调整的规则条件"; else -> "按当前规则版本计算" }, style = MaterialTheme.typography.bodySmall)
             }
             Text(if (evaluation?.scoreComplete == true) evaluation.evaluatedTotal?.let(::formatBv) ?: "待核算" else "待核算", style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
         }

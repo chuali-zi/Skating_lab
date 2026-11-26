@@ -1,8 +1,10 @@
 param(
     [switch]$SkipBuild,
     [switch]$GlmCodingPlan,
+    [switch]$OpenAiAgent,
     [switch]$VideoObservations,
     [string]$GlmModel = 'glm-5.3',
+    [string]$OpenAiModel = 'gpt-6-luna',
     [ValidateRange(0,65535)][int]$Port = 0
 )
 $ErrorActionPreference = 'Stop'
@@ -75,6 +77,30 @@ try {
         $glmKey = $null
         $modelEnvironment.Clear()
         Write-Output "GLM Coding Plan development connection configured: $GlmModel (key not displayed or saved)."
+    }
+    if ($OpenAiAgent) {
+        $oaKey = $null
+        foreach ($scope in @('Process', 'User', 'Machine')) {
+            $oaKey = [Environment]::GetEnvironmentVariable('OPENAI_API_KEY', $scope)
+            if (-not [string]::IsNullOrWhiteSpace($oaKey)) { break }
+        }
+        if ([string]::IsNullOrWhiteSpace($oaKey)) { throw 'OPENAI_API_KEY was not found in Process, User or Machine environment.' }
+        $oaEndpoint = if ($env:OPENAI_CHAT_ENDPOINT) { $env:OPENAI_CHAT_ENDPOINT } else { 'https://api.openai.com/v1/chat/completions' }
+        $modelEnvironment = @{
+            LLM_ENDPOINT = $oaEndpoint
+            LLM_API_KEY = $oaKey
+            LLM_MODEL = $OpenAiModel
+            LLM_TIMEOUT_SECONDS = '150'
+            LLM_JSON_MODE = 'true'
+            LLM_MAX_OUTPUT_TOKENS = '16384'
+        }
+        foreach ($name in $modelEnvironment.Keys) {
+            $previousModelEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $modelEnvironment[$name], 'Process')
+        }
+        $oaKey = $null
+        $modelEnvironment.Clear()
+        Write-Output "OpenAI Agent connection configured: $OpenAiModel (key not displayed or saved)."
     }
     & (Join-Path $env:JAVA_HOME 'bin/java.exe') -jar $runtimeJar
     if ($LASTEXITCODE -ne 0) { throw 'Server exited with an error.' }

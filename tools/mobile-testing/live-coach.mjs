@@ -60,6 +60,7 @@ try {
     await ui.fill('说说你的状态与想法', `${name} 本次合成开发测试：今天2A和2T比较稳定，90秒后容易疲惫。我希望将来学3A，但现在不会。请只用2A、2T给出两种各三组跳跃的训练安排及计划时间，说明不同取舍，不提供未经核实的正式分数。`);
     await ui.find('比赛或训练情境'); await ui.fill('比赛或训练情境', name);
     await go('结合我的情况生成编排');
+    await new Promise(resolve => setTimeout(resolve, 1200));
     const generationStarted = Date.now();
     let progressAt = generationStarted;
     const deadline = Date.now() + 650_000;
@@ -71,6 +72,10 @@ try {
       if (Date.now() - progressAt >= 30_000) { console.log(`Android waiting for cloud result: ${Math.round((Date.now() - generationStarted) / 1000)}s`); progressAt = Date.now(); }
       const busy = screen.some(e => e.text?.startsWith('正在'));
       if (!busy) {
+        await new Promise(resolve => setTimeout(resolve, 600));
+        const recheck = await ui.read();
+        if (recheck.some(e => e.text === '主编排与失误预案')) { completed = true; break; }
+        if (recheck.some(e => e.text?.startsWith('正在'))) continue;
         await ui.find('查看最近一次分析');
         await capture('live-coach-pending');
         if (restartPending && !restarted) {
@@ -82,6 +87,9 @@ try {
           await capture('live-coach-restored-after-restart');
           restarted = true;
         }
+        const beforeResume = await ui.read();
+        if (beforeResume.some(e => e.text === '主编排与失误预案')) { completed = true; break; }
+        if (beforeResume.some(e => e.text?.startsWith('正在'))) continue;
         await ui.tap('查看最近一次分析');
         resumed = true;
       }

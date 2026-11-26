@@ -33,7 +33,11 @@ data class SavedRecovery(val plan: PlanView, val evaluation: Evaluation)
 @Serializable
 data class FailureScenario(val elementId: String, val position: Int, val plannedElementKey: String, val completedPrefix: List<PlanElement>, val unchangedSuffix: List<PlanElement>, val description: String)
 @Serializable
-data class RecommendationRun(val id: String, val status: String, val result: JsonElement? = null, val errorCode: String? = null)
+data class RecommendationRun(val id: String, val status: String, val result: JsonElement? = null, val errorCode: String? = null, val progress: JsonElement? = null)
+@Serializable
+data class CompetitionSummary(val key: String, val name: String, val series: String = "", val discipline: String = "", val level: String = "", val programType: String = "", val durationSeconds: Int? = null, val secondHalfStartSeconds: Int? = null, val ruleSummary: String = "")
+@Serializable
+data class CompetitionSearchEnvelope(val items: List<CompetitionSummary> = emptyList())
 @Serializable
 data class MemoryItem(val id: String, val kind: String = "", val subjectKey: String = "", val statement: String, val scopeType: String = "global", val scopeId: String? = null, val evidenceKind: String = "user_report", val status: String = "active", val revision: Long = 1, val sourceId: String? = null, val observedAt: String? = null, val validUntil: String? = null)
 @Serializable
