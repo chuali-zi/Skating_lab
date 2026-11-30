@@ -18,9 +18,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.io.ByteArrayInputStream;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -234,6 +240,42 @@ class KnowledgeMemoryIntegrationTest {
         assertThat(source.sourceKind()).isEqualTo("user_document");
         assertThat(knowledge.unresolved(alice,null)).contains("blank scope upload：queued");
         assertThat(knowledge.unresolved(bob,null)).isEmpty();
+    }
+    @Test void concurrentUploadRetryReturnsTheSameSourceAndRemovesItsExtraFile(
+            @TempDir Path directory) throws Exception {
+        var isolatedStorage=spy(new SourceStorage(directory.toString()));
+        var service=new KnowledgeService(jdbc,tenant,isolatedStorage,embeddings,memory);
+        byte[] bytes="training evidence".getBytes(StandardCharsets.UTF_8);
+        var slowInput=new ByteArrayInputStream(bytes);
+        var fileStored=new CountDownLatch(1);
+        var resume=new CountDownLatch(1);
+        doAnswer(call->{
+            Object object=call.callRealMethod();
+            fileStored.countDown();
+            if(!resume.await(10,TimeUnit.SECONDS))throw new AssertionError("Upload did not resume");
+            return object;
+        }).when(isolatedStorage).put(same(slowInput));
+        var pool=Executors.newSingleThreadExecutor();
+        String requestId=UUID.randomUUID().toString();
+        try {
+            var slow=pool.submit(()->service.upload(alice,"Training","text/plain",null,requestId,slowInput));
+            assertThat(fileStored.await(10,TimeUnit.SECONDS)).isTrue();
+            var winner=service.upload(alice,"Training","text/plain",null,requestId,new ByteArrayInputStream(bytes));
+            resume.countDown();
+            assertThat(slow.get(10,TimeUnit.SECONDS).id()).isEqualTo(winner.id());
+            try(var files=Files.list(directory)) {
+                assertThat(files.toList()).hasSize(1);
+            }
+            String key=tenant.read(alice,()->jdbc.queryForObject(
+                    "select storage_key from knowledge_source where id=?",String.class,winner.id()));
+            assertThat(Files.readAllBytes(directory.resolve(key))).isEqualTo(bytes);
+            service.delete(alice,winner.id());
+            assertThatThrownBy(()->service.upload(alice,"Training","text/plain",null,requestId,new ByteArrayInputStream(bytes)))
+                    .isInstanceOfSatisfying(ApiException.class,e->assertThat(e.code()).isEqualTo("SOURCE_DELETED"));
+        } finally {
+            resume.countDown();
+            pool.shutdownNow();
+        }
     }
     @Test void explicitNaturalCorrectionSupersedesAndForgettingTraversesItsSources() {
         var old=memory.create(alice,new MemoryModels.Create("3Lz was unstable","capability","jump:3Lz","global",null,"old"));

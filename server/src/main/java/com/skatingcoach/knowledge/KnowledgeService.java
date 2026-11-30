@@ -65,12 +65,19 @@ public class KnowledgeService {
     }
     public Source upload(CurrentActor actor,String title,String mediaType,String competition,String requestId,String sourceUrl,InputStream input)throws IOException {
         String scope=competitionKey(competition);
-        Source existing=tenant.read(actor,()->findRequest(actor,requestId));
-        if(existing!=null){input.close();return existing;}
-        SourceStorage.Stored object=storage.put(input);
+        SourceStorage.Stored object;
+        try(input) {
+            Source existing=tenant.read(actor,()->findRequest(actor,requestId));
+            if(existing!=null)return existing;
+            object=storage.put(input);
+        }
+        UUID id=UUID.randomUUID();
+        Source saved;
         try {
-            return tenant.write(actor,()-> {
-                UUID id=UUID.randomUUID();
+            saved=tenant.write(actor,()-> {
+                // The athlete write lock serializes retries that streamed their files concurrently.
+                Source duplicate=findRequest(actor,requestId);
+                if(duplicate!=null)return duplicate;
                 jdbc.update("""
                     insert into knowledge_source(id,athlete_id,actor_id,family_id,title,source_kind,competition_key,status,request_id,storage_key,media_type,content_hash,source_url)
                     values(?,?,?,?,?,?,?,'queued',?,?,?,?,?)
@@ -79,6 +86,8 @@ public class KnowledgeService {
                 enqueue(actor,id);bump(actor);return getInside(id);
             });
         } catch(RuntimeException e){storage.delete(object.key());throw e;}
+        if(!id.equals(saved.id()))storage.delete(object.key());
+        return saved;
     }
     public Map<String,Object> delete(CurrentActor actor,UUID id) {
         String key=tenant.write(actor,()-> {

@@ -41,7 +41,12 @@ if (!($devices | Where-Object { $_ -match "^$serial\s+device$" })) {
 }
 $deadline = (Get-Date).AddMinutes(3)
 do {
-    $boot = & $adb -s $serial shell getprop sys.boot_completed 2>$null
+    # During cold boot the serial can be absent or offline for several polls.
+    # Windows PowerShell otherwise promotes adb's redirected stderr to a terminating error.
+    $boot = & {
+        $ErrorActionPreference = 'Continue'
+        & $adb -s $serial shell getprop sys.boot_completed 2>$null
+    }
     if ($boot -eq '1') { break }
     if ((Get-Date) -gt $deadline) { throw 'Emulator did not boot within three minutes. Inspect tmp/mobile-testing/emulator.*.log.' }
     Start-Sleep -Seconds 2
