@@ -83,6 +83,24 @@ class KnowledgeMemoryIntegrationTest {
         return knowledge.createText(actor,new KnowledgeModels.TextInput("Test source",text,null,competition,UUID.randomUUID().toString(),null));
     }
 
+    @Test void retryingAPlanCreationReturnsTheCommittedPlanWithinTheAthleteScope() throws Exception {
+        var body = mapper.readTree("{\"elements\":[]}");
+        var mainInput = new PlanInput("Main", Kind.MAIN, body, null, UUID.randomUUID());
+        var main = plans.create(alice, mainInput);
+        assertThat(plans.create(alice, mainInput).id()).isEqualTo(main.id());
+        assertThat(plans.create(bob, mainInput).id()).isNotEqualTo(main.id());
+        var recoveryInput = mapper.readValue("""
+                {"expectedRevision":1,"title":"Recovery","completedPrefix":[],"proposedElements":[],
+                 "failureDescription":"手工编排 · 无后续跳跃","notes":"开场漏接第二跳","requestId":"%s"}
+                """.formatted(UUID.randomUUID()), RecoveryInput.class);
+        var recovery = plans.recovery(alice, main.id(), recoveryInput);
+        plans.update(alice, main.id(), new PlanInput("Renamed", Kind.MAIN, body, main.revision()));
+        var replay = plans.recovery(alice, main.id(), recoveryInput);
+        assertThat(replay.plan().id()).isEqualTo(recovery.plan().id());
+        assertThat(replay.plan().body().path("notes").asText()).isEqualTo("开场漏接第二跳");
+        assertThat(plans.list(alice)).hasSize(2);
+    }
+
     @Test void savedRecoveryCanBeEditedWhenFrozenTimeHasTheSameValue() throws Exception {
         var main = plans.create(alice, new PlanInput("Main", Kind.MAIN, mapper.readTree("""
                 {"elements":[{"id":"first","type":"COMBINATION","jumps":["3S","2T"],"plannedStartSeconds":30}]}

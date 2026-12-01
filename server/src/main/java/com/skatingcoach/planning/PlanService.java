@@ -44,16 +44,34 @@ public class PlanService {
     public PlanView get(CurrentActor actor, UUID id) { return tenant.read(actor, () -> require(actor, id)); }
 
     public PlanView create(CurrentActor actor, PlanInput input) {
-        return tenant.write(actor, () -> insert(actor, input));
+        return tenant.write(actor, () -> {
+            PlanView existing = createdByRequest(actor, input.requestId(), input.kind());
+            return existing != null ? existing : insert(actor, input);
+        });
+    }
+
+    // All create paths hold TenantJdbc's athlete write lock through lookup and insert.
+    private PlanView createdByRequest(CurrentActor actor, UUID requestId, Kind kind) {
+        if (requestId == null) return null;
+        var rows = jdbc.query("SELECT * FROM saved_plan WHERE athlete_id=? AND request_id=?",
+                this::map, actor.athleteId(), requestId);
+        if (rows.isEmpty()) return null;
+        var plan = rows.get(0);
+        if (plan.kind() != kind) throw requestConflict();
+        return plan;
+    }
+
+    private ApiException requestConflict() {
+        return new ApiException(HttpStatus.CONFLICT, "PLAN_REQUEST_CONFLICT", "该请求编号已用于其他方案。");
     }
 
     private PlanView insert(CurrentActor actor, PlanInput input) {
         JsonNode body = validateBody(actor, input.kind(), input.body());
         UUID id = UUID.randomUUID();
         return jdbc.queryForObject("""
-                INSERT INTO saved_plan(id,athlete_id,title,kind,revision,body,created_at,updated_at)
-                VALUES (?,?,?,?,1,?::jsonb,now(),now()) RETURNING *
-                """, this::map, id, actor.athleteId(), input.title(), input.kind().name(), json(body));
+                INSERT INTO saved_plan(id,athlete_id,title,kind,revision,body,request_id,created_at,updated_at)
+                VALUES (?,?,?,?,1,?::jsonb,?,now(),now()) RETURNING *
+                """, this::map, id, actor.athleteId(), input.title(), input.kind().name(), json(body), input.requestId());
     }
 
     public PlanView update(CurrentActor actor, UUID id, PlanInput input) {
@@ -85,6 +103,15 @@ public class PlanService {
     public RecoveryView recovery(CurrentActor actor, UUID id, RecoveryInput input) {
         return tenant.write(actor, () -> {
             PlanView original = require(actor, id);
+            PlanView existing = createdByRequest(actor, input.requestId(), Kind.RECOVERY);
+            if (existing != null) {
+                if (!id.toString().equals(existing.body().path("sourcePlanId").asText())) throw requestConflict();
+                requireCurrentContext(existing);
+                ObjectNode saved = existing.body().deepCopy();
+                saved.set("proposedElements", saved.get("elements"));
+                var request = mapper.convertValue(saved, ScoringModels.RecoveryRequest.class);
+                return new RecoveryView(existing, scoring.evaluateRecovery(request).evaluation());
+            }
             if (original.revision() != input.expectedRevision()) throw stale();
             requireCurrentContext(original);
             var recovery = scoring.evaluateRecovery(new ScoringModels.RecoveryRequest(input.completedPrefix(),
@@ -99,8 +126,9 @@ public class PlanService {
             if(input.videoReview()!=null) body.set("videoReview",mapper.valueToTree(input.videoReview()));
             body.put("sourcePlanRevision", original.revision());
             body.put("failureDescription", input.failureDescription() == null ? "" : input.failureDescription());
+            if (input.notes() != null) body.put("notes", input.notes());
             String title = input.title() == null || input.title().isBlank() ? original.title() + " · 失误预案" : input.title();
-            PlanView saved = insert(actor, new PlanInput(title, Kind.RECOVERY, body, null));
+            PlanView saved = insert(actor, new PlanInput(title, Kind.RECOVERY, body, null, input.requestId()));
             return new RecoveryView(saved, recovery.evaluation());
         });
     }
