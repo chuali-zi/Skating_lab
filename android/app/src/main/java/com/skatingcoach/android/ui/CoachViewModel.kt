@@ -8,11 +8,13 @@ import androidx.lifecycle.viewModelScope
 import com.skatingcoach.android.BuildConfig
 import com.skatingcoach.android.data.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -175,7 +177,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun connect(baseUrl: String, token: String) = operation("正在连接服务") {
         val parsed = Uri.parse(baseUrl.trim())
         require(parsed.scheme == "https" || (BuildConfig.DEBUG && parsed.scheme == "http" && parsed.host in setOf("127.0.0.1", "localhost", "10.0.2.2"))) { "请输入 HTTPS 服务地址；开发版支持本机转发地址。" }
-        val client = CoachApi(baseUrl)
+        val client = withContext(Dispatchers.IO) { CoachApi(baseUrl) }
         val identity = if (token.isNotBlank()) { client.token = token.trim(); client.get<ActorIdentity>("/api/v1/me") } else {
             check(BuildConfig.DEBUG) { "请提供服务访问凭据。" }
             val session = client.post<DevSession>("/api/v1/dev/session")
