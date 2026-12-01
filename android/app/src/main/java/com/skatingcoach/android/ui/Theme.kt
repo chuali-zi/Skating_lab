@@ -2,42 +2,271 @@ package com.skatingcoach.android.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
 
+@Immutable
+data class SkatingExtendedColors(
+    val iceAccent: Color,
+    val iceAccentSoft: Color,
+    val iceDivider: Color,
+    val validGreen: Color,
+    val validGreenSoft: Color,
+    val amber: Color,
+    val amberSoft: Color,
+    val rose: Color,
+    val roseSoft: Color,
+    val frozenBg: Color,
+    val frozenBorder: Color,
+    val cardBorder: Color,
+    val navBarBg: Color,
+    val rev4: Color,
+    val rev3: Color,
+    val rev2: Color,
+    val rev1: Color,
+)
+
+private val LightExtendedColors = SkatingExtendedColors(
+    iceAccent = Color(0xFF0284C7),
+    iceAccentSoft = Color(0xFFE0F2FE),
+    iceDivider = Color(0xFF0EA5E9),
+    validGreen = Color(0xFF059669),
+    validGreenSoft = Color(0xFFECFDF5),
+    amber = Color(0xFFD97706),
+    amberSoft = Color(0xFFFEF3C7),
+    rose = Color(0xFFDC2626),
+    roseSoft = Color(0xFFFEF2F2),
+    frozenBg = Color(0xFFEEF2F6),
+    frozenBorder = Color(0xFFCBD5E1),
+    cardBorder = Color(0xFFE2E8F0),
+    navBarBg = Color(0xFFFFFFFF),
+    rev4 = Color(0xFF6D28D9),
+    rev3 = Color(0xFF0369A1),
+    rev2 = Color(0xFF0D9488),
+    rev1 = Color(0xFF64748B),
+)
+
+private val DarkExtendedColors = SkatingExtendedColors(
+    iceAccent = Color(0xFF38BDF8),
+    iceAccentSoft = Color(0xFF0C2D48),
+    iceDivider = Color(0xFF38BDF8),
+    validGreen = Color(0xFF34D399),
+    validGreenSoft = Color(0xFF064E3B),
+    amber = Color(0xFFFBBF24),
+    amberSoft = Color(0xFF451A03),
+    rose = Color(0xFFF87171),
+    roseSoft = Color(0xFF450A0A),
+    frozenBg = Color(0xFF162032),
+    frozenBorder = Color(0xFF2D3C54),
+    cardBorder = Color(0xFF1E2D44),
+    navBarBg = Color(0xFF111A2B),
+    rev4 = Color(0xFFA78BFA),
+    rev3 = Color(0xFF38BDF8),
+    rev2 = Color(0xFF2DD4BF),
+    rev1 = Color(0xFF94A3B8),
+)
+
+val LocalSkatingColors = staticCompositionLocalOf { LightExtendedColors }
+
+/**
+ * Full Material 3 color schemes explicitly overriding EVERY surfaceContainer role
+ * so NavigationBar, ModalBottomSheet, and Dialogs never fall back to M3 default lavender.
+ */
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF185D67), onPrimary = Color.White,
-    primaryContainer = Color(0xFFD8EEF0), onPrimaryContainer = Color(0xFF133E46),
-    secondary = Color(0xFF52657A), secondaryContainer = Color(0xFFE3EAF2),
-    background = Color(0xFFF7F8F6), surface = Color(0xFFFCFDFC),
-    surfaceVariant = Color(0xFFE9EFED), onSurface = Color(0xFF172A30), onSurfaceVariant = Color(0xFF4B5F64),
-    outline = Color(0xFF718285), outlineVariant = Color(0xFFD0DCDA),
+    primary = Color(0xFF0F2C4C),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE0F2FE),
+    onPrimaryContainer = Color(0xFF0C4A6E),
+    secondary = Color(0xFF334155),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE8EEF5),
+    onSecondaryContainer = Color(0xFF1E293B),
+    tertiary = Color(0xFF0284C7),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFE0F2FE),
+    onTertiaryContainer = Color(0xFF075985),
+    background = Color(0xFFF4F7FA),
+    onBackground = Color(0xFF0F172A),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFEDF2F7),
+    onSurfaceVariant = Color(0xFF64748B),
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainer = Color(0xFFFFFFFF),
+    surfaceContainerHigh = Color(0xFFF1F5F9),
+    surfaceContainerHighest = Color(0xFFE2E8F0),
+    outline = Color(0xFFCBD5E1),
+    outlineVariant = Color(0xFFE2E8F0),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEF2F2),
+    onErrorContainer = Color(0xFF991B1B),
 )
+
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF9DD2D8), onPrimary = Color(0xFF06363D),
-    primaryContainer = Color(0xFF224E56), onPrimaryContainer = Color(0xFFD8EEF0),
-    secondary = Color(0xFFB9CADD), secondaryContainer = Color(0xFF34485D),
-    background = Color(0xFF101C20), surface = Color(0xFF152328),
-    surfaceVariant = Color(0xFF27393F), onSurface = Color(0xFFE0ECEC), onSurfaceVariant = Color(0xFFB9CBCC),
-    outline = Color(0xFF819A9D), outlineVariant = Color(0xFF3C555B),
+    primary = Color(0xFF38BDF8),
+    onPrimary = Color(0xFF082F49),
+    primaryContainer = Color(0xFF0C3352),
+    onPrimaryContainer = Color(0xFFBAE6FD),
+    secondary = Color(0xFF94A3B8),
+    onSecondary = Color(0xFF0F172A),
+    secondaryContainer = Color(0xFF1E293B),
+    onSecondaryContainer = Color(0xFFE2E8F0),
+    tertiary = Color(0xFF38BDF8),
+    onTertiary = Color(0xFF082F49),
+    tertiaryContainer = Color(0xFF0C2D48),
+    onTertiaryContainer = Color(0xFFE0F2FE),
+    background = Color(0xFF0B1220),
+    onBackground = Color(0xFFF1F5F9),
+    surface = Color(0xFF131D2E),
+    onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFF1B283D),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color(0xFF0E1624),
+    surfaceContainerLow = Color(0xFF131D2E),
+    surfaceContainer = Color(0xFF111A2B),
+    surfaceContainerHigh = Color(0xFF1B283D),
+    surfaceContainerHighest = Color(0xFF263754),
+    outline = Color(0xFF334155),
+    outlineVariant = Color(0xFF1E2D44),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF450A0A),
+    onErrorContainer = Color(0xFFFECACA),
 )
+
 private val AppTypography = Typography(
-    headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 40.sp),
-    headlineSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, lineHeight = 34.sp),
-    titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 28.sp),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 26.sp),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 23.sp),
-    labelLarge = TextStyle(fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+    displaySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.5).sp,
+        fontFeatureSettings = "tnum",
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 31.sp,
+        letterSpacing = (-0.3).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 27.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        lineHeight = 23.sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.sp,
+        lineHeight = 14.sp,
+    ),
 )
+
+private val AppShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp),
+)
+
+val TabularNumStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontFeatureSettings = "tnum",
+)
+
+object SkatingThemeTokens {
+    val colors: SkatingExtendedColors
+        @Composable get() = LocalSkatingColors.current
+}
 
 @Composable
-fun SkatingTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors, typography = AppTypography, content = content)
+fun SkatingTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit,
+) {
+    val colorScheme = if (darkTheme) DarkColors else LightColors
+    val extended = if (darkTheme) DarkExtendedColors else LightExtendedColors
+    CompositionLocalProvider(LocalSkatingColors provides extended) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = AppTypography,
+            shapes = AppShapes,
+            content = content,
+        )
+    }
 }

@@ -23,7 +23,15 @@ public class CoachContextService {
         List<Evidence> evidence=new ArrayList<>();StringBuilder text=new StringBuilder();
         text.append("个人记录（自述、候选与客观观察必须区分；不把目标当已掌握能力）：\n");
         for(var item:snapshot.items()) {
-            evidence.add(new Evidence(item.id(),item.sourceId(),"个人记录："+item.kind(),item.statement(),
+            String kindLabel = switch (Objects.toString(item.kind(), "")) {
+                case "capability" -> "能力";
+                case "preference" -> "偏好";
+                case "goal" -> "目标";
+                case "state" -> "状态";
+                case "note" -> "笔记";
+                default -> "档案";
+            };
+            evidence.add(new Evidence(item.id(),item.sourceId(),"个人档案 · "+kindLabel,item.statement(),
                     "memory:"+item.id(),null,item.revision(),"personal_"+item.evidenceKind()));
             text.append("[").append(item.id()).append("] ").append(item.statement()).append(" | ")
                     .append(item.evidenceKind()).append(" | ").append(item.status()).append(" | ")

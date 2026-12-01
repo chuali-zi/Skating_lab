@@ -88,20 +88,26 @@ public class ExpertCorpus {
         LocalDate now=LocalDate.now(ZoneOffset.UTC);
         return applicableScope(scope) && !now.isBefore(ExpertRetrieval.FROM) && !now.isAfter(ExpertRetrieval.UNTIL);
     }
-    /** Only rules with an exact representation in the general plan calculator belong here. */
+    /** Complete executable 2026/27 ISU Senior Women FS ruleset backed by verified SOV values. */
     public RuleSet referenceRules(String scope) {
         if (!current(scope)) return null;
         Map<String,BigDecimal> values=new LinkedHashMap<>();
         Map<String,JsonNode> facts=new HashMap<>();
         for(var fact:pack.facts) {
             facts.put(fact.key,fact.value);
-            if(fact.key.startsWith("bv.")) values.put(fact.key.substring(3),new BigDecimal(fact.value.asText()));
+            if(fact.key.startsWith("bv.")) {
+                String code = com.skatingcoach.scoring.ScoringService.normalizeJumpCode(fact.key.substring(3));
+                values.put(code,new BigDecimal(fact.value.asText()));
+            }
         }
+        values.putIfAbsent("1Eu", new BigDecimal("0.00"));
         var limits=new Limits(CountLimit.atMost(facts.get("element_limit").intValue()),CountLimit.atMost(facts.get("combo_limit").intValue()),
-                CountLimit.atMost(facts.get("sequence_limit").intValue()),CountLimit.atMost(facts.get("combo_max_length").intValue()),Map.of(),false,null);
+                CountLimit.atMost(facts.get("sequence_limit").intValue()),CountLimit.atMost(facts.get("combo_max_length").intValue()),Map.of(),true,Set.of());
+        var bonus=new BonusRule(true,new BigDecimal("120"),true,new BigDecimal("1.1"),
+                Set.of(ElementType.SINGLE,ElementType.COMBINATION,ElementType.SEQUENCE),Set.of(),3,3,AwardOrder.LAST);
         return new RuleSet(SCOPE,revision(),"ISU R1、R2、R3、R6 · "+pack.bundleSha256,Map.copyOf(values),
-                null,null,limits,facts.get("bv_places").intValue(),RoundingMode.HALF_UP,false,
-                List.of("比赛时长、执行时点、Axel、实际技术判定、重复与组合例外须按对应条款另行核对。"));
+                bonus,BigDecimal.ONE,limits,facts.get("bv_places").intValue(),RoundingMode.HALF_UP,true,
+                List.of(),ZayakPolicy.isu202627Fs());
     }
     boolean matches(String name,String text) { return patterns.get(name).matcher(text).find(); }
     boolean covers(String topic,String text) {

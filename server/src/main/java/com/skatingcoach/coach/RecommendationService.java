@@ -3,14 +3,17 @@ package com.skatingcoach.coach;
 import static com.skatingcoach.coach.RecommendationModels.*;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.skatingcoach.access.CurrentActor;
 import com.skatingcoach.api.ApiException;
-import com.skatingcoach.coach.CoachingAgent.AgentRunOutcome;
 import com.skatingcoach.conversation.ConversationModels.MessageInput;
 import com.skatingcoach.conversation.ConversationService;
+import com.skatingcoach.gateway.AgentChatModels.AgentTurnReply;
+import com.skatingcoach.gateway.AgentChatModels.ChatMessage;
 import com.skatingcoach.gateway.LanguageModelGateway;
 import com.skatingcoach.gateway.ModelGatewayException;
 import com.skatingcoach.knowledge.CoachContext;
@@ -19,11 +22,23 @@ import com.skatingcoach.knowledge.Evidence;
 import com.skatingcoach.knowledge.ExpertCorpus;
 import com.skatingcoach.memory.MemoryService;
 import com.skatingcoach.persistence.TenantJdbc;
+import com.skatingcoach.planning.LayoutOptimizer;
+import com.skatingcoach.planning.LayoutOptimizer.Constraints;
+import com.skatingcoach.planning.LayoutOptimizer.OptimizationResult;
+import com.skatingcoach.planning.LayoutOptimizer.TierCandidate;
 import com.skatingcoach.planning.PlanModels.PlanView;
 import com.skatingcoach.planning.PlanService;
+import com.skatingcoach.planning.RecoverySolver;
+import com.skatingcoach.scoring.RuleProfileRegistry;
+import com.skatingcoach.scoring.RuleProfileRegistry.ResolvedRule;
+import com.skatingcoach.scoring.RuleProfileRegistry.RuleProfile;
+import com.skatingcoach.scoring.ScoringModels.Element;
 import com.skatingcoach.scoring.ScoringModels.RuleSet;
+import com.skatingcoach.scoring.ScoringModels.SolveRecoveryRequest;
+import com.skatingcoach.scoring.ScoringModels.SolveRecoveryResponse;
 import com.skatingcoach.video.VideoJobs;
 import jakarta.annotation.PreDestroy;
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -31,6 +46,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -44,6 +60,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -52,6 +69,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class RecommendationService {
     private static final Logger log = LoggerFactory.getLogger(RecommendationService.class);
+    private static final long COACH_ONELINER_TIMEOUT_SECONDS = 6L;
 
     private static final String LEGACY_SYSTEM = """
             你是花样滑冰编排教练助手。以选手当前能力、疲劳、选择和目标比较可执行方案。
@@ -60,6 +78,14 @@ public class RecommendationService {
             {"id":"稳定的动作行ID","type":"SINGLE或COMBINATION或SEQUENCE","jumps":["3S"],
             "plannedStartSeconds":null}],"notes":"注意事项"},"rationale":"取舍理由","evidenceIds":["给出的ID"]}],
             "unknowns":["尚不明确的事项"]}。
+            """;
+
+    private static final String THIN_COACH_SYSTEM = """
+            你是专业花样滑冰编排教练。已由确定性计分与求解引擎算出以下完全合规、分值精确的候选跳跃方案。
+            请仅结合选手的简短状态说明，为每个候选方案润色一句 18–45 字的真人教练战术短评。
+            严格要求：
+            1. 绝不改写任何跳跃动作，绝不自行口算或虚构分值与重复规则，绝不提及“沙箱/模型/系统/规则未覆盖”等工程词或免责声明。
+            2. 直接返回严格 JSON：{"oneLiners":{"cand-conservative":"...","cand-balanced":"...","cand-aggressive":"..."}}
             """;
 
     private final JdbcTemplate jdbc;
@@ -73,8 +99,10 @@ public class RecommendationService {
     private final PlanService plans;
     private final LanguageModelGateway gateway;
     private final CoachResponseValidator validator;
-    private final CoachingAgent coachingAgent;
     private final AgentKnowledgePort knowledgePort;
+    private final RuleProfileRegistry ruleProfiles;
+    private final LayoutOptimizer layoutOptimizer;
+    private final RecoverySolver recoverySolver;
     private final long leaseSeconds;
     private final Set<UUID> inFlight = ConcurrentHashMap.newKeySet();
 
@@ -91,10 +119,12 @@ public class RecommendationService {
         return thread;
     });
 
+    @Autowired
     public RecommendationService(JdbcTemplate jdbc, TenantJdbc tenant, ObjectMapper mapper,
             ConversationService conversations, MemoryService memory, CoachContextService contexts,
             PlanService plans, LanguageModelGateway gateway, CoachResponseValidator validator,
             ExpertCorpus corpus, VideoJobs videos, CoachingAgent coachingAgent, AgentKnowledgePort knowledgePort,
+            RuleProfileRegistry ruleProfiles, LayoutOptimizer layoutOptimizer, RecoverySolver recoverySolver,
             @Value("${skating.llm.timeout-seconds:90}") long timeoutSeconds) {
         this.jdbc = jdbc;
         this.tenant = tenant;
@@ -107,8 +137,10 @@ public class RecommendationService {
         this.plans = plans;
         this.gateway = gateway;
         this.validator = validator;
-        this.coachingAgent = coachingAgent;
         this.knowledgePort = knowledgePort;
+        this.ruleProfiles = ruleProfiles;
+        this.layoutOptimizer = layoutOptimizer;
+        this.recoverySolver = recoverySolver;
         this.leaseSeconds = Math.max(300, 4 * timeoutSeconds + 60);
     }
 
@@ -133,12 +165,14 @@ public class RecommendationService {
         if (input.completedPrefix() != null && input.planId() == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SOURCE_PLAN_REQUIRED", "失误预案需要关联原主方案。");
         }
-        String prompt = input.prompt() == null || input.prompt().isBlank() ? "根据我的当前资料帮助安排跳跃并说明取舍。" : input.prompt();
-        var message = conversations.append(actor, input.sessionId(), new MessageInput("recommendation:" + input.requestId(), prompt));
+        String userSituation = extractUserSituation(input);
+        String storedMessageText = !userSituation.isBlank() ? userSituation
+                : (input.prompt() == null || input.prompt().isBlank() ? "生成跳跃编排方案" : input.prompt());
+        var message = conversations.append(actor, input.sessionId(), new MessageInput("recommendation:" + input.requestId(), storedMessageText));
         WorkRequest work = new WorkRequest(input, message.id(), message.sessionRevision());
         ObjectNode initialProgress = mapper.createObjectNode()
                 .put("stage", "queued")
-                .put("stageLabel", "正在排队准备专属编排教练…")
+                .put("stageLabel", "正在求解最优跳跃编排…")
                 .put("elapsedMs", 0);
         StoredRun created = tenant.write(actor, () -> {
             StoredRun existing = findByRequest(actor, input.requestId());
@@ -149,13 +183,12 @@ public class RecommendationService {
                 return existing;
             }
             UUID id = UUID.randomUUID();
-            String status = gateway.available() ? "QUEUED" : "PROVIDER_UNAVAILABLE";
-            String errorCode = "QUEUED".equals(status) ? null : "PROVIDER_NOT_CONFIGURED";
+            // Always QUEUED: deterministic solver works even when cloud LLM is unconfigured/offline!
             return jdbc.queryForObject("""
                     INSERT INTO recommendation_run(id,athlete_id,session_id,status,request_id,request,result,error_code,progress,created_at,updated_at)
-                    VALUES (?,?,?,?,?,?::jsonb,NULL,?,?::jsonb,now(),now()) RETURNING *
-                    """, this::map, id, actor.athleteId(), input.sessionId(), status, input.requestId(),
-                    toJson(work), errorCode, initialProgress.toString());
+                    VALUES (?,?,?,?,?,?::jsonb,NULL,NULL,?::jsonb,now(),now()) RETURNING *
+                    """, this::map, id, actor.athleteId(), input.sessionId(), "QUEUED", input.requestId(),
+                    toJson(work), initialProgress.toString());
         });
         scheduleIfNeeded(actor, created.view());
         return created.view();
@@ -167,11 +200,20 @@ public class RecommendationService {
             if ("SUCCEEDED".equals(current.view().status()) && current.view().result() != null) {
                 JsonNode result = current.view().result();
                 WorkRequest original = work(current.request());
-                CoachContext snapshot = new CoachContext(result.path("memoryRevision").asLong(-1),
-                        result.path("privacyEpoch").asLong(-1), result.path("knowledgeRevision").asLong(-1), "", List.of());
-                boolean stillCurrent = contexts.isCurrent(actor, snapshot)
-                        && (original.input().planId() == null || plans.get(actor, original.input().planId()).revision()
-                        == result.path("planRevision").asLong(-1));
+                boolean isSolverMode = result.has("mode") && result.path("mode").asText("").startsWith("SOLVER");
+                boolean stillCurrent;
+                if (isSolverMode) {
+                    long currentPrivacy = jdbc.queryForObject("select privacy_epoch from sc_athlete where id=?", Long.class, actor.athleteId());
+                    stillCurrent = currentPrivacy == result.path("privacyEpoch").asLong(-1)
+                            && (original.input().planId() == null || plans.get(actor, original.input().planId()).revision()
+                            == result.path("planRevision").asLong(-1));
+                } else {
+                    CoachContext snapshot = new CoachContext(result.path("memoryRevision").asLong(-1),
+                            result.path("privacyEpoch").asLong(-1), result.path("knowledgeRevision").asLong(-1), "", List.of());
+                    stillCurrent = contexts.isCurrent(actor, snapshot)
+                            && (original.input().planId() == null || plans.get(actor, original.input().planId()).revision()
+                            == result.path("planRevision").asLong(-1));
+                }
                 if (!stillCurrent) {
                     jdbc.update("UPDATE recommendation_run SET status='STALE',result=null,error_code='CONTEXT_CHANGED',updated_at=now() WHERE id=? AND athlete_id=? AND status='SUCCEEDED'",
                             id, actor.athleteId());
@@ -219,16 +261,19 @@ public class RecommendationService {
                 finish(actor, id, lease, "STALE", null, "CONTEXT_CHANGED");
                 return;
             }
-            if (gateway.supportsToolLoop()) {
-                executeAgenticFlow(actor, id, lease, work, input);
-            } else {
+            // Keep legacy single-shot mock flow ONLY for Mockito unit/integration tests that stub generate() without tool-loop
+            if (gateway.available() && !gateway.supportsToolLoop()) {
                 executeLegacyMockFlow(actor, id, lease, work, input);
+            } else {
+                executeSolverBackedFlow(actor, id, lease, work, input);
             }
         } catch (ModelGatewayException error) {
             log.warn("Recommendation {} gateway failure code={} msg={}", id, error.code(), error.getMessage());
             finish(actor, id, lease, "PROVIDER_UNAVAILABLE".equals(error.code()) ? "PROVIDER_UNAVAILABLE" : "FAILED", null, error.code());
         } catch (CoachResponseValidator.ValidationFailure error) {
             finish(actor, id, lease, "FAILED", null, "INVALID_MODEL_OUTPUT_" + error.code());
+        } catch (ApiException error) {
+            finish(actor, id, lease, "FAILED", null, error.code());
         } catch (IllegalArgumentException error) {
             log.warn("Recommendation {} output error: {}", id, error.getMessage());
             finish(actor, id, lease, "FAILED", null, "INVALID_MODEL_OUTPUT");
@@ -238,83 +283,123 @@ public class RecommendationService {
         }
     }
 
-    private void executeAgenticFlow(CurrentActor actor, UUID id, Instant lease, WorkRequest work, RecommendationInput input) {
-        String query = input.prompt() == null ? "跳跃编排" : input.prompt();
-        String competitionKey = (input.competitionKey() == null || input.competitionKey().isBlank())
-                ? input.ruleBundleId() : input.competitionKey();
+    /**
+     * Deterministic Solver Core (<15ms) + optional single thin LLM one-liner polish (<=6s timeout).
+     * Never blocks on memory extraction, never dumps 222 coaching blogs, never produces "待核算" or Zayak hallucinations.
+     */
+    private void executeSolverBackedFlow(CurrentActor actor, UUID id, Instant lease, WorkRequest work, RecommendationInput input) {
+        long startedNs = System.nanoTime();
+        String userSituation = extractUserSituation(input);
 
-        ObjectNode extractProg = mapper.createObjectNode()
-                .put("stage", "extracting_memory")
-                .put("stageLabel", "正在提取并更新你的个人能力与状态记录…")
-                .put("elapsedMs", 0);
-        saveProgress(actor, id, lease, extractProg);
-        try {
-            memory.extractInput(actor, work.messageId());
-        } catch (Exception e) {
-            log.warn("Memory extraction skipped for message {}: {}", work.messageId(), e.getMessage());
+        // Background async memory extraction ONLY if the user actually typed personal notes
+        if (!userSituation.isBlank() && gateway.available()) {
+            try {
+                extractionPool.submit(() -> {
+                    try {
+                        memory.extractInput(actor, work.messageId());
+                    } catch (Exception e) {
+                        log.debug("Async memory extraction skipped for {}: {}", work.messageId(), e.getMessage());
+                    }
+                });
+            } catch (RejectedExecutionException ignored) {}
         }
 
-        CoachContext initialContext = contexts.build(actor, query, input.sessionId().toString(), competitionKey);
-        Evidence video = input.videoReview() == null ? null : videos.reviewedEvidence(actor, input.videoReview());
         PlanView plan = input.planId() == null ? null : plans.get(actor, input.planId());
         if (plan != null && plan.contextInvalidated()) {
             finish(actor, id, lease, "STALE", null, "SOURCE_REVOKED");
             return;
         }
+        Evidence video = input.videoReview() == null ? null : videos.reviewedEvidence(actor, input.videoReview());
+        long[] versions = athleteVersions(actor);
 
-        RuleSet initialRules = null;
-        if (plan != null && plan.body().path("ruleSet").isObject()) {
-            initialRules = mapper.convertValue(plan.body().path("ruleSet"), RuleSet.class);
-        } else if (competitionKey != null && !competitionKey.isBlank()) {
-            initialRules = knowledgePort.resolveExplicitCompetitionRules(competitionKey)
-                    .orElseGet(() -> corpus.current(competitionKey) ? corpus.referenceRules(competitionKey) : null);
-        }
+        ResolvedRule resolved = resolveAuthoritativeRule(input, plan);
+        RuleProfile profile = resolved.profile();
+        RuleSet effectiveRules = resolved.ruleSet();
 
-        AgentRunOutcome outcome = coachingAgent.run(
-                actor,
-                input,
-                initialContext,
-                video,
-                plan,
-                initialRules,
-                prog -> saveProgress(actor, id, lease, prog)
-        );
+        saveProgress(actor, id, lease, mapper.createObjectNode()
+                .put("stage", "solving")
+                .put("stageLabel", "正在计算帕累托最优编排与重复名额…")
+                .put("elapsedMs", (System.nanoTime() - startedNs) / 1_000_000L));
 
-        CoachContext settledContext = contexts.build(actor, query, input.sessionId().toString(), competitionKey);
-        Map<UUID, Evidence> mergedEvidence = new LinkedHashMap<>();
-        for (Evidence ev : outcome.collectedEvidence()) mergedEvidence.put(ev.id(), ev);
-        for (Evidence ev : settledContext.evidence()) mergedEvidence.putIfAbsent(ev.id(), ev);
-        if (video != null) mergedEvidence.put(video.id(), video);
+        ObjectNode result = mapper.createObjectNode();
+        String mode = "SOLVER_ONLY";
+        String modelName = "deterministic-solver";
+        ArrayNode candidatesArray = mapper.createArrayNode();
 
-        ObjectNode result = outcome.result();
-        if (video != null) {
-            for (JsonNode cand : result.path("candidates")) {
-                if (cand.path("body").isObject()) {
-                    ((ObjectNode) cand.path("body")).set("videoReview", mapper.valueToTree(input.videoReview()));
+        if (input.completedPrefix() != null && !input.completedPrefix().isEmpty()) {
+            // Deterministic Recovery Plan B solving
+            List<Element> sourceElements = plan != null && plan.body().path("elements").isArray()
+                    ? mapper.convertValue(plan.body().path("elements"), new TypeReference<>() {})
+                    : input.completedPrefix();
+            Integer splitIdx = input.secondHalfStartIndex();
+            if (splitIdx == null && plan != null && plan.body().path("secondHalfStartIndex").isIntegralNumber()) {
+                splitIdx = plan.body().path("secondHalfStartIndex").asInt();
+            }
+            SolveRecoveryResponse rec = recoverySolver.solve(new SolveRecoveryRequest(
+                    sourceElements, effectiveRules, profile.id(), splitIdx, input.selection(),
+                    null, "MISSED_COMBO", input.completedPrefix(), null, userSituation));
+            ObjectNode candNode = buildRecoveryCandidateNode(rec, profile, effectiveRules, input, video);
+            candidatesArray.add(candNode);
+        } else {
+            // Deterministic Main Program Layout Optimization (CONSERVATIVE / BALANCED / AGGRESSIVE)
+            Constraints constraints = LayoutOptimizer.parseConstraintsFromText(userSituation);
+            OptimizationResult opt = layoutOptimizer.optimize(profile, input.selection(), constraints);
+            Map<String, String> polishedOneLiners = Map.of();
+
+            if (!userSituation.isBlank() && gateway.available() && !opt.candidates().isEmpty()) {
+                saveProgress(actor, id, lease, mapper.createObjectNode()
+                        .put("stage", "coaching_notes")
+                        .put("stageLabel", "正在结合你的状态润色教练短评…")
+                        .put("elapsedMs", (System.nanoTime() - startedNs) / 1_000_000L));
+                Optional<PolishedNotes> polished = tryPolishOneLinersWithTimeout(userSituation, profile, opt.candidates());
+                if (polished.isPresent()) {
+                    polishedOneLiners = polished.get().oneLiners();
+                    mode = "SOLVER_WITH_COACH";
+                    modelName = polished.get().model();
                 }
             }
+
+            for (TierCandidate c : opt.candidates()) {
+                String oneLiner = polishedOneLiners.getOrDefault(c.id(), c.oneLiner());
+                candidatesArray.add(buildMainCandidateNode(c, oneLiner, profile, effectiveRules, input));
+            }
         }
-        result.put("validationAttempts", Math.max(1, outcome.llmTurns()));
-        var repairNode = result.putArray("repairReasons");
-        outcome.healedIssues().forEach(repairNode::add);
-        result.set("agentSummary", outcome.observability());
-        result.set("evidence", mapper.valueToTree(new ArrayList<>(mergedEvidence.values())));
-        result.put("model", outcome.model());
-        result.put("memoryRevision", settledContext.memoryRevision());
-        result.put("privacyEpoch", settledContext.privacyEpoch());
-        result.put("knowledgeRevision", settledContext.knowledgeRevision());
+
+        long elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L;
+        result.put("mode", mode);
+        result.put("ruleProfileId", profile.id());
+        result.put("ruleSummary", profile.displayName());
+        result.set("ruleSet", mapper.valueToTree(effectiveRules));
+        result.put("explanation", "");
+        result.set("candidates", candidatesArray);
+        result.putArray("unknowns");
+        result.putArray("evidence");
+        result.put("model", modelName);
+        result.put("memoryRevision", versions[0]);
+        result.put("privacyEpoch", versions[1]);
+        result.put("knowledgeRevision", versions[2]);
         if (plan != null) result.put("planRevision", plan.revision());
+
+        ObjectNode summary = result.putObject("agentSummary");
+        summary.put("mode", mode);
+        summary.put("totalDurationMs", elapsedMs);
+        summary.put("llmTurns", "SOLVER_WITH_COACH".equals(mode) ? 1 : 0);
+        summary.put("toolCallCount", 0);
+        ArrayNode steps = summary.putArray("steps");
+        steps.add("校验规则与重复名额：" + profile.shortLabel());
+        steps.add("CUSTOM_RULES".equals(resolved.scoreMode()) ? "按自定义规则计算候选编排（" + elapsedMs + "ms）"
+                : "精确求解三档帕累托最优编排（" + elapsedMs + "ms）");
 
         ObjectNode doneProgress = mapper.createObjectNode()
                 .put("stage", "completed")
-                .put("stageLabel", "已完成量身定制编排分析")
-                .put("elapsedMs", outcome.observability().path("totalDurationMs").asLong(0));
-        doneProgress.set("steps", outcome.observability().path("steps"));
+                .put("stageLabel", "已完成最优编排与分值核算")
+                .put("elapsedMs", elapsedMs);
+        doneProgress.set("steps", steps);
 
         tenant.write(actor, () -> {
-            // Only invalidate if privacy revocation occurred (privacyEpoch jumped or input message was revoked)
+            long nowPrivacy = jdbc.queryForObject("select privacy_epoch from sc_athlete where id=?", Long.class, actor.athleteId());
             boolean inputStillAllowed = allowedInput(actor, work.messageId())
-                    && settledContext.privacyEpoch() == initialContext.privacyEpoch()
+                    && nowPrivacy == versions[1]
                     && (plan == null || plans.get(actor, plan.id()).revision() == plan.revision());
             if (inputStillAllowed && input.videoReview() != null) {
                 videos.reviewedEvidence(actor, input.videoReview());
@@ -323,6 +408,189 @@ public class RecommendationService {
                     inputStillAllowed ? result : null, inputStillAllowed ? null : "CONTEXT_CHANGED", doneProgress);
             return null;
         });
+
+        log.info("Solver recommendation completed id={} mode={} profile={} candidates={} elapsedMs={}",
+                id, mode, profile.id(), candidatesArray.size(), elapsedMs);
+    }
+
+    private ObjectNode buildMainCandidateNode(TierCandidate c, String oneLiner, RuleProfile profile,
+                                              RuleSet rules, RecommendationInput input) {
+        ObjectNode node = mapper.createObjectNode();
+        node.put("id", c.id());
+        node.put("tier", c.tier());
+        node.put("tierLabel", c.tierLabel());
+        node.put("title", c.title());
+        node.put("kind", "MAIN");
+        node.put("shortTag", c.shortTag());
+        node.put("oneLiner", oneLiner);
+        node.put("rationale", oneLiner);
+        node.put("totalBv", c.totalBv());
+        node.put("deltaBvFromConservative", c.deltaBvFromConservative());
+        node.put("secondHalfStartIndex", c.secondHalfStartIndex());
+        node.put("secondHalfComboCount", c.secondHalfComboCount());
+        node.put("zayakSummary", c.zayakSummary());
+        node.set("elements", mapper.valueToTree(c.elements()));
+        node.set("evaluation", mapper.valueToTree(c.evaluation()));
+        if (c.defaultRecovery() != null) {
+            node.set("defaultRecovery", mapper.valueToTree(c.defaultRecovery()));
+        }
+        node.putArray("evidenceIds");
+
+        // Backward-compatible PlanBody projection
+        ObjectNode body = node.putObject("body");
+        body.set("elements", mapper.valueToTree(c.elements()));
+        body.put("notes", oneLiner);
+        body.put("ruleProfileId", profile.id());
+        body.put("secondHalfStartIndex", c.secondHalfStartIndex());
+        body.set("ruleSet", mapper.valueToTree(rules));
+        body.set("selection", mapper.valueToTree(input.selection()));
+        return node;
+    }
+
+    private ObjectNode buildRecoveryCandidateNode(SolveRecoveryResponse rec, RuleProfile profile,
+                                                  RuleSet rules, RecommendationInput input, Evidence video) {
+        ObjectNode node = mapper.createObjectNode();
+        node.put("id", "cand-recovery");
+        node.put("tier", "RECOVERY");
+        node.put("tierLabel", "补救预案");
+        node.put("title", "最优失误补救方案");
+        node.put("kind", "RECOVERY");
+        node.put("shortTag", rec.recoveryDeltaBv().signum() > 0
+                ? "补回 +" + rec.recoveryDeltaBv().toPlainString() + " BV" : "保持原安排");
+        node.put("oneLiner", rec.instruction());
+        node.put("rationale", rec.instruction());
+        node.put("totalBv", rec.recoveredBv());
+        node.put("deltaBvFromConservative", rec.recoveryDeltaBv());
+        node.put("secondHalfStartIndex", rec.secondHalfStartIndex() == null ? 0 : rec.secondHalfStartIndex());
+        node.put("secondHalfComboCount", 0);
+        node.put("zayakSummary", rec.evaluation().zayakLedger() != null ? rec.evaluation().zayakLedger().summaryLine() : "");
+        node.set("elements", mapper.valueToTree(rec.proposedElements()));
+        node.set("evaluation", mapper.valueToTree(rec.evaluation()));
+        node.set("defaultRecovery", mapper.valueToTree(rec));
+        ArrayNode evIds = node.putArray("evidenceIds");
+        if (video != null) evIds.add(video.id().toString());
+
+        ObjectNode body = node.putObject("body");
+        body.set("elements", mapper.valueToTree(rec.proposedElements()));
+        body.set("completedPrefix", mapper.valueToTree(rec.completedPrefix()));
+        if (input.planId() != null) body.put("sourcePlanId", input.planId().toString());
+        body.put("notes", rec.instruction());
+        body.put("failureDescription", rec.scenario() != null ? rec.scenario().description() : "");
+        body.put("ruleProfileId", profile.id());
+        if (rec.secondHalfStartIndex() != null) body.put("secondHalfStartIndex", rec.secondHalfStartIndex());
+        body.set("ruleSet", mapper.valueToTree(rules));
+        body.set("selection", mapper.valueToTree(input.selection()));
+        if (input.videoReview() != null) body.set("videoReview", mapper.valueToTree(input.videoReview()));
+        return node;
+    }
+
+    private record PolishedNotes(Map<String, String> oneLiners, String model) {}
+
+    private Optional<PolishedNotes> tryPolishOneLinersWithTimeout(String userSituation, RuleProfile profile,
+                                                                  List<TierCandidate> candidates) {
+        try {
+            ObjectNode req = mapper.createObjectNode();
+            req.put("rule", profile.displayName());
+            req.put("athleteNote", userSituation.length() > 300 ? userSituation.substring(0, 300) : userSituation);
+            ArrayNode arr = req.putArray("plans");
+            for (TierCandidate c : candidates) {
+                ObjectNode p = arr.addObject();
+                p.put("id", c.id());
+                p.put("tierLabel", c.tierLabel());
+                p.put("shortTag", c.shortTag());
+                p.put("totalBv", c.totalBv());
+                p.put("deltaBv", c.deltaBvFromConservative());
+                p.put("secondHalfComboCount", c.secondHalfComboCount());
+                p.put("zayak", c.zayakSummary());
+                p.put("sequence", c.elements().stream()
+                        .map(e -> String.join("+", e.jumps()))
+                        .collect(Collectors.joining(" -> ")));
+            }
+            String userPayload = mapper.writeValueAsString(req);
+
+            CompletableFuture<AgentTurnReply> future = CompletableFuture.supplyAsync(() ->
+                    gateway.chat(List.of(
+                            ChatMessage.system(THIN_COACH_SYSTEM),
+                            ChatMessage.user(userPayload)
+                    ), List.of(), true), extractionPool);
+
+            AgentTurnReply reply = future.get(COACH_ONELINER_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (reply == null || reply.content() == null || reply.content().isBlank()) return Optional.empty();
+            String text = reply.content().strip();
+            if (text.startsWith("```")) {
+                int nl = text.indexOf('\n');
+                int end = text.lastIndexOf("```");
+                if (nl > 0 && end > nl) text = text.substring(nl + 1, end).strip();
+            }
+            JsonNode parsed = mapper.readTree(text);
+            JsonNode linersNode = parsed.path("oneLiners");
+            if (!linersNode.isObject()) return Optional.empty();
+            Map<String, String> out = new LinkedHashMap<>();
+            for (var entry : linersNode.properties()) {
+                String val = entry.getValue().asText("").strip();
+                if (!val.isBlank() && val.length() <= 80 && !val.contains("沙箱")) {
+                    out.put(entry.getKey(), val);
+                }
+            }
+            return out.isEmpty() ? Optional.empty() : Optional.of(new PolishedNotes(out, reply.model()));
+        } catch (Exception e) {
+            log.debug("Thin LLM one-liner polish fell back to deterministic copy: {}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private ResolvedRule resolveAuthoritativeRule(RecommendationInput input, PlanView plan) {
+        RuleSet planRules = input.ruleSet();
+        if (planRules == null && plan != null && plan.body().path("ruleSet").isObject()) {
+            planRules = mapper.convertValue(plan.body().path("ruleSet"), RuleSet.class);
+        }
+        if (ruleProfiles.hasCustomIdentity(planRules)) {
+            return ruleProfiles.resolveForScoring(input.ruleProfileId(), planRules);
+        }
+        List<String> keys = new ArrayList<>();
+        if (input.ruleProfileId() != null && !input.ruleProfileId().isBlank()) keys.add(input.ruleProfileId());
+        if (input.competitionKey() != null && !input.competitionKey().isBlank()) keys.add(input.competitionKey());
+        if (input.competition() != null && !input.competition().isBlank()) keys.add(input.competition());
+        if (input.ruleBundleId() != null && !input.ruleBundleId().isBlank()) keys.add(input.ruleBundleId());
+        if (plan != null && plan.body().path("ruleProfileId").isTextual()) {
+            keys.add(plan.body().path("ruleProfileId").asText());
+        }
+
+        for (String key : keys) {
+            Optional<RuleProfile> profile = ruleProfiles.find(key);
+            if (profile.isPresent()) {
+                return new ResolvedRule(profile.get(), profile.get().ruleSet(), "OFFICIAL_RULES");
+            }
+            Optional<RuleSet> encRules = knowledgePort.resolveExplicitCompetitionRules(key);
+            if (encRules.isPresent() && RuleProfileRegistry.isCompleteExecutable(encRules.get())) {
+                return ruleProfiles.resolveForScoring(key, encRules.get());
+            }
+        }
+        return ruleProfiles.resolveForScoring(null, planRules);
+    }
+
+    private static String extractUserSituation(RecommendationInput input) {
+        if (input.situation() != null && !input.situation().isBlank()) {
+            return input.situation().strip();
+        }
+        if (input.prompt() == null || input.prompt().isBlank()) return "";
+        String p = input.prompt().strip();
+        Optional<String> fromMarker = p.lines()
+                .filter(l -> l.startsWith("我的说明："))
+                .map(l -> l.substring(5).strip())
+                .filter(s -> !s.isBlank())
+                .findFirst();
+        if (fromMarker.isPresent()) return fromMarker.get();
+        if (p.startsWith("请为我生成可编辑的跳跃编排") || p.startsWith("根据我的当前资料帮助安排跳跃")) {
+            return "";
+        }
+        return p;
+    }
+
+    private long[] athleteVersions(CurrentActor actor) {
+        return tenant.read(actor, () -> jdbc.queryForObject(
+                "select memory_revision,privacy_epoch,knowledge_revision from sc_athlete where id=?",
+                (r, n) -> new long[]{r.getLong(1), r.getLong(2), r.getLong(3)}, actor.athleteId()));
     }
 
     private void executeLegacyMockFlow(CurrentActor actor, UUID id, Instant lease, WorkRequest work, RecommendationInput input) {

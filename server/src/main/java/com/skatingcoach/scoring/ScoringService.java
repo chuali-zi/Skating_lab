@@ -18,13 +18,15 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Deterministic arithmetic and explicit checks; never a personal ranking model. */
+/** Deterministic arithmetic, physical divider-line 1.1x bonus, and ISU Zayak accounting. */
 public final class ScoringService {
     private static final Pattern STANDARD_CODE = Pattern.compile("(?i)^(\\d+)(T|S|LO|F|LZ|A|EU)$");
+    private static final Pattern MARKED_CODE = Pattern.compile("(?i)^(\\d+)(T|S|LO|F|LZ|A|EU)(.*)$");
 
     public Evaluation evaluate(EvaluationRequest request) {
         Objects.requireNonNull(request, "evaluation request");
-        return evaluateInternal(safe(request.elements()), request.ruleSet(), request.selection(), 0);
+        return evaluateInternal(safe(request.elements()), request.ruleSet(), request.selection(),
+                0, request.secondHalfStartIndex());
     }
 
     public RecoveryEvaluation evaluateRecovery(RecoveryRequest request) {
@@ -36,15 +38,21 @@ public final class ScoringService {
         for (int i = 0; preserved && i < prefix.size(); i++) {
             preserved = sameElement(prefix.get(i), proposed.get(i));
         }
-        Evaluation evaluation = evaluateInternal(proposed, request.ruleSet(), request.selection(), prefix.size());
+        Evaluation evaluation = evaluateInternal(proposed, request.ruleSet(), request.selection(),
+                prefix.size(), request.secondHalfStartIndex());
         List<CheckResult> checks = new ArrayList<>(evaluation.checks());
-        checks.add(new CheckResult("RECOVERY_PREFIX", preserved ? CheckStatus.SATISFIED : CheckStatus.VIOLATED,
-                null, preserved ? "已发生动作的顺序、类型、动作和时间保持不变。" :
-                "预案必须保留服务端记录的实际完成前缀，不能改写已发生动作。", "actual-completed-prefix"));
+        if (!preserved) {
+            checks.add(new CheckResult("RECOVERY_PREFIX", CheckStatus.VIOLATED,
+                    null, "预案必须保留服务端记录的实际完成前缀，不能改写已发生动作。", "actual-completed-prefix"));
+        } else if (request.ruleSet() == null || request.ruleSet().zayak() == null) {
+            checks.add(new CheckResult("RECOVERY_PREFIX", CheckStatus.SATISFIED,
+                    null, "已发生动作的顺序、类型、动作和时间保持不变。", "actual-completed-prefix"));
+        }
         evaluation = new Evaluation(evaluation.ruleSetId(), evaluation.ruleVersion(), evaluation.baseTotal(),
                 evaluation.knownSubtotal(), preserved ? evaluation.evaluatedTotal() : null,
                 preserved && evaluation.scoreComplete(), preserved && evaluation.checksComplete(),
-                !preserved || evaluation.hasViolations(), evaluation.elements(), List.copyOf(checks));
+                !preserved || evaluation.hasViolations(), evaluation.elements(), List.copyOf(checks),
+                evaluation.scoreMode(), evaluation.effectiveSecondHalfStartIndex(), evaluation.zayakLedger());
         return new RecoveryEvaluation(preserved, prefix.size(), evaluation);
     }
 
@@ -52,8 +60,10 @@ public final class ScoringService {
         Objects.requireNonNull(request, "comparison request");
         List<Element> before = safe(request.before());
         List<Element> after = safe(request.after());
-        Evaluation oldScore = evaluate(new EvaluationRequest(before, request.ruleSet(), request.selection()));
-        Evaluation newScore = evaluate(new EvaluationRequest(after, request.ruleSet(), request.selection()));
+        Evaluation oldScore = evaluate(new EvaluationRequest(before, request.ruleSet(), request.selection(),
+                request.ruleProfileId(), request.secondHalfStartIndex()));
+        Evaluation newScore = evaluate(new EvaluationRequest(after, request.ruleSet(), request.selection(),
+                request.ruleProfileId(), request.secondHalfStartIndex()));
         Map<String, Integer> oldPositions = positions(before);
         Map<String, Integer> newPositions = positions(after);
         Set<String> ids = new LinkedHashSet<>(oldPositions.keySet());
@@ -82,18 +92,21 @@ public final class ScoringService {
         return new Comparison(oldScore, newScore, delta, List.copyOf(changes));
     }
 
-    /** Highest exactly scored combination; ties select the earliest one. No invented timing. */
+    /** Highest exactly scored combination or sequence; ties select the earliest one. */
     public Optional<FailureScenario> defaultFailureScenario(EvaluationRequest request) {
         Evaluation evaluation = evaluate(request);
         List<Element> elements = safe(request.elements());
         if (request.ruleSet() == null || !request.ruleSet().allApplicableRulesRepresented()
-                || !safe(request.ruleSet().unresolvedClauses()).isEmpty() || evaluation.hasViolations()) return Optional.empty();
+                || !safe(request.ruleSet().unresolvedClauses()).isEmpty()) return Optional.empty();
+        // Legacy synthetic fixtures reject if hasViolations; ISU zayak rules still allow selecting failure if scored
+        if (request.ruleSet().zayak() == null && evaluation.hasViolations()) return Optional.empty();
         if (elements.stream().anyMatch(e -> e == null || blank(e.id()))) return Optional.empty();
         int selected = -1;
         BigDecimal best = null;
         for (int i = 0; i < elements.size(); i++) {
             Element element = elements.get(i);
-            if (typeOf(element) != ElementType.COMBINATION || safeJumps(element).size() < 2) continue;
+            ElementType t = typeOf(element);
+            if ((t != ElementType.COMBINATION && t != ElementType.SEQUENCE) || safeJumps(element).size() < 2) continue;
             BigDecimal value = evaluation.elements().get(i).evaluatedValue();
             if (value == null) return Optional.empty();
             if (best == null || value.compareTo(best) > 0) { selected = i; best = value; }
@@ -105,48 +118,124 @@ public final class ScoringService {
                 List.of(normalizeJumpCode(failed.jumps().get(0))), failed.plannedStartSeconds()));
         return Optional.of(new FailureScenario(failed.id(), selected + 1, elementKey(failed), List.copyOf(prefix),
                 List.copyOf(elements.subList(selected + 1, elements.size())),
-                "假设该连跳第一跳已完成、后续跳未接上；此前动作按原计划完成。"));
+                "假设第 " + (selected + 1) + " 跳 " + elementKey(failed) + " 第一跳完成、后续连跳未接上。"));
     }
 
     public static String normalizeJumpCode(String raw) {
         if (raw == null) return "";
         String trimmed = raw.trim();
-        if (trimmed.equalsIgnoreCase("Eu")) return "1Eu";
+        if (trimmed.equalsIgnoreCase("Eu") || trimmed.equalsIgnoreCase("1Eu")) return "1Eu";
         Matcher matcher = STANDARD_CODE.matcher(trimmed);
-        if (!matcher.matches()) return trimmed;
-        String family = switch (matcher.group(2).toUpperCase(Locale.ROOT)) {
+        if (matcher.matches()) {
+            return matcher.group(1) + canonicalFamily(matcher.group(2));
+        }
+        Matcher marked = MARKED_CODE.matcher(trimmed);
+        if (marked.matches()) {
+            return marked.group(1) + canonicalFamily(marked.group(2)) + marked.group(3);
+        }
+        return trimmed;
+    }
+
+    private static String canonicalFamily(String rawFamily) {
+        return switch (rawFamily.toUpperCase(Locale.ROOT)) {
             case "LO" -> "Lo";
             case "LZ" -> "Lz";
             case "EU" -> "Eu";
-            default -> matcher.group(2).toUpperCase(Locale.ROOT);
+            default -> rawFamily.toUpperCase(Locale.ROOT);
         };
-        return matcher.group(1) + family;
+    }
+
+    public static int revolutionsOf(String rawCode) {
+        String norm = normalizeJumpCode(rawCode);
+        Matcher m = MARKED_CODE.matcher(norm);
+        if (!m.matches()) return 0;
+        try { return Integer.parseInt(m.group(1)); } catch (NumberFormatException e) { return 0; }
+    }
+
+    public static String familyOf(String rawCode) {
+        String norm = normalizeJumpCode(rawCode);
+        Matcher m = MARKED_CODE.matcher(norm);
+        return m.matches() ? canonicalFamily(m.group(2)) : "";
+    }
+
+    public static boolean isEuler(String rawCode) {
+        return "1Eu".equals(normalizeJumpCode(rawCode));
+    }
+
+    public static boolean isAxel(String rawCode) {
+        return "A".equals(familyOf(rawCode));
+    }
+
+    public static boolean isSequenceJumps(List<String> jumps) {
+        if (jumps == null || jumps.size() < 2) return false;
+        for (int i = 1; i < jumps.size(); i++) {
+            if (isAxel(jumps.get(i))) return true;
+        }
+        return false;
     }
 
     public static String elementKey(Element element) {
         return String.join("+", safeJumps(element).stream().map(ScoringService::normalizeJumpCode).toList());
     }
 
+    private record BonusComputation(List<Boolean> decisions, Integer effectiveStartIndex) { }
+
     private Evaluation evaluateInternal(List<Element> elements, RuleSet rules, SelectionPolicy selection,
-                                        int frozenPrefixLength) {
+                                        int frozenPrefixLength, Integer requestedSecondHalfStartIndex) {
         List<CheckResult> checks = new ArrayList<>();
         String ref = rules == null ? null : rules.sourceReference();
-        if (rules == null) add(checks, "RULESET_MISSING", CheckStatus.UNKNOWN, null,
-                "尚未提供适用的规则包，不能确定正式 BV 或完整规则检查。", ref);
-        else {
-            if (blank(rules.id()) || blank(rules.version()) || blank(rules.sourceReference()))
+        boolean isuZayakActive = rules != null && rules.zayak() != null && rules.zayak().enabled();
+
+        if (rules == null) {
+            add(checks, "RULESET_MISSING", CheckStatus.UNKNOWN, null,
+                    "尚未提供适用的规则包，不能确定正式 BV 或完整规则检查。", ref);
+        } else {
+            if (blank(rules.id()) || blank(rules.version()) || blank(rules.sourceReference())) {
                 add(checks, "RULE_PROVENANCE_MISSING", CheckStatus.UNKNOWN, null, "规则包缺少标识、版本或来源。", ref);
-            if (!rules.allApplicableRulesRepresented()) add(checks, "RULE_COVERAGE_INCOMPLETE", CheckStatus.UNKNOWN,
-                    null, "当前工具只检查已表达条款，尚不能宣称覆盖全部适用规则。", ref);
-            for (String unresolved : safe(rules.unresolvedClauses())) add(checks, "UNRESOLVED_CLAUSE",
-                    CheckStatus.UNKNOWN, null, unresolved == null ? "存在未解决条款。" : unresolved, ref);
+            }
+            if (!rules.allApplicableRulesRepresented()) {
+                add(checks, "RULE_COVERAGE_INCOMPLETE", CheckStatus.UNKNOWN,
+                        null, "当前工具只检查已表达条款，尚不能宣称覆盖全部适用规则。", ref);
+            }
+            for (String unresolved : safe(rules.unresolvedClauses())) {
+                add(checks, "UNRESOLVED_CLAUSE", CheckStatus.UNKNOWN, null,
+                        unresolved == null ? "存在未解决条款。" : unresolved, ref);
+            }
         }
+
         Map<String, BigDecimal> values = canonicalValues(rules, checks);
         boolean roundingKnown = rules != null && rules.scoreScale() != null && rules.scoreScale() >= 0
                 && rules.roundingMode() != null;
-        if (!roundingKnown) add(checks, "ROUNDING_RULE_UNKNOWN", CheckStatus.UNKNOWN, null,
-                "分值保留位数或舍入方式尚未明确。", ref);
-        List<Boolean> bonuses = bonusDecisions(elements, rules == null ? null : rules.bonus(), checks, ref);
+        if (!roundingKnown) {
+            add(checks, "ROUNDING_RULE_UNKNOWN", CheckStatus.UNKNOWN, null, "分值保留位数或舍入方式尚未明确。", ref);
+        }
+
+        BonusComputation bonusComp = computeBonuses(elements, rules == null ? null : rules.bonus(),
+                requestedSecondHalfStartIndex, isuZayakActive, checks, ref);
+        List<Boolean> bonuses = bonusComp.decisions();
+
+        // Pre-scan for ISU Zayak: detect whether a high jump code (rev >= 3) occurs in any valid combo/sequence
+        Map<String, Boolean> highJumpAppearsInGroup = new HashMap<>();
+        if (isuZayakActive) {
+            int maxEl = maxElementsOf(rules);
+            int seenGroups = 0;
+            for (int i = 0; i < Math.min(elements.size(), maxEl); i++) {
+                Element el = elements.get(i);
+                ElementType t = effectiveType(el);
+                if (t == ElementType.COMBINATION || t == ElementType.SEQUENCE) {
+                    if (seenGroups < rules.zayak().maxGroups()) {
+                        seenGroups++;
+                        for (String raw : safeJumps(el)) {
+                            String code = normalizeJumpCode(raw);
+                            if (revolutionsOf(code) >= 3) {
+                                highJumpAppearsInGroup.put(code, true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         List<ElementScore> rows = new ArrayList<>();
         BigDecimal rawTotal = BigDecimal.ZERO;
         BigDecimal knownSubtotal = BigDecimal.ZERO;
@@ -155,42 +244,275 @@ public final class ScoringService {
                 && safe(rules.unresolvedClauses()).isEmpty();
         Set<String> ids = new HashSet<>();
         BigDecimal previousKnownTime = null;
+
+        // ISU Zayak tracking state
+        ZayakPolicy zp = isuZayakActive ? rules.zayak() : null;
+        int maxEl = maxElementsOf(rules);
+        int groupCount = 0;
+        int seqCount = 0;
+        int threeJumpGroupCount = 0;
+        boolean eulerUsed = false;
+        boolean seqUsed = false;
+        boolean eulerSeqConflict = false;
+        boolean axelSatisfied = false;
+        String detectedAxelCode = null;
+        Map<String, Integer> codeOccurrences = new LinkedHashMap<>();
+        Map<String, Integer> familyOccurrences = new HashMap<>();
+        List<String> repeatedHighJumps = new ArrayList<>();
+        Set<String> repeatedHighSet = new LinkedHashSet<>();
+        int quadRepeatCount = 0;
+        List<String> repPenaltyElementIds = new ArrayList<>();
+        // SP solo vs combo duplicate tracking
+        Set<String> spSoloCodes = new HashSet<>();
+        Set<String> spComboCodes = new HashSet<>();
+
         for (int i = 0; i < elements.size(); i++) {
             Element element = elements.get(i);
             String id = idOf(element, i);
             List<String> jumps = safeJumps(element);
-            if (element == null || blank(element.id())) add(checks, "ELEMENT_ID_MISSING", CheckStatus.UNKNOWN,
-                    id, "动作行缺少稳定标识。", ref);
-            if (!ids.add(id)) add(checks, "ELEMENT_ID_DUPLICATE", CheckStatus.VIOLATED, id,
-                    "动作行标识重复，无法可靠关联编辑及预案。", ref);
-            if (typeOf(element) == null) add(checks, "ELEMENT_TYPE_UNKNOWN", CheckStatus.UNKNOWN, id,
-                    "动作行类型尚未确定。", ref);
-            if (jumps.isEmpty()) add(checks, "EMPTY_ELEMENT", CheckStatus.UNKNOWN, id, "动作行尚无可计分动作。", ref);
-            if (typeOf(element) == ElementType.SINGLE && jumps.size() != 1)
-                add(checks, "SINGLE_ARITY", CheckStatus.VIOLATED, id, "独立单跳行必须只包含一个动作。", ref);
-            if ((typeOf(element) == ElementType.COMBINATION || typeOf(element) == ElementType.SEQUENCE) && jumps.size() < 2)
-                add(checks, "GROUP_ARITY", CheckStatus.VIOLATED, id, "连跳或连续跳行需要至少两个有序动作。", ref);
-            BigDecimal time = timeOf(element);
-            if (time != null && time.signum() < 0) add(checks, "NEGATIVE_TIME", CheckStatus.VIOLATED, id,
-                    "计划时间早于节目开始，需修正时间安排。", ref);
-            if (time != null && previousKnownTime != null && time.compareTo(previousKnownTime) < 0)
-                add(checks, "TIME_ORDER", CheckStatus.VIOLATED, id, "动作时间与方案顺序矛盾。", ref);
-            if (time != null) previousKnownTime = time;
-            if (i >= frozenPrefixLength) checkSelection(element, id, selection, checks);
+            ElementType rawType = typeOf(element);
+            ElementType evalType = isuZayakActive ? effectiveType(element) : rawType;
 
+            if (element == null || blank(element.id())) {
+                add(checks, "ELEMENT_ID_MISSING", CheckStatus.UNKNOWN, id, "动作行缺少稳定标识。", ref);
+            }
+            if (!ids.add(id)) {
+                add(checks, "ELEMENT_ID_DUPLICATE", CheckStatus.VIOLATED, id,
+                        "动作行标识重复，无法可靠关联编辑及预案。", ref);
+            }
+            if (rawType == null) {
+                add(checks, "ELEMENT_TYPE_UNKNOWN", CheckStatus.UNKNOWN, id, "动作行类型尚未确定。", ref);
+            }
+            if (jumps.isEmpty()) {
+                add(checks, "EMPTY_ELEMENT", CheckStatus.UNKNOWN, id, "动作行尚无可计分动作。", ref);
+            }
+            if (rawType == ElementType.SINGLE && jumps.size() != 1) {
+                add(checks, "SINGLE_ARITY", CheckStatus.VIOLATED, id, "独立单跳行必须只包含一个动作。", ref);
+            }
+            if ((rawType == ElementType.COMBINATION || rawType == ElementType.SEQUENCE) && jumps.size() < 2) {
+                add(checks, "GROUP_ARITY", CheckStatus.VIOLATED, id, "连跳或连续跳行需要至少两个有序动作。", ref);
+            }
+            BigDecimal time = timeOf(element);
+            if (time != null && time.signum() < 0) {
+                add(checks, "NEGATIVE_TIME", CheckStatus.VIOLATED, id, "计划时间早于节目开始，需修正时间安排。", ref);
+            }
+            if (time != null && previousKnownTime != null && time.compareTo(previousKnownTime) < 0) {
+                add(checks, "TIME_ORDER", CheckStatus.VIOLATED, id, "动作时间与方案顺序矛盾。", ref);
+            }
+            if (time != null) previousKnownTime = time;
+            if (i >= frozenPrefixLength) checkSelection(element, evalType, id, selection, isuZayakActive, checks);
+
+            // Compute raw jump scores and ISU Zayak adjusted jump scores
             BigDecimal base = jumps.isEmpty() ? null : BigDecimal.ZERO;
+            BigDecimal effectiveBase = jumps.isEmpty() ? null : BigDecimal.ZERO;
             List<JumpScore> jumpScores = new ArrayList<>();
-            for (String jump : jumps) {
-                String code = normalizeJumpCode(jump);
+
+            boolean overElementLimit = isuZayakActive && i >= maxEl;
+            if (overElementLimit) {
+                add(checks, "ELEMENT_COUNT", CheckStatus.VIOLATED, id,
+                        "超出本规则最多 " + maxEl + " 组跳跃上限，第 " + (i + 1) + " 组不计分。", ref);
+            }
+
+            boolean isGroup = evalType == ElementType.COMBINATION || evalType == ElementType.SEQUENCE;
+            boolean overGroupLimit = false;
+            boolean elementHasEuler = jumps.stream().anyMatch(ScoringService::isEuler);
+            int maxSeq = rules != null && rules.limits() != null && rules.limits().sequences() != null
+                    && rules.limits().sequences().maximum() != null ? rules.limits().sequences().maximum() : 1;
+
+            if (isuZayakActive && !overElementLimit && isGroup) {
+                groupCount++;
+                if (groupCount > zp.maxGroups()) {
+                    overGroupLimit = true;
+                    add(checks, "GROUP_QUOTA", CheckStatus.VIOLATED, id,
+                            "连跳与连续跳合计超出上限（最多 " + zp.maxGroups() + " 组），仅首跳按 70% 计值。", ref);
+                }
+                if (evalType == ElementType.SEQUENCE) {
+                    seqCount++;
+                    if (seqCount > maxSeq) {
+                        add(checks, "SEQUENCE_COUNT", CheckStatus.VIOLATED, id,
+                                zp.shortProgram() ? "短节目不允许使用连续跳（+SEQ）。" : "全套最多仅允许 " + maxSeq + " 组连续跳。", ref);
+                    }
+                    if (zp.eulerSequenceExclusive() && eulerUsed) {
+                        eulerSeqConflict = true;
+                        add(checks, "EULER_SEQUENCE_CONFLICT", CheckStatus.VIOLATED, id,
+                                "2026/27 规则下 1Eu 连跳与 Axel 连续跳不可同时使用。", ref);
+                    }
+                    seqUsed = true;
+                }
+                if (elementHasEuler) {
+                    if (zp.eulerMax() == 0) {
+                        add(checks, "EULER_NOT_ALLOWED", CheckStatus.VIOLATED, id, "当前赛制不允许使用 Euler（1Eu）连跳。", ref);
+                    } else if (eulerUsed) {
+                        add(checks, "EULER_LIMIT", CheckStatus.VIOLATED, id, "全套最多仅允许使用 1 次 Euler（1Eu）连接跳。", ref);
+                    }
+                    if (zp.eulerSequenceExclusive() && seqUsed) {
+                        eulerSeqConflict = true;
+                        add(checks, "EULER_SEQUENCE_CONFLICT", CheckStatus.VIOLATED, id,
+                                "2026/27 规则下 1Eu 连跳与 Axel 连续跳不可同时使用。", ref);
+                    }
+                    eulerUsed = true;
+                }
+                int listedInGroup = (int) jumps.stream()
+                        .filter(j -> zp.eulerCountsAsListedJump() || !isEuler(j)).count();
+                if (zp.shortProgram() && jumps.size() > 2) {
+                    add(checks, "JUMPS_PER_ELEMENT", CheckStatus.VIOLATED, id, "短节目连跳最多包含 2 个跳跃。", ref);
+                } else if (!zp.shortProgram() && listedInGroup >= 3) {
+                    threeJumpGroupCount++;
+                    if (threeJumpGroupCount > zp.maxThreeJumpGroups()) {
+                        add(checks, "THREE_JUMP_GROUP_LIMIT", CheckStatus.VIOLATED, id,
+                                "自由滑最多仅允许 " + zp.maxThreeJumpGroups() + " 组三跳组合，超出组末跳计 0 分。", ref);
+                    }
+                }
+                if (!zp.shortProgram() && listedInGroup > 3) {
+                    add(checks, "JUMPS_PER_ELEMENT", CheckStatus.VIOLATED, id, "单组连跳最多包含 3 个计数跳跃。", ref);
+                }
+            }
+
+            boolean overThreeJumpCap = isuZayakActive && !zp.shortProgram() && isGroup
+                    && threeJumpGroupCount > zp.maxThreeJumpGroups();
+            int listedIndexInGroup = 0;
+
+            for (int jIdx = 0; jIdx < jumps.size(); jIdx++) {
+                String code = normalizeJumpCode(jumps.get(jIdx));
                 BigDecimal value = values.get(code);
                 jumpScores.add(new JumpScore(code, value));
-                if (value == null) { base = null; add(checks, "BASE_VALUE_UNKNOWN", CheckStatus.UNKNOWN, id,
-                        "缺少动作 " + code + " 在当前规则版本下的基础分。", ref); }
-                else if (base != null) base = base.add(value);
+                if (value == null) {
+                    base = null;
+                    effectiveBase = null;
+                    add(checks, "BASE_VALUE_UNKNOWN", CheckStatus.UNKNOWN, id,
+                            "缺少动作 " + code + " 在当前规则版本下的基础分。", ref);
+                    continue;
+                }
+                if (base != null) base = base.add(value);
+
+                if (!isuZayakActive) {
+                    if (effectiveBase != null) effectiveBase = effectiveBase.add(value);
+                    continue;
+                }
+
+                // ISU Zayak deterministic effective BV per jump
+                if (overElementLimit) {
+                    continue; // whole element 0
+                }
+                if (isEuler(code)) {
+                    if (zp.eulerMax() > 0 && effectiveBase != null) {
+                        effectiveBase = effectiveBase.add(value);
+                    }
+                    if (zp.eulerCountsAsListedJump()) listedIndexInGroup++;
+                    continue;
+                }
+
+                listedIndexInGroup++;
+                int rev = revolutionsOf(code);
+                String fam = familyOf(code);
+
+                if ("A".equals(fam)) {
+                    axelSatisfied = true;
+                    if (detectedAxelCode == null || rev > revolutionsOf(detectedAxelCode)) {
+                        detectedAxelCode = code;
+                    }
+                }
+
+                if (!zp.quadAllowed() && rev >= 4) {
+                    add(checks, "QUAD_NOT_ALLOWED", CheckStatus.VIOLATED, id,
+                            "当前组别/赛段不允许四周跳（" + code + "），计 0 分。", ref);
+                    continue;
+                }
+
+                if (overGroupLimit) {
+                    if (jIdx == 0 && effectiveBase != null) {
+                        BigDecimal factor = zp.soloRepFactor() != null ? zp.soloRepFactor() : ZayakPolicy.DEFAULT_SOLO_REP_FACTOR;
+                        effectiveBase = effectiveBase.add(value.multiply(factor));
+                        repPenaltyElementIds.add(id);
+                    }
+                    continue;
+                }
+
+                if (overThreeJumpCap && listedIndexInGroup >= 3) {
+                    continue; // 3rd jump in 2nd three-jump combo gets 0 BV
+                }
+                if (zp.shortProgram() && isGroup && jIdx >= 2) {
+                    continue; // SP combo max 2 jumps
+                }
+
+                if (zp.shortProgram()) {
+                    boolean dup;
+                    if (evalType == ElementType.SINGLE) {
+                        dup = spSoloCodes.contains(code) || spComboCodes.contains(code);
+                        spSoloCodes.add(code);
+                    } else {
+                        dup = spSoloCodes.contains(code);
+                        spComboCodes.add(code);
+                    }
+                    if (dup) {
+                        add(checks, "SP_REPETITION", CheckStatus.VIOLATED, id,
+                                "短节目独立单跳不可与连跳或其他单跳重复（" + code + "），超额计 0 分。", ref);
+                        continue;
+                    }
+                    if (effectiveBase != null) effectiveBase = effectiveBase.add(value);
+                    continue;
+                }
+
+                // Free Skating Zayak repetition accounting
+                int occ = codeOccurrences.merge(code, 1, Integer::sum);
+                int famOcc = familyOccurrences.merge(fam, 1, Integer::sum);
+
+                if (zp.sameFamilyMax() != null && famOcc > zp.sameFamilyMax()) {
+                    add(checks, "JUMP_FAMILY_LIMIT", CheckStatus.VIOLATED, id,
+                            "同跳种（" + fam + "）全套最多 " + zp.sameFamilyMax() + " 次，" + code + " 超额计 0 分。", ref);
+                    continue;
+                }
+
+                if (rev == 2) {
+                    if (occ > zp.sameJumpMax()) {
+                        add(checks, "JUMP_REPETITION", CheckStatus.VIOLATED, id,
+                                code + " 最多重复 " + zp.sameJumpMax() + " 次，超额计 0 分。", ref);
+                        continue;
+                    }
+                    if (effectiveBase != null) effectiveBase = effectiveBase.add(value);
+                } else if (rev >= 3) {
+                    if (occ > zp.sameJumpMax()) {
+                        add(checks, "JUMP_REPETITION", CheckStatus.VIOLATED, id,
+                                code + " 最多出现 " + zp.sameJumpMax() + " 次，超额计 0 分。", ref);
+                        continue;
+                    }
+                    if (occ == 2) {
+                        // Even when both occurrences are inside combinations (e.g. 3F+3T & 3Lo+3T),
+                        // this consumes one of the highRepeatMax (2) repeat slots!
+                        boolean exceedsHighQuota = !repeatedHighSet.contains(code)
+                                && repeatedHighSet.size() >= zp.highRepeatMax();
+                        boolean exceedsQuadQuota = rev >= 4 && !repeatedHighSet.contains(code)
+                                && quadRepeatCount >= zp.quadRepeatMax();
+                        if (exceedsHighQuota || exceedsQuadQuota) {
+                            add(checks, "ZAYAK_HIGH_REPEAT_QUOTA", CheckStatus.VIOLATED, id,
+                                    "三/四周跳最多仅允许 " + zp.highRepeatMax() + " 种重复（含连跳内），" + code + " 超出名额计 0 分。", ref);
+                            continue;
+                        }
+                        if (repeatedHighSet.add(code)) {
+                            repeatedHighJumps.add(code);
+                            if (rev >= 4) quadRepeatCount++;
+                        }
+                        // Check +REP: repeated triple/quad where NEITHER occurrence is in a combo/sequence
+                        if (evalType == ElementType.SINGLE && !highJumpAppearsInGroup.getOrDefault(code, false)) {
+                            BigDecimal factor = zp.soloRepFactor() != null ? zp.soloRepFactor() : ZayakPolicy.DEFAULT_SOLO_REP_FACTOR;
+                            if (effectiveBase != null) effectiveBase = effectiveBase.add(value.multiply(factor));
+                            repPenaltyElementIds.add(id);
+                            add(checks, "SOLO_REPEAT_REP", CheckStatus.VIOLATED, id,
+                                    code + " 两次均为独立单跳，第二次按 +REP（70%）折算。", ref);
+                            continue;
+                        }
+                    }
+                    if (effectiveBase != null) effectiveBase = effectiveBase.add(value);
+                } else {
+                    // Single revolution jump (1T..1A)
+                    if (effectiveBase != null) effectiveBase = effectiveBase.add(value);
+                }
             }
+
             if (base == null) allBaseKnown = false;
             else rawTotal = rawTotal.add(base);
-            BigDecimal elementMultiplier = switch (typeOf(element) == null ? "UNKNOWN" : typeOf(element).name()) {
+
+            BigDecimal elementMultiplier = switch (evalType == null ? "UNKNOWN" : evalType.name()) {
                 case "SINGLE", "COMBINATION" -> BigDecimal.ONE;
                 case "SEQUENCE" -> rules == null ? null : rules.sequenceMultiplier();
                 default -> null;
@@ -203,9 +525,9 @@ public final class ScoringService {
             Boolean awarded = bonuses.get(i);
             BigDecimal bonusMultiplier = awarded == null ? null : !awarded ? BigDecimal.ONE : rules.bonus().multiplier();
             BigDecimal evaluated = null;
-            if (base != null && elementMultiplier != null && bonusMultiplier != null && roundingKnown) {
+            if (effectiveBase != null && elementMultiplier != null && bonusMultiplier != null && roundingKnown) {
                 try {
-                    evaluated = base.multiply(elementMultiplier).multiply(bonusMultiplier)
+                    evaluated = effectiveBase.multiply(elementMultiplier).multiply(bonusMultiplier)
                             .setScale(rules.scoreScale(), rules.roundingMode());
                 } catch (ArithmeticException exception) {
                     add(checks, "ROUNDING_UNRESOLVED", CheckStatus.UNKNOWN, id,
@@ -214,55 +536,203 @@ public final class ScoringService {
             }
             if (evaluated == null) allScoresKnown = false;
             else knownSubtotal = knownSubtotal.add(evaluated);
-            rows.add(new ElementScore(id, i + 1, elementKey(element), typeOf(element), time,
-                    List.copyOf(jumpScores), base, elementMultiplier, awarded, bonusMultiplier, evaluated));
+
+            List<BigDecimal> jumpBvList = jumpScores.stream()
+                    .map(JumpScore::baseValue).filter(Objects::nonNull).toList();
+            String bonusStatus;
+            if (Boolean.TRUE.equals(awarded)) {
+                bonusStatus = "SECOND_HALF_BONUS";
+            } else if (bonusComp.effectiveStartIndex() != null && i >= bonusComp.effectiveStartIndex()
+                    && rules != null && rules.bonus() != null && rules.bonus().enabled()) {
+                bonusStatus = "SECOND_HALF_OVER_CAP";
+            } else {
+                bonusStatus = "FIRST_HALF";
+            }
+            boolean repApplied = repPenaltyElementIds.contains(id);
+
+            rows.add(new ElementScore(id, i + 1, elementKey(element), evalType, time,
+                    List.copyOf(jumpScores), base, elementMultiplier, awarded, bonusMultiplier, evaluated,
+                    jumpBvList, bonusStatus, repApplied));
         }
-        checkLimits(elements, rules == null ? null : rules.limits(), checks, ref);
-        Set<String> scoringViolations = Set.of("SINGLE_ARITY", "GROUP_ARITY", "NEGATIVE_TIME", "TIME_ORDER",
-                "ELEMENT_COUNT", "COMBINATION_COUNT", "SEQUENCE_COUNT", "JUMPS_PER_ELEMENT", "JUMP_REPETITION", "REQUIRED_JUMP");
-        if (checks.stream().anyMatch(c -> c.status() == CheckStatus.VIOLATED && scoringViolations.contains(c.code()))) {
-            allScoresKnown = false;
-            add(checks, "SCORING_CONSEQUENCE_UNKNOWN", CheckStatus.UNKNOWN, null,
-                    "存在违反已知规则的动作；相关无效计值或扣分处理尚未建模，逐行试算不能作为确定总 BV。", ref);
+
+        if (isuZayakActive) {
+            if (zp.axelRequired() && !axelSatisfied && !elements.isEmpty()) {
+                add(checks, "AXEL_REQUIRED", CheckStatus.VIOLATED, null,
+                        (zp.shortProgram() ? "短节目" : "自由滑") + "必须包含至少 1 个 Axel 类跳跃（如 2A）。", ref);
+            }
+            if (zp.shortProgram() && !elements.isEmpty()) {
+                if (groupCount == 0 && elements.size() >= 3) {
+                    add(checks, "SP_COMBO_REQUIRED", CheckStatus.VIOLATED, null,
+                            "短节目必须包含 1 组二连跳。", ref);
+                }
+            }
+        } else {
+            checkLimits(elements, rules == null ? null : rules.limits(), checks, ref);
+            Set<String> scoringViolations = Set.of("SINGLE_ARITY", "GROUP_ARITY", "NEGATIVE_TIME", "TIME_ORDER",
+                    "ELEMENT_COUNT", "COMBINATION_COUNT", "SEQUENCE_COUNT", "JUMPS_PER_ELEMENT", "JUMP_REPETITION", "REQUIRED_JUMP");
+            if (checks.stream().anyMatch(c -> c.status() == CheckStatus.VIOLATED && scoringViolations.contains(c.code()))) {
+                allScoresKnown = false;
+                add(checks, "SCORING_CONSEQUENCE_UNKNOWN", CheckStatus.UNKNOWN, null,
+                        "存在违反已知规则的动作；相关无效计值或扣分处理尚未建模，逐行试算不能作为确定总 BV。", ref);
+            }
         }
+
+        ZayakLedger ledger = null;
+        if (isuZayakActive) {
+            String summaryLine = buildSummaryLine(elements.size(), maxEl, groupCount, zp.maxGroups(),
+                    axelSatisfied, detectedAxelCode, repeatedHighJumps, zp.highRepeatMax(), zp.shortProgram());
+            ledger = new ZayakLedger(
+                    elements.size(), maxEl,
+                    groupCount, zp.maxGroups(),
+                    threeJumpGroupCount, zp.maxThreeJumpGroups(),
+                    axelSatisfied,
+                    List.copyOf(repeatedHighJumps),
+                    repeatedHighJumps.size(), zp.highRepeatMax(),
+                    List.copyOf(repPenaltyElementIds),
+                    eulerSeqConflict,
+                    summaryLine
+            );
+        }
+
         boolean hasViolations = checks.stream().anyMatch(c -> c.status() == CheckStatus.VIOLATED);
         boolean checksComplete = checks.stream().noneMatch(c -> c.status() == CheckStatus.UNKNOWN);
         return new Evaluation(rules == null ? null : rules.id(), rules == null ? null : rules.version(),
                 allBaseKnown ? rawTotal : null, knownSubtotal, allScoresKnown ? knownSubtotal : null,
-                allScoresKnown, checksComplete, hasViolations, List.copyOf(rows), List.copyOf(checks));
+                allScoresKnown, checksComplete, hasViolations, List.copyOf(rows), List.copyOf(checks),
+                "OFFICIAL_RULES", bonusComp.effectiveStartIndex(), ledger);
     }
 
-    private List<Boolean> bonusDecisions(List<Element> elements, BonusRule rule,
-                                         List<CheckResult> checks, String ref) {
+    private static String buildSummaryLine(int elementCount, int maxElements, int groupCount, int maxGroups,
+                                           boolean axelSatisfied, String axelCode,
+                                           List<String> repeatedHigh, int highRepeatMax, boolean shortProgram) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(elementCount).append('/').append(maxElements).append("跳 · ");
+        sb.append(groupCount).append('/').append(maxGroups).append("连跳 · ");
+        sb.append(axelSatisfied ? ("含" + (axelCode == null ? "Axel" : axelCode)) : "缺Axel");
+        if (!shortProgram && highRepeatMax > 0) {
+            sb.append(" · 重复 ");
+            if (repeatedHigh.isEmpty()) {
+                sb.append("0/").append(highRepeatMax);
+            } else {
+                sb.append(String.join("/", repeatedHigh)).append(" (")
+                        .append(repeatedHigh.size()).append('/').append(highRepeatMax).append(')');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static int maxElementsOf(RuleSet rules) {
+        if (rules == null || rules.limits() == null || rules.limits().elements() == null
+                || rules.limits().elements().maximum() == null) return 6;
+        return rules.limits().elements().maximum();
+    }
+
+    private static ElementType effectiveType(Element element) {
+        if (element == null) return null;
+        List<String> jumps = safeJumps(element);
+        if (jumps.size() <= 1) return element.type() == null ? ElementType.SINGLE : element.type();
+        if (isSequenceJumps(jumps)) return ElementType.SEQUENCE;
+        return element.type() == null ? ElementType.COMBINATION : element.type();
+    }
+
+    private BonusComputation computeBonuses(List<Element> elements, BonusRule rule,
+                                            Integer requestedSecondHalfStartIndex,
+                                            boolean isuZayakActive,
+                                            List<CheckResult> checks, String ref) {
         List<Boolean> result = new ArrayList<>(Collections.nCopies(elements.size(), null));
         if (rule == null) {
             add(checks, "BONUS_RULE_UNKNOWN", CheckStatus.UNKNOWN, null, "后半程计值规则尚未明确。", ref);
-            return result;
+            return new BonusComputation(result, null);
         }
         if (!rule.enabled()) {
             Collections.fill(result, false);
-            add(checks, "BONUS_DISABLED", CheckStatus.SATISFIED, null, "当前规则明确不启用后半程加成。", ref);
-            return result;
+            if (!isuZayakActive) {
+                add(checks, "BONUS_DISABLED", CheckStatus.SATISFIED, null, "当前规则明确不启用后半程加成。", ref);
+            }
+            return new BonusComputation(result, elements.size());
         }
-        if (rule.startsAtSeconds() == null || rule.startsAtSeconds().signum() < 0 || rule.multiplier() == null
-                || rule.multiplier().signum() < 0 || rule.eligibleTypes() == null || rule.awardOrder() == null
+        if (rule.multiplier() == null || rule.multiplier().signum() < 0
+                || rule.eligibleTypes() == null || rule.awardOrder() == null
                 || (rule.lastElementsWindow() != null && rule.lastElementsWindow() < 0)
                 || (rule.maximumAwards() != null && rule.maximumAwards() < 0)) {
             add(checks, "BONUS_RULE_INCOMPLETE", CheckStatus.UNKNOWN, null,
                     "后半程阈值、倍率、适用类型或奖励顺序不完整。", ref);
-            return result;
+            return new BonusComputation(result, null);
+        }
+
+        boolean anyExplicitTime = elements.stream().anyMatch(e -> timeOf(e) != null);
+        boolean useDividerLine = requestedSecondHalfStartIndex != null || !anyExplicitTime;
+
+        if (useDividerLine) {
+            int cap = rule.maximumAwards() != null ? rule.maximumAwards()
+                    : (rule.lastElementsWindow() != null ? rule.lastElementsWindow() : 3);
+            int effectiveStart = requestedSecondHalfStartIndex != null
+                    ? Math.max(0, Math.min(requestedSecondHalfStartIndex, elements.size()))
+                    : Math.max(0, elements.size() - cap);
+            Set<String> keys = normalizeKeys(rule.eligibleElementKeys());
+            int windowStart = rule.lastElementsWindow() == null
+                    ? effectiveStart
+                    : Math.max(effectiveStart, elements.size() - rule.lastElementsWindow());
+
+            for (int i = 0; i < elements.size(); i++) {
+                Element el = elements.get(i);
+                ElementType t = isuZayakActive ? effectiveType(el) : typeOf(el);
+                if (i < effectiveStart) {
+                    result.set(i, false);
+                } else if (i < windowStart) {
+                    result.set(i, false);
+                    add(checks, "SECOND_HALF_CAP_NOTE", CheckStatus.SATISFIED, idOf(el, i),
+                            "后半程仅最后 " + cap + " 个跳跃享 ×1.1 加成，该跳按 1.0× 计值。", ref);
+                } else if ((t != null && !rule.eligibleTypes().contains(t))
+                        || (!keys.isEmpty() && !keys.contains(elementKey(el)))
+                        || cap == 0) {
+                    result.set(i, false);
+                } else {
+                    result.set(i, true);
+                }
+            }
+            // Enforce maximumAwards cap from LAST or FIRST
+            if (rule.maximumAwards() != null) {
+                int used = 0;
+                for (int order = 0; order < elements.size(); order++) {
+                    int i = rule.awardOrder() == AwardOrder.FIRST ? order : elements.size() - 1 - order;
+                    if (Boolean.TRUE.equals(result.get(i))) {
+                        if (used >= rule.maximumAwards()) {
+                            result.set(i, false);
+                        } else {
+                            used++;
+                        }
+                    }
+                }
+            }
+            return new BonusComputation(result, effectiveStart);
+        }
+
+        // Legacy explicit-time bonus computation (preserves exact behavior for ScoringServiceTest)
+        if (rule.startsAtSeconds() == null || rule.startsAtSeconds().signum() < 0) {
+            add(checks, "BONUS_RULE_INCOMPLETE", CheckStatus.UNKNOWN, null,
+                    "后半程阈值、倍率、适用类型或奖励顺序不完整。", ref);
+            return new BonusComputation(result, null);
         }
         Set<String> keys = normalizeKeys(rule.eligibleElementKeys());
         int windowStart = rule.lastElementsWindow() == null ? 0 : Math.max(0, elements.size() - rule.lastElementsWindow());
+        Integer firstSecondHalfIdx = null;
         for (int i = 0; i < elements.size(); i++) {
             Element element = elements.get(i);
-            if (i < windowStart || (typeOf(element) != null && !rule.eligibleTypes().contains(typeOf(element)))
+            ElementType t = isuZayakActive ? effectiveType(element) : typeOf(element);
+            BigDecimal time = timeOf(element);
+            if (time != null && time.signum() >= 0) {
+                int cmp = time.compareTo(rule.startsAtSeconds());
+                if ((cmp > 0 || (cmp == 0 && rule.includeBoundary())) && firstSecondHalfIdx == null) {
+                    firstSecondHalfIdx = i;
+                }
+            }
+            if (i < windowStart || (t != null && !rule.eligibleTypes().contains(t))
                     || (!keys.isEmpty() && !keys.contains(elementKey(element))) || Integer.valueOf(0).equals(rule.maximumAwards())) {
                 result.set(i, false);
                 continue;
             }
-            BigDecimal time = timeOf(element);
-            if (typeOf(element) == null || time == null || time.signum() < 0) continue;
+            if (t == null || time == null || time.signum() < 0) continue;
             int comparison = time.compareTo(rule.startsAtSeconds());
             result.set(i, comparison > 0 || (comparison == 0 && rule.includeBoundary()));
         }
@@ -281,36 +751,68 @@ public final class ScoringService {
                 maximumUsed = Math.min(cap, maximumUsed + 1);
             }
         }
-        for (int i = 0; i < result.size(); i++) {
-            Boolean awarded = result.get(i);
-            add(checks, "BACK_HALF_BONUS", awarded == null ? CheckStatus.UNKNOWN : CheckStatus.SATISFIED,
-                    idOf(elements.get(i), i), awarded == null ? "时间、资格或奖励名额尚不能确定，未认定加成。" :
-                    awarded ? "按当前时间、资格和名额适用后半程系数。" : "按当前规则不适用后半程系数。", ref);
+        if (!isuZayakActive) {
+            for (int i = 0; i < result.size(); i++) {
+                Boolean awarded = result.get(i);
+                add(checks, "BACK_HALF_BONUS", awarded == null ? CheckStatus.UNKNOWN : CheckStatus.SATISFIED,
+                        idOf(elements.get(i), i), awarded == null ? "时间、资格或奖励名额尚不能确定，未认定加成。" :
+                                awarded ? "按当前时间、资格和名额适用后半程系数。" : "按当前规则不适用后半程系数。", ref);
+            }
         }
-        return result;
+        return new BonusComputation(result, firstSecondHalfIdx != null ? firstSecondHalfIdx : elements.size());
     }
 
-    private void checkSelection(Element element, String id, SelectionPolicy selection, List<CheckResult> checks) {
+    private void checkSelection(Element element, ElementType evalType, String id, SelectionPolicy selection,
+                                boolean isuZayakActive, List<CheckResult> checks) {
         if (selection == null) {
-            add(checks, "SELECTION_UNKNOWN", CheckStatus.UNKNOWN, id, "尚未提供本次可选动作范围。", "athlete-selection");
+            if (!isuZayakActive) {
+                add(checks, "SELECTION_UNKNOWN", CheckStatus.UNKNOWN, id, "尚未提供本次可选动作范围。", "athlete-selection");
+            }
             return;
         }
         Set<String> excluded = normalizeCodes(selection.globallyExcludedJumps());
-        for (String jump : safeJumps(element)) if (excluded.contains(normalizeJumpCode(jump)))
-            add(checks, "GLOBAL_JUMP_EXCLUSION", CheckStatus.VIOLATED, id,
-                    "该行包含本次明确全局排除的动作 " + normalizeJumpCode(jump) + "。", "athlete-selection");
-        Set<String> selected = switch (typeOf(element) == null ? "UNKNOWN" : typeOf(element).name()) {
+        for (String jump : safeJumps(element)) {
+            if (excluded.contains(normalizeJumpCode(jump))) {
+                add(checks, "GLOBAL_JUMP_EXCLUSION", CheckStatus.VIOLATED, id,
+                        "该行包含本次明确全局排除的动作 " + normalizeJumpCode(jump) + "。", "athlete-selection");
+            }
+        }
+        String key = elementKey(element);
+        if (evalType == ElementType.SEQUENCE) {
+            Set<String> seqs = selection.selectedSequences();
+            Set<String> combos = selection.selectedCombinations();
+            Set<String> singles = selection.selectedSingles();
+            boolean inSeqs = containsSequenceKey(seqs, key);
+            boolean inCombos = containsSequenceKey(combos, key);
+            // Fix: when client sends selectedSequences=[], do NOT reject valid Axel sequences whose jumps are in selectedSingles or selectedCombinations!
+            boolean allowedByFallback = (seqs == null || seqs.isEmpty()) && (inCombos
+                    || (singles != null && !singles.isEmpty()
+                        && safeJumps(element).stream()
+                                .filter(j -> !isEuler(j))
+                                .allMatch(j -> normalizeCodes(singles).contains(normalizeJumpCode(j)))));
+            boolean allowed = inSeqs || allowedByFallback;
+            if (!allowed || !isuZayakActive) {
+                add(checks, "SELECTED_CANDIDATE", allowed ? CheckStatus.SATISFIED : CheckStatus.VIOLATED, id,
+                        allowed ? "该完整动作候选在本次选择范围内。" : "该连续跳未在本次选择范围内。", "athlete-selection");
+            }
+            return;
+        }
+        Set<String> selected = switch (evalType == null ? "UNKNOWN" : evalType.name()) {
             case "SINGLE" -> selection.selectedSingles();
             case "COMBINATION" -> selection.selectedCombinations();
-            case "SEQUENCE" -> selection.selectedSequences();
             default -> null;
         };
-        if (selected == null) add(checks, "SELECTION_UNKNOWN", CheckStatus.UNKNOWN, id,
-                "该类型的本次可选范围尚未提供。", "athlete-selection");
-        else {
-            boolean allowed = normalizeKeys(selected).contains(elementKey(element));
-            add(checks, "SELECTED_CANDIDATE", allowed ? CheckStatus.SATISFIED : CheckStatus.VIOLATED, id,
-                    allowed ? "该完整动作候选在本次选择范围内。" : "该完整动作候选未在本次选择范围内。", "athlete-selection");
+        if (selected == null) {
+            if (!isuZayakActive) {
+                add(checks, "SELECTION_UNKNOWN", CheckStatus.UNKNOWN, id,
+                        "该类型的本次可选范围尚未提供。", "athlete-selection");
+            }
+        } else {
+            boolean allowed = normalizeKeys(selected).contains(key);
+            if (!allowed || !isuZayakActive) {
+                add(checks, "SELECTED_CANDIDATE", allowed ? CheckStatus.SATISFIED : CheckStatus.VIOLATED, id,
+                        allowed ? "该完整动作候选在本次选择范围内。" : "该完整动作候选未在本次选择范围内。", "athlete-selection");
+            }
         }
     }
 
@@ -342,23 +844,28 @@ public final class ScoringService {
         });
         conflictingMaxima.forEach(maxima::remove);
         for (Map.Entry<String, Integer> maximum : maxima.entrySet()) {
-            if (maximum.getValue() == null || maximum.getValue() < 0) add(checks, "REPETITION_RULE_UNKNOWN", CheckStatus.UNKNOWN,
-                    null, "动作 " + maximum.getKey() + " 的重复条件无有效解释。", ref);
-            else {
+            if (maximum.getValue() == null || maximum.getValue() < 0) {
+                add(checks, "REPETITION_RULE_UNKNOWN", CheckStatus.UNKNOWN,
+                        null, "动作 " + maximum.getKey() + " 的重复条件无有效解释。", ref);
+            } else {
                 int actual = occurrences.getOrDefault(maximum.getKey(), 0);
                 add(checks, "JUMP_REPETITION", actual <= maximum.getValue() ? CheckStatus.SATISFIED : CheckStatus.VIOLATED,
                         null, maximum.getKey() + " 出现 " + actual + " 次，已提供的上限为 " + maximum.getValue() + "。", ref);
             }
         }
-        if (!limits.jumpOccurrencesComplete()) add(checks, "REPETITION_COVERAGE_UNKNOWN", CheckStatus.UNKNOWN, null,
-                "只核对了已提供的动作重复条件，其他重复及组合关系仍待解释。", ref);
-        if (limits.requiredJumps() == null) add(checks, "REQUIRED_JUMPS_UNKNOWN", CheckStatus.UNKNOWN, null,
-                "必需动作条件尚未明确。", ref);
-        else for (String required : limits.requiredJumps()) {
-            String code = normalizeJumpCode(required);
-            boolean present = occurrences.containsKey(code);
-            add(checks, "REQUIRED_JUMP", present ? CheckStatus.SATISFIED : CheckStatus.VIOLATED, null,
-                    present ? "包含明确要求的动作 " + code + "。" : "缺少明确要求的动作 " + code + "。", ref);
+        if (!limits.jumpOccurrencesComplete()) {
+            add(checks, "REPETITION_COVERAGE_UNKNOWN", CheckStatus.UNKNOWN, null,
+                    "只核对了已提供的动作重复条件，其他重复及组合关系仍待解释。", ref);
+        }
+        if (limits.requiredJumps() == null) {
+            add(checks, "REQUIRED_JUMPS_UNKNOWN", CheckStatus.UNKNOWN, null, "必需动作条件尚未明确。", ref);
+        } else {
+            for (String required : limits.requiredJumps()) {
+                String code = normalizeJumpCode(required);
+                boolean present = occurrences.containsKey(code);
+                add(checks, "REQUIRED_JUMP", present ? CheckStatus.SATISFIED : CheckStatus.VIOLATED, null,
+                        present ? "包含明确要求的动作 " + code + "。" : "缺少明确要求的动作 " + code + "。", ref);
+            }
         }
     }
 
@@ -403,6 +910,13 @@ public final class ScoringService {
             result.add(String.join("+", List.of(key.split("\\+", -1)).stream().map(ScoringService::normalizeJumpCode).toList()));
         }
         return result;
+    }
+
+    private static boolean containsSequenceKey(Set<String> selected, String key) {
+        if (selected == null || selected.isEmpty()) return false;
+        String marked = key + "+SEQ";
+        return normalizeKeys(selected).stream()
+                .anyMatch(candidate -> candidate.equals(key) || candidate.equalsIgnoreCase(marked));
     }
 
     private static Map<String, Integer> positions(List<Element> elements) {

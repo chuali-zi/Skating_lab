@@ -1,31 +1,72 @@
 package com.skatingcoach.api;
 
+import com.skatingcoach.planning.RecoverySolver;
+import com.skatingcoach.scoring.RuleProfileRegistry;
+import com.skatingcoach.scoring.RuleProfileRegistry.ResolvedRule;
 import com.skatingcoach.scoring.ScoringModels;
 import com.skatingcoach.scoring.ScoringService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/v1/scoring")
 public class ScoringController {
     private final ScoringService scoring = new ScoringService();
+    private final RuleProfileRegistry ruleProfiles;
+    private final RecoverySolver recoverySolver;
+
+    @Autowired
+    public ScoringController(RuleProfileRegistry ruleProfiles, RecoverySolver recoverySolver) {
+        this.ruleProfiles = ruleProfiles;
+        this.recoverySolver = recoverySolver;
+    }
+
+    public ScoringController() {
+        this.ruleProfiles = new RuleProfileRegistry();
+        this.recoverySolver = new RecoverySolver(this.ruleProfiles);
+    }
 
     @PostMapping("/evaluate")
     public ScoringModels.Evaluation evaluate(@RequestBody ScoringModels.EvaluationRequest input) {
-        return scoring.evaluate(input);
+        ResolvedRule resolved = ruleProfiles.resolveForScoring(input.ruleProfileId(), input.ruleSet());
+        ScoringModels.Evaluation eval = scoring.evaluate(new ScoringModels.EvaluationRequest(
+                input.elements(), resolved.ruleSet(), input.selection(),
+                resolved.profile().id(), input.secondHalfStartIndex()));
+        return eval.withScoreMode(resolved.scoreMode());
     }
 
     @PostMapping("/recovery")
     public ScoringModels.RecoveryEvaluation recovery(@RequestBody ScoringModels.RecoveryRequest input) {
-        return scoring.evaluateRecovery(input);
+        ResolvedRule resolved = ruleProfiles.resolveForScoring(input.ruleProfileId(), input.ruleSet());
+        ScoringModels.RecoveryEvaluation rec = scoring.evaluateRecovery(new ScoringModels.RecoveryRequest(
+                input.completedPrefix(), input.proposedElements(), resolved.ruleSet(), input.selection(),
+                resolved.profile().id(), input.secondHalfStartIndex()));
+        return new ScoringModels.RecoveryEvaluation(
+                rec.prefixPreserved(), rec.frozenElementCount(),
+                rec.evaluation().withScoreMode(resolved.scoreMode()));
     }
 
     @PostMapping("/compare")
     public ScoringModels.Comparison compare(@RequestBody ScoringModels.ComparisonRequest input) {
-        return scoring.compare(input);
+        ResolvedRule resolved = ruleProfiles.resolveForScoring(input.ruleProfileId(), input.ruleSet());
+        var comparison = scoring.compare(new ScoringModels.ComparisonRequest(
+                input.before(), input.after(), resolved.ruleSet(), input.selection(),
+                resolved.profile().id(), input.secondHalfStartIndex()));
+        return new ScoringModels.Comparison(comparison.before().withScoreMode(resolved.scoreMode()),
+                comparison.after().withScoreMode(resolved.scoreMode()), comparison.evaluatedBvDelta(), comparison.changes());
     }
 
     @PostMapping("/default-failure")
-    public org.springframework.http.ResponseEntity<ScoringModels.FailureScenario> defaultFailure(@RequestBody ScoringModels.EvaluationRequest input) {
-        return org.springframework.http.ResponseEntity.of(scoring.defaultFailureScenario(input));
+    public ResponseEntity<ScoringModels.FailureScenario> defaultFailure(@RequestBody ScoringModels.EvaluationRequest input) {
+        ResolvedRule resolved = ruleProfiles.resolveForScoring(input.ruleProfileId(), input.ruleSet());
+        return ResponseEntity.of(scoring.defaultFailureScenario(new ScoringModels.EvaluationRequest(
+                input.elements(), resolved.ruleSet(), input.selection(),
+                resolved.profile().id(), input.secondHalfStartIndex())));
+    }
+
+    @PostMapping("/solve-recovery")
+    public ScoringModels.SolveRecoveryResponse solveRecovery(@RequestBody ScoringModels.SolveRecoveryRequest input) {
+        return recoverySolver.solve(input);
     }
 }

@@ -28,8 +28,11 @@ public class PlanBodyProjector {
                     ? null : mapper.convertValue(proposed.path("selection"), ScoringModels.SelectionPolicy.class)));
             JsonNode prefix = proposed.has("completedPrefix") ? proposed.get("completedPrefix") : proposed.get("actualPrefix");
             if (prefix != null && !prefix.isNull()) clean.set("completedPrefix", mapper.valueToTree(elements(prefix)));
-            for (String field : List.of("notes", "failureDescription")) {
+            for (String field : List.of("notes", "failureDescription", "ruleProfileId")) {
                 if (proposed.path(field).isTextual()) clean.put(field, proposed.path(field).asText());
+            }
+            if (proposed.path("secondHalfStartIndex").isIntegralNumber()) {
+                clean.put("secondHalfStartIndex", proposed.path("secondHalfStartIndex").asInt());
             }
             if (proposed.path("sourcePlanId").isTextual()) clean.put("sourcePlanId", UUID.fromString(proposed.path("sourcePlanId").asText()).toString());
             if (proposed.path("sourcePlanRevision").isIntegralNumber()) clean.put("sourcePlanRevision", proposed.path("sourcePlanRevision").asLong());

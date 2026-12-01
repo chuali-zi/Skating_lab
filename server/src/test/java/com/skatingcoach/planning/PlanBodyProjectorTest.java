@@ -36,9 +36,11 @@ class PlanBodyProjectorTest {
     }
 
     @Test void acceptsCanonicalRecoveryPrefixAndRejectsUnstructuredPlanBody() throws Exception {
-        var projected = projector.project(mapper.readTree("{\"elements\":[],\"actualPrefix\":[],\"sourcePlanId\":\"00000000-0000-0000-0000-000000000001\"}"));
+        var projected = projector.project(mapper.readTree("{\"elements\":[],\"actualPrefix\":[],\"sourcePlanId\":\"00000000-0000-0000-0000-000000000001\",\"ruleProfileId\":\"isu-2026-27-senior-women-fs\",\"secondHalfStartIndex\":3}"));
         assertThat(projected.has("completedPrefix")).isTrue();
         assertThat(projected.has("actualPrefix")).isFalse();
+        assertThat(projected.path("ruleProfileId").asText()).isEqualTo("isu-2026-27-senior-women-fs");
+        assertThat(projected.path("secondHalfStartIndex").asInt()).isEqualTo(3);
         assertThatThrownBy(() -> projector.project(mapper.createArrayNode())).isInstanceOf(ApiException.class);
     }
 }

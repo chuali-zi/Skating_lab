@@ -11,11 +11,13 @@ import com.skatingcoach.knowledge.CoachingLibraryService.CorpusData;
 import com.skatingcoach.knowledge.Evidence;
 import com.skatingcoach.knowledge.ExpertCorpus;
 import com.skatingcoach.knowledge.TextProcessing;
+import com.skatingcoach.scoring.RuleProfileRegistry;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Stream;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.UriUtils;
 
@@ -26,6 +28,7 @@ public class CompetitionEncyclopediaService {
     private static final Set<ElementType> JUMP_ELEMENTS = Set.of(ElementType.SINGLE, ElementType.COMBINATION, ElementType.SEQUENCE);
     private final Map<String, Entry> entries = new LinkedHashMap<>();
     private final Map<String, List<String>> facets;
+    private final RuleProfileRegistry ruleProfiles;
 
     private record Label(String compact, Set<String> words, Set<String> bigrams) {
         static Label of(String text) {
@@ -39,6 +42,12 @@ public class CompetitionEncyclopediaService {
     private record Match(Entry entry, double score, int facetMatches) {}
 
     public CompetitionEncyclopediaService(ObjectMapper mapper, ExpertCorpus expert) {
+        this(mapper, expert, new RuleProfileRegistry(expert));
+    }
+
+    @Autowired
+    public CompetitionEncyclopediaService(ObjectMapper mapper, ExpertCorpus expert, RuleProfileRegistry ruleProfiles) {
+        this.ruleProfiles = ruleProfiles;
         JsonNode bundle = CorpusData.load(mapper, RESOURCE);
         var values = CorpusData.verifiedJumpBaseValues(expert);
         String edition = join(" / ", field(bundle, "schemaVersion"), field(bundle, "updatedAt"), expert.revision());
@@ -91,6 +100,8 @@ public class CompetitionEncyclopediaService {
     }
 
     public Optional<RuleSet> executableRuleSet(String keyOrQuery) {
+        Optional<RuleSet> fromRegistry = ruleProfiles.find(keyOrQuery).map(RuleProfileRegistry.RuleProfile::ruleSet);
+        if (fromRegistry.isPresent()) return fromRegistry;
         return resolve(keyOrQuery).map(Entry::rules);
     }
 
@@ -99,6 +110,10 @@ public class CompetitionEncyclopediaService {
         if (q.compact().isEmpty()) return Optional.empty();
         Entry keyMatch = entries.get(CorpusData.normalize(keyOrQuery));
         if (keyMatch != null) return Optional.of(keyMatch);
+        // Check unified RuleProfileRegistry aliases (e.g. "2026/27 ISU 成年女子单人自由滑" -> isu-2026-27-senior-women-fs)
+        Optional<Entry> viaRegistry = ruleProfiles.find(keyOrQuery)
+                .map(p -> entries.get(CorpusData.normalize(p.id())));
+        if (viaRegistry.isPresent()) return viaRegistry;
         var exact = entries.values().stream().filter(e -> e.names().stream()
                 .anyMatch(name -> name.compact().equals(q.compact()))).limit(2).toList();
         if (!exact.isEmpty()) return exact.size() == 1 ? Optional.of(exact.get(0)) : Optional.empty();
@@ -215,8 +230,28 @@ public class CompetitionEncyclopediaService {
                     integer(spec, "secondHalfWindowLastElements"), integer(spec, "secondHalfMaxBonusElements"),
                     "first".equals(CorpusData.normalize(order)) ? AwardOrder.FIRST : AwardOrder.LAST);
         }
+        ZayakPolicy zayak = buildZayakPolicy(key, spec, limits);
         return new RuleSet(key, version, RESOURCE + "#" + key + "/ruleSpec · " + ExpertCorpus.SCOPE + " SOV (bv.*)", values, bonus,
-                decimal(spec, "sequenceMultiplier", BigDecimal.ONE), limits, 2, RoundingMode.HALF_UP, true, List.of());
+                decimal(spec, "sequenceMultiplier", BigDecimal.ONE), limits, 2, RoundingMode.HALF_UP, true, List.of(), zayak);
+    }
+
+    private static ZayakPolicy buildZayakPolicy(String key, JsonNode spec, Limits limits) {
+        Integer maxEl = limits.elements() != null ? limits.elements().maximum() : null;
+        Integer maxCombos = limits.combinations() != null ? limits.combinations().maximum() : null;
+        Integer maxThree = integer(spec, "maxThreeJumpCombos");
+        boolean axelReq = Set.of("true", "1", "yes", "是").contains(CorpusData.normalize(field(spec, "axelRequired")));
+        boolean quadOk = Set.of("true", "1", "yes", "是").contains(CorpusData.normalize(field(spec, "quadAllowed")));
+        if (Integer.valueOf(3).equals(maxEl) || (key != null && key.endsWith("-sp"))) {
+            return ZayakPolicy.isuSp(quadOk);
+        }
+        boolean is2627 = key != null && key.contains("2026-27");
+        if (is2627) {
+            return ZayakPolicy.isu202627Fs();
+        }
+        int groups = maxCombos != null ? maxCombos : 2;
+        int threeMax = maxThree != null ? maxThree : 1;
+        return new ZayakPolicy(true, false, axelReq, quadOk, groups, threeMax, 2, 1, 2, null, 1, true, false,
+                ZayakPolicy.DEFAULT_SOLO_REP_FACTOR);
     }
 
     private static String ruleSummary(JsonNode row, JsonNode spec, RuleSet rules) {

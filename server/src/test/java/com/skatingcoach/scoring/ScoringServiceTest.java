@@ -184,6 +184,17 @@ class ScoringServiceTest {
         assertNull(evaluate(List.of(sequence), missing).evaluatedTotal());
     }
 
+    @Test void optionalSequenceSuffixMatchesOnlyASequenceWithTheSelectedJumps() {
+        var rule = rules(BonusRule.none());
+        var selection = new SelectionPolicy(Set.of(), Set.of(), Set.of("3s+2t+SEQ"), Set.of());
+        var sequence = new Element("a", ElementType.SEQUENCE, List.of("3S", "2T"), decimal("100"));
+        var combo = new Element("a", ElementType.COMBINATION, sequence.jumps(), sequence.plannedStartSeconds());
+        assertTrue(has(service.evaluate(new EvaluationRequest(List.of(sequence), rule, selection)),
+                "SELECTED_CANDIDATE", CheckStatus.SATISFIED));
+        assertTrue(has(service.evaluate(new EvaluationRequest(List.of(combo), rule, selection)),
+                "SELECTED_CANDIDATE", CheckStatus.VIOLATED));
+    }
+
     private Evaluation evaluate(List<Element> elements, RuleSet rules) {
         return service.evaluate(new EvaluationRequest(elements, rules, selection(elements)));
     }

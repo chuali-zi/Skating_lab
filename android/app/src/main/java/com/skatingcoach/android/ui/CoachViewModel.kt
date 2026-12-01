@@ -9,7 +9,9 @@ import com.skatingcoach.android.BuildConfig
 import com.skatingcoach.android.data.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -21,13 +23,38 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody
 import okio.BufferedSink
 import okio.source
-import java.util.UUID
 import java.security.MessageDigest
+import java.util.UUID
 
-internal fun parsePlanTime(input: String): Double? = input.toDoubleOrNull()?.takeIf { it.isFinite() }
+internal fun parsePlanTime(input: String): Double? = input.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
 
-enum class Destination(val label: String) { PREPARE("准备"), PLAN("编排"), KNOWLEDGE("资料"), MEMORY("档案") }
-data class Candidate(val title: String, val body: PlanBody, val kind: String = "MAIN", val rationale: String = "", val evidenceIds: Set<String> = emptySet(), val evaluation: Evaluation? = null)
+enum class Destination(val label: String) {
+    PREPARE("准备"),
+    PLAN("编排"),
+    KNOWLEDGE("资料"),
+    MEMORY("档案"),
+}
+
+data class Candidate(
+    val id: String = UUID.randomUUID().toString(),
+    val tier: String = "BALANCED",
+    val tierLabel: String = "建议方案",
+    val title: String,
+    val shortTag: String = "",
+    val oneLiner: String = "",
+    val totalBv: Double? = null,
+    val deltaBvFromConservative: Double? = null,
+    val secondHalfStartIndex: Int? = null,
+    val secondHalfComboCount: Int? = null,
+    val zayakSummary: String = "",
+    val body: PlanBody,
+    val kind: String = "MAIN",
+    val rationale: String = "",
+    val evidenceIds: Set<String> = emptySet(),
+    val evaluation: Evaluation? = null,
+    val defaultRecovery: SolvedRecovery? = null,
+)
+
 data class CoachUiState(
     val destination: Destination = Destination.PREPARE,
     val recoveryMode: Boolean = false,
@@ -39,8 +66,13 @@ data class CoachUiState(
     val error: String? = null,
     val notice: String? = null,
     val draft: LocalDraft = LocalDraft(),
-    val catalog: List<JumpOption> = emptyList(),
+    val catalog: List<JumpOption> = LocalSkatingReference.defaultJumps,
+    val ruleProfiles: List<RuleProfile> = LocalSkatingReference.defaultRuleProfiles,
     val competitions: List<CompetitionSummary> = emptyList(),
+    val comboSuggestions: List<ComboSuggestion> = emptyList(),
+    val comboSuggestionsLoading: Boolean = false,
+    val comboValidation: ComboValidationResult? = null,
+    val comboValidating: Boolean = false,
     val plans: List<PlanView> = emptyList(),
     val evaluation: Evaluation? = null,
     val evaluating: Boolean = false,
@@ -53,6 +85,7 @@ data class CoachUiState(
     val searchResult: SearchResult? = null,
     val explanation: String = "",
     val candidates: List<Candidate> = emptyList(),
+    val selectedCandidateId: String? = null,
     val recommendationEvidence: List<SearchHit> = emptyList(),
     val runId: String? = null,
     val recoveryBody: PlanBody? = null,
@@ -60,37 +93,137 @@ data class CoachUiState(
     val recoveryFrozenCount: Int = 0,
     val recoveryDescription: String = "",
     val recoverySaved: PlanView? = null,
+    val solvedRecovery: SolvedRecovery? = null,
+    val recoveryFailureMode: String = "MISSED_COMBO",
     val pendingVideoReview: VideoReview? = null,
     val videoJobToOpen: String? = null,
-)
+) {
+    val activeRuleProfile: RuleProfile
+        get() = profileForSnapshot(ruleProfiles, draft.ruleProfileId, draft.ruleSet)
+
+    fun profileForBody(body: PlanBody): RuleProfile {
+        val inherit = body.ruleProfileId == null || body.ruleProfileId == draft.ruleProfileId
+        val rules = body.ruleSet ?: draft.ruleSet.takeIf { inherit }
+        return profileForSnapshot(ruleProfiles, body.ruleProfileId ?: draft.ruleProfileId, rules)
+    }
+
+    val selectedCandidate: Candidate?
+        get() = candidates.firstOrNull { it.id == selectedCandidateId }
+
+    fun effectiveSplitIndex(recovery: Boolean): Int {
+        val els = if (recovery) recoveryBody?.elements.orEmpty() else draft.elements
+        val explicit = if (recovery) {
+            recoveryBody?.secondHalfStartIndex ?: recoveryEvaluation?.effectiveSecondHalfStartIndex
+        } else {
+            draft.secondHalfStartIndex ?: evaluation?.effectiveSecondHalfStartIndex
+        }
+        val profile = if (recovery) recoveryBody?.let(::profileForBody) ?: activeRuleProfile else activeRuleProfile
+        return ProgramReorderHelper.effectiveSplitIndex(els.size, explicit, profile.bonusLastElements)
+    }
+
+    internal fun withRecoveryLayout(elements: List<PlanElement>, split: Int?): CoachUiState {
+        val body = recoveryBody ?: return this
+        val prefix = body.completedPrefix
+        if (elements.take(prefix.size) != prefix) return this
+        val divider = split?.coerceIn(0, elements.size)
+        if (body.elements == elements && body.secondHalfStartIndex == divider) return this
+        val suffix = elements.drop(prefix.size)
+        val description = if (suffix.isEmpty()) "手工编排 · 无后续跳跃" else {
+            "手工编排 · 后续依次为 " + suffix.joinToString("、") { row ->
+                val key = row.jumps.joinToString("+").ifBlank { "待填写" }
+                if (row.type == "SEQUENCE") "$key+SEQ" else key
+            }
+        }
+        val originalSuffix = solvedRecovery?.scenario?.unchangedSuffix
+        val changedIds = if (originalSuffix == null) emptyList() else suffix.mapIndexedNotNull { index, row ->
+            row.id.takeIf { row != originalSuffix.getOrNull(index) }
+        }
+        return copy(
+            recoveryBody = body.copy(
+                elements = elements, secondHalfStartIndex = divider, failureDescription = description,
+                notes = body.notes.ifBlank { solvedRecovery?.scenario?.description ?: body.failureDescription.orEmpty() },
+            ),
+            recoveryDescription = description,
+            recoveryEvaluation = null,
+            solvedRecovery = solvedRecovery?.copy(
+                instruction = description, proposedElements = elements, changedElementIds = changedIds,
+                secondHalfStartIndex = divider, recoveredBv = null, recoveryDeltaBv = null, evaluation = null,
+            ),
+        )
+    }
+}
 
 class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("local_draft", 0)
+    private val writes = PendingWrites({ key -> prefs.getString(key, null) }, { key, id ->
+        prefs.edit().putString(key, id).apply()
+    })
+    private var pendingRecommendation: PendingRecommendation? = null
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; coerceInputValues = true }
     private var draftStorageKey = prefs.getString("lastDraftKey", "draft.unassigned")!!
-    private val restored = runCatching { json.decodeFromString<LocalDraft>(prefs.getString(draftStorageKey, null) ?: "{}") }.getOrDefault(LocalDraft())
-    private val mutableState = MutableStateFlow(CoachUiState(baseUrl = prefs.getString("baseUrl", "http://127.0.0.1:8080")!!, draft = restored))
+    private val restoredRaw = runCatching {
+        json.decodeFromString<LocalDraft>(prefs.getString(draftStorageKey, null) ?: "{}")
+    }.getOrDefault(LocalDraft())
+    private val restored = sanitizeDraft(restoredRaw)
+    private val mutableState = MutableStateFlow(
+        CoachUiState(
+            baseUrl = prefs.getString("baseUrl", "http://127.0.0.1:8080")!!,
+            draft = restored,
+            comboSuggestions = LocalSkatingReference.fallbackSuggestCombos(restored.selectedSingles, ruleProfileId = restored.ruleProfileId),
+        )
+    )
     val state = mutableState.asStateFlow()
     private var api: CoachApi? = null
     internal val connectedApi get() = api
+    private var conversationId: String? = null
+    private var localEditVersion = 0L
+    private var undoDraft: LocalDraft? = null
+    private var privacyEpoch: Long? = null
+    private var suggestJob: Job? = null
+    private var validateJob: Job? = null
+    private var videoReviewVersion = 0L
+
+    private fun sanitizeDraft(draft: LocalDraft): LocalDraft {
+        val cleanSingles = draft.selectedSingles.filterNot { it.equals("1Eu", ignoreCase = true) }.toSet()
+        val cleanExcluded = if (cleanSingles.isEmpty()) emptySet() else draft.excludedDefaults.filterNot { it.equals("1Eu", ignoreCase = true) }.toSet()
+        val profileId = draft.ruleProfileId.ifBlank { DEFAULT_RULE_PROFILE_ID }
+        val comp = draft.competition.ifBlank {
+            LocalSkatingReference.defaultRuleProfiles.firstOrNull { it.id == profileId }?.displayName
+                ?: "2026/27 ISU · 成年女单 · 自由滑"
+        }
+        return draft.copy(
+            selectedSingles = cleanSingles,
+            selectedCombinations = (draft.selectedCombinations + draft.selectedSequences).distinctBy(SelectionEditor::groupKey).toSet(),
+            selectedSequences = draft.selectedSequences.distinctBy(SelectionEditor::groupKey).toSet(),
+            excludedDefaults = cleanExcluded,
+            ruleProfileId = profileId,
+            competition = comp,
+        )
+    }
+
     fun openVideo(job: String) { mutableState.update { it.copy(destination = Destination.KNOWLEDGE, videoJobToOpen = job) } }
     fun closeVideo() { mutableState.update { it.copy(videoJobToOpen = null) } }
     fun attachVideo(review: VideoReview) {
         val draft = state.value.draft
         if (draft.planId == null || draft.contextInvalidated || draft.elements.isEmpty()) {
-            mutableState.update { it.copy(error = "请先在编排页打开已保存的有效主方案，再选择这条片段复核。") }
+            mutableState.update { it.copy(error = "请先在编排页保存当前主方案，再关联视频观察。") }
             return
         }
+        videoReviewVersion++
         mutableState.update { it.copy(pendingVideoReview = review, videoJobToOpen = null, destination = Destination.PLAN) }
     }
-    fun clearPendingReview() { mutableState.update { it.copy(pendingVideoReview = null) } }
-    private var conversationId: String? = null
-    private var localEditVersion = 0L
-    private var undoDraft: LocalDraft? = null
-    private var privacyEpoch: Long? = null
+    fun clearPendingReview() {
+        videoReviewVersion++
+        mutableState.update { it.copy(pendingVideoReview = null) }
+    }
 
     fun destination(value: Destination) { mutableState.update { it.copy(destination = value) } }
-    fun showRecovery(value: Boolean) { mutableState.update { it.copy(recoveryMode = value) } }
+    fun showRecovery(value: Boolean) {
+        mutableState.update { it.copy(recoveryMode = value) }
+        if (value && state.value.recoveryBody == null && state.value.draft.elements.isNotEmpty() && state.value.connected) {
+            solveRecovery()
+        }
+    }
     fun clearNotice() { mutableState.update { it.copy(notice = null) } }
     fun clearError() { mutableState.update { it.copy(error = null) } }
     fun closeKnowledgeDetail() { mutableState.update { it.copy(knowledgeDetail = null) } }
@@ -98,10 +231,32 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun openEvidence(evidence: SearchHit) { mutableState.update { it.copy(selectedEvidence = evidence) } }
     fun closeEvidence() { mutableState.update { it.copy(selectedEvidence = null) } }
 
+    fun selectRuleProfile(profile: RuleProfile) {
+        changeDraft { draft ->
+            val nextSplit = if (draft.elements.isEmpty()) {
+                null
+            } else {
+                ProgramReorderHelper.effectiveSplitIndex(draft.elements.size, null, profile.bonusLastElements)
+            }
+            draft.copy(
+                ruleProfileId = profile.id,
+                competition = profile.displayName.ifBlank { profile.shortLabel },
+                ruleSet = profile.ruleSet,
+                secondHalfStartIndex = nextSplit,
+            )
+        }
+        refreshComboSuggestions()
+        if (state.value.connected && state.value.draft.elements.isNotEmpty()) {
+            evaluate(false)
+        }
+    }
+
     fun selectCompetition(item: CompetitionSummary) {
-        val togglingOff = state.value.draft.competition == item.name || state.value.draft.competition == item.key
-        if (togglingOff) {
-            changeDraft { it.copy(competition = "", ruleSet = null) }
+        val matchedProfile = state.value.ruleProfiles.firstOrNull {
+            it.id == item.key || it.displayName == item.name
+        }
+        if (matchedProfile != null) {
+            selectRuleProfile(matchedProfile)
             return
         }
         changeDraft { it.copy(competition = item.name) }
@@ -117,104 +272,431 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun changeDraft(transform: (LocalDraft) -> LocalDraft) {
+    private fun changeDraft(
+        recordUndo: Boolean = true,
+        clearCandidateSelection: Boolean = false,
+        transform: (LocalDraft) -> LocalDraft,
+    ) {
         val previous = state.value.draft
-        undoDraft = previous
+        if (recordUndo) undoDraft = previous
         val next = transform(previous)
-        val scoreChanged = previous.elements != next.elements || previous.ruleSet != next.ruleSet || previous.selectedSingles != next.selectedSingles || previous.selectedCombinations != next.selectedCombinations
+        val clearRun = next != previous && pendingRecommendation?.let { it.draftFingerprint != draftFingerprint(next) } == true
+        val edit = prefs.edit().putString(draftStorageKey, json.encodeToString(next))
+        if (clearRun) {
+            pendingRecommendation = null
+            edit.remove("$draftStorageKey.pendingRecommendation")
+        }
+        val layoutChanged = previous.elements != next.elements ||
+            previous.secondHalfStartIndex != next.secondHalfStartIndex ||
+            previous.ruleProfileId != next.ruleProfileId
+        val scoreChanged = layoutChanged ||
+            previous.ruleSet != next.ruleSet ||
+            previous.selectedSingles != next.selectedSingles ||
+            previous.selectedCombinations != next.selectedCombinations ||
+            previous.selectedSequences != next.selectedSequences
         if (scoreChanged) localEditVersion++
-        mutableState.update { it.copy(draft = next, evaluation = if (scoreChanged) null else it.evaluation) }
-        prefs.edit().putString(draftStorageKey, json.encodeToString(next)).apply()
+        mutableState.update { st ->
+            // If user edited/dragged the main program, clear any unsaved cached recovery
+            // so switching to "失误预案" automatically re-solves against the latest layout!
+            val invalidateUnsavedRecovery = layoutChanged && st.recoverySaved == null
+            st.copy(
+                draft = next,
+                runId = if (clearRun) null else st.runId,
+                evaluation = st.evaluation.takeIf { next.elements.isNotEmpty() },
+                selectedCandidateId = if (clearCandidateSelection) null else st.selectedCandidateId,
+                recoveryBody = if (invalidateUnsavedRecovery) null else st.recoveryBody,
+                solvedRecovery = if (invalidateUnsavedRecovery) null else st.solvedRecovery,
+                recoveryEvaluation = if (invalidateUnsavedRecovery) null else st.recoveryEvaluation,
+            )
+        }
+        edit.apply()
+    }
+
+    fun beginDragUndoSnapshot() {
+        undoDraft = state.value.draft
     }
 
     fun updateSituation(value: String) = changeDraft { it.copy(situation = value) }
-    fun updateCompetition(value: String) = changeDraft { it.copy(competition = value) }
+    fun updateCompetition(value: String) {
+        val matched = state.value.ruleProfiles.firstOrNull {
+            it.displayName == value || it.shortLabel == value || it.id == value ||
+                (value == ISU_SCOPE_LABEL && it.id == DEFAULT_RULE_PROFILE_ID)
+        }
+        if (matched != null) {
+            selectRuleProfile(matched)
+        } else {
+            changeDraft { it.copy(competition = value) }
+        }
+    }
     fun updateTitle(value: String) = changeDraft { it.copy(title = value) }
-    fun toggleSingle(code: String) = changeDraft { SelectionEditor.toggleSingle(it, code, state.value.catalog) }
-    fun toggleCombination(code: String) = changeDraft { SelectionEditor.toggleCombination(it, code) }
-    fun toggleGroup(revolutions: Int) {
-        val group = state.value.catalog.filter { it.revolutions == revolutions }
-        val allSelected = group.all { it.code in state.value.draft.selectedSingles }
-        changeDraft { draft -> group.fold(draft) { next, jump ->
-            if ((jump.code in next.selectedSingles) == allSelected) SelectionEditor.toggleSingle(next, jump.code, state.value.catalog) else next
-        } }
+
+    fun toggleSingle(code: String) {
+        changeDraft { SelectionEditor.toggleSingle(it, code, state.value.catalog) }
+        refreshComboSuggestions()
     }
 
-    fun undo() { undoDraft?.let { previous -> changeDraft { previous }; mutableState.update { it.copy(notice = "已撤销最近一次修改") } } }
-    fun newPlan() { changeDraft { it.copy(title = "新的编排", elements = emptyList(), planId = null, planRevision = null, ruleSet = null, contextInvalidated = false) }; mutableState.update { it.copy(recoveryMode = false, recoveryBody = null, recoverySaved = null, explanation = "", candidates = emptyList(), destination = Destination.PLAN) } }
-    fun addElement() = changeDraft { it.copy(elements = it.elements + PlanElement(UUID.randomUUID().toString())) }
-    fun removeElement(id: String) = changeDraft { it.copy(elements = it.elements.filterNot { row -> row.id == id }) }
-    fun updateElement(id: String, jumps: String, time: String) {
-        changeDraft { draft -> draft.copy(elements = draft.elements.map { if (it.id == id) {
-            val codes = jumps.split('+').map(String::trim).filter(String::isNotBlank)
-            it.copy(jumps = codes, type = if (codes.size > 1) { if (it.type == "SEQUENCE") "SEQUENCE" else "COMBINATION" } else "SINGLE", plannedStartSeconds = parsePlanTime(time))
-        } else it }) }
+    fun toggleGroup(revolutions: Int) {
+        changeDraft { SelectionEditor.toggleGroup(it, revolutions, state.value.catalog) }
+        refreshComboSuggestions()
     }
+
+    fun clearAllSingles() {
+        changeDraft { it.copy(selectedSingles = emptySet(), excludedDefaults = emptySet()) }
+        refreshComboSuggestions()
+    }
+
+    fun toggleCombination(code: String) {
+        changeDraft { SelectionEditor.toggleCombination(it, code) }
+    }
+
+    fun refreshComboSuggestions(query: String = "") {
+        suggestJob?.cancel()
+        val currentDraft = state.value.draft
+        val fallback = LocalSkatingReference.fallbackSuggestCombos(
+            selectedSingles = currentDraft.selectedSingles,
+            query = query,
+            ruleProfileId = currentDraft.ruleProfileId,
+        )
+        val client = api
+        if (client == null || (currentDraft.selectedSingles.isEmpty() && query.isBlank())) {
+            mutableState.update { it.copy(comboSuggestions = fallback, comboSuggestionsLoading = false) }
+            return
+        }
+        // Keep previous authoritative server list visible during refresh so 1Eu SOV never flickers!
+        if (state.value.comboSuggestions.isEmpty()) {
+            mutableState.update { it.copy(comboSuggestions = fallback) }
+        }
+        suggestJob = viewModelScope.launch {
+            delay(120)
+            mutableState.update { it.copy(comboSuggestionsLoading = true) }
+            try {
+                val payload = buildJsonObject {
+                    put("selectedSingles", json.encodeToJsonElement(currentDraft.selectedSingles.toList()))
+                    put("ruleProfileId", currentDraft.ruleProfileId)
+                    put("query", query.trim())
+                }
+                val envelope = client.post<ComboSuggestEnvelope>("/api/v1/catalog/combinations/suggest", payload)
+                mutableState.update { it.copy(comboSuggestions = envelope.items.ifEmpty { fallback }) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (isActive) mutableState.update { it.copy(comboSuggestions = fallback) }
+            } finally {
+                if (isActive) mutableState.update { it.copy(comboSuggestionsLoading = false) }
+            }
+        }
+    }
+
+    fun validateCombination(input: String) {
+        val trimmed = input.trim()
+        if (trimmed.isBlank()) {
+            validateJob?.cancel()
+            mutableState.update { it.copy(comboValidation = null, comboValidating = false) }
+            return
+        }
+        val localResult = LocalSkatingReference.fallbackValidateCombo(trimmed, state.value.draft.ruleProfileId)
+        mutableState.update { it.copy(comboValidation = localResult) }
+        val client = api ?: return
+        validateJob?.cancel()
+        validateJob = viewModelScope.launch {
+            delay(180)
+            mutableState.update { it.copy(comboValidating = true) }
+            try {
+                val payload = buildJsonObject {
+                    put("input", trimmed)
+                    put("ruleProfileId", state.value.draft.ruleProfileId)
+                }
+                val result = client.post<ComboValidationResult>("/api/v1/catalog/combinations/validate", payload)
+                mutableState.update { it.copy(comboValidation = result) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                // Keep local validation result
+            } finally {
+                mutableState.update { it.copy(comboValidating = false) }
+            }
+        }
+    }
+
+    fun clearComboValidation() {
+        validateJob?.cancel()
+        mutableState.update { it.copy(comboValidation = null, comboValidating = false) }
+    }
+
+    fun undo() {
+        undoDraft?.let { previous ->
+            changeDraft(recordUndo = false) { previous }
+            mutableState.update { it.copy(notice = "已撤销最近一次修改") }
+        }
+    }
+
+    fun newPlan() {
+        if (pendingRecommendation != null) rememberRecommendation(null)
+        val profile = state.value.activeRuleProfile
+        changeDraft(clearCandidateSelection = true) {
+            it.copy(
+                title = "新的编排",
+                elements = emptyList(),
+                secondHalfStartIndex = null,
+                planId = null,
+                planRevision = null,
+                ruleProfileId = profile.id,
+                ruleSet = profile.ruleSet,
+                contextInvalidated = false,
+            )
+        }
+        mutableState.update {
+            it.copy(
+                recoveryMode = false,
+                recoveryBody = null,
+                recoverySaved = null,
+                solvedRecovery = null,
+                evaluation = null,
+                explanation = "",
+                candidates = emptyList(),
+                selectedCandidateId = null,
+                destination = Destination.PLAN,
+            )
+        }
+    }
+
+    fun addElement(initialJumps: List<String> = emptyList(), initialType: String? = null) {
+        val type = initialType ?: LocalSkatingReference.elementTypeForJumps(initialJumps)
+        val el = PlanElement(UUID.randomUUID().toString(), type = type, jumps = initialJumps)
+        changeDraft(clearCandidateSelection = true) { draft ->
+            val nextEls = draft.elements + el
+            val bonusLast = state.value.activeRuleProfile.bonusLastElements
+            val split = draft.secondHalfStartIndex ?: ProgramReorderHelper.effectiveSplitIndex(nextEls.size, null, bonusLast)
+            draft.copy(elements = nextEls, secondHalfStartIndex = split.coerceIn(0, nextEls.size))
+        }
+    }
+
+    fun removeElement(id: String) {
+        changeDraft(clearCandidateSelection = true) { draft ->
+            val removedIdx = draft.elements.indexOfFirst { it.id == id }
+            if (removedIdx < 0) return@changeDraft draft
+            val nextEls = draft.elements.filterNot { it.id == id }
+            val currentSplit = draft.secondHalfStartIndex
+            val nextSplit = when {
+                nextEls.isEmpty() -> null
+                currentSplit == null -> null
+                removedIdx < currentSplit -> (currentSplit - 1).coerceIn(0, nextEls.size)
+                else -> currentSplit.coerceIn(0, nextEls.size)
+            }
+            draft.copy(elements = nextEls, secondHalfStartIndex = nextSplit)
+        }
+    }
+
+    fun updateElement(id: String, jumps: String, time: String) {
+        val rawParts = jumps.split('+').map(String::trim).filter(String::isNotBlank)
+        val explicitSeq = rawParts.lastOrNull()?.equals("SEQ", ignoreCase = true) == true
+        val codes = if (explicitSeq) rawParts.dropLast(1) else rawParts
+        changeDraft(clearCandidateSelection = true) { draft ->
+            draft.copy(elements = draft.elements.map { row ->
+                if (row.id != id) return@map row
+                row.copy(
+                    jumps = codes,
+                    type = if (explicitSeq) "SEQUENCE" else LocalSkatingReference.elementTypeForJumps(codes, row.type),
+                    plannedStartSeconds = parsePlanTime(time),
+                )
+            })
+        }
+    }
+
     fun moveElement(from: Int, to: Int) {
         if (to !in state.value.draft.elements.indices) return
-        changeDraft { draft -> val rows = draft.elements.toMutableList(); rows.add(to, rows.removeAt(from)); draft.copy(elements = rows) }
+        changeDraft(clearCandidateSelection = true) { draft ->
+            val rows = draft.elements.toMutableList()
+            rows.add(to, rows.removeAt(from))
+            draft.copy(elements = rows)
+        }
     }
+
+    /**
+     * Unified drag handler for both jump rows and the physical "×1.1" second-half divider line.
+     */
+    fun reorderProgramRow(fromDisplayIndex: Int, toDisplayIndex: Int, recovery: Boolean = false): Boolean {
+        val current = state.value
+        val els = if (recovery) current.recoveryBody?.elements.orEmpty() else current.draft.elements
+        val split = current.effectiveSplitIndex(recovery)
+        val frozen = if (recovery) current.recoveryFrozenCount else 0
+        val moved = ProgramReorderHelper.moveRow(els, split, fromDisplayIndex, toDisplayIndex, frozen)
+            ?: return false
+        if (recovery) {
+            editRecovery(moved.secondHalfStartIndex) { moved.elements }
+        } else {
+            changeDraft(recordUndo = false, clearCandidateSelection = true) { draft ->
+                draft.copy(
+                    elements = moved.elements,
+                    secondHalfStartIndex = moved.secondHalfStartIndex,
+                )
+            }
+        }
+        return true
+    }
+
     fun openPlan(plan: PlanView) {
+        if (pendingRecommendation != null) rememberRecommendation(null)
         if (plan.kind == "RECOVERY") {
-            // A saved recovery belongs to its source plan, not whichever draft
-            // happened to be open before navigation.
             state.value.plans.firstOrNull { it.id == plan.body.sourcePlanId && it.kind == "MAIN" }?.let(::openPlan)
             localEditVersion++
-            mutableState.update { it.copy(recoveryMode = true, recoveryBody = plan.body, recoverySaved = plan, recoveryFrozenCount = plan.body.completedPrefix.size, recoveryDescription = plan.body.failureDescription.orEmpty(), recoveryEvaluation = null, destination = Destination.PLAN) }
+            mutableState.update {
+                it.copy(
+                    recoveryMode = true,
+                    recoveryBody = plan.body.copy(ruleProfileId = it.profileForBody(plan.body).id),
+                    recoverySaved = plan,
+                    recoveryFrozenCount = plan.body.completedPrefix.size,
+                    recoveryDescription = plan.body.failureDescription.orEmpty(),
+                    recoveryEvaluation = null,
+                    solvedRecovery = null,
+                    destination = Destination.PLAN,
+                )
+            }
         } else {
             val wasInvalidated = state.value.draft.contextInvalidated
-            changeDraft { it.copy(title = plan.title, elements = plan.body.elements, situation = plan.body.notes, planId = plan.id, planRevision = plan.revision, ruleSet = plan.body.ruleSet, contextInvalidated = plan.contextInvalidated, selectedSingles = plan.body.selection?.selectedSingles?.toSet() ?: it.selectedSingles, selectedCombinations = plan.body.selection?.selectedCombinations?.toSet() ?: it.selectedCombinations) }
+            val matchedProfile = profileForSnapshot(state.value.ruleProfiles, plan.body.ruleProfileId, plan.body.ruleSet)
+            changeDraft(clearCandidateSelection = true) {
+                SelectionEditor.restorePlanSelection(it, plan.body.selection).copy(
+                    title = plan.title,
+                    elements = plan.body.elements,
+                    secondHalfStartIndex = plan.body.secondHalfStartIndex,
+                    situation = plan.body.notes,
+                    planId = plan.id,
+                    planRevision = plan.revision,
+                    ruleProfileId = matchedProfile.id,
+                    competition = matchedProfile.displayName,
+                    ruleSet = plan.body.ruleSet ?: matchedProfile.ruleSet,
+                    contextInvalidated = plan.contextInvalidated,
+                )
+            }
             if (wasInvalidated || plan.contextInvalidated) undoDraft = null
-            mutableState.update { it.copy(destination = Destination.PLAN, recoveryMode = false, explanation = "", recoveryBody = null, recoverySaved = null) }
+            refreshComboSuggestions()
+            mutableState.update {
+                it.copy(
+                    destination = Destination.PLAN,
+                    recoveryMode = false,
+                    explanation = "",
+                    candidates = emptyList(),
+                    selectedCandidateId = null,
+                    recoveryBody = null,
+                    recoverySaved = null,
+                    solvedRecovery = null,
+                )
+            }
         }
         evaluate(plan.kind == "RECOVERY")
     }
-    fun reloadPlan() = operation("正在读取最新方案") {
+
+    fun reloadPlan() = operation("正在同步最新方案") {
         val id = state.value.draft.planId ?: return@operation
         openPlan(requireApi().get("/api/v1/plans/$id"))
     }
 
     fun connect(baseUrl: String, token: String) = operation("正在连接服务") {
         val parsed = Uri.parse(baseUrl.trim())
-        require(parsed.scheme == "https" || (BuildConfig.DEBUG && parsed.scheme == "http" && parsed.host in setOf("127.0.0.1", "localhost", "10.0.2.2"))) { "请输入 HTTPS 服务地址；开发版支持本机转发地址。" }
+        require(
+            parsed.scheme == "https" ||
+                (BuildConfig.DEBUG && parsed.scheme == "http" && parsed.host in setOf("127.0.0.1", "localhost", "10.0.2.2"))
+        ) { "请输入 HTTPS 服务地址；开发版支持本机转发地址。" }
         val client = withContext(Dispatchers.IO) { CoachApi(baseUrl) }
-        val identity = if (token.isNotBlank()) { client.token = token.trim(); client.get<ActorIdentity>("/api/v1/me") } else {
-            check(BuildConfig.DEBUG) { "请提供服务访问凭据。" }
+        val identity = if (token.isNotBlank()) {
+            client.token = token.trim()
+            client.get<ActorIdentity>("/api/v1/me")
+        } else {
+            check(BuildConfig.DEBUG) { "请提供访问凭据。" }
             val session = client.post<DevSession>("/api/v1/dev/session")
             client.token = session.token
             ActorIdentity(session.actorId, session.athleteId, session.displayName)
         }
         val catalog = client.get<List<JumpOption>>("/api/v1/catalog/jumps")
+            .filterNot { it.code.equals("1Eu", ignoreCase = true) }
+            .ifEmpty { LocalSkatingReference.defaultJumps }
+        val profileEnvelope = runCatching { client.get<RuleProfilesEnvelope>("/api/v1/rule-profiles") }.getOrNull()
+        val profiles = profileEnvelope?.items?.takeIf { it.isNotEmpty() } ?: LocalSkatingReference.defaultRuleProfiles
+        val defaultProfileId = profileEnvelope?.defaultProfileId?.takeIf { it.isNotBlank() } ?: DEFAULT_RULE_PROFILE_ID
         val session = client.post<Conversation>("/api/v1/sessions")
         api = client
         conversationId = session.id
-        val scopeHash = MessageDigest.getInstance("SHA-256").digest("${baseUrl.trim().trimEnd('/')}|${identity.athleteId}".toByteArray()).joinToString("") { "%02x".format(it) }
+        val scopeHash = MessageDigest.getInstance("SHA-256")
+            .digest("${baseUrl.trim().trimEnd('/')}|${identity.athleteId}".toByteArray())
+            .joinToString("") { "%02x".format(it) }
         val nextDraftKey = "draft.$scopeHash"
-        val scopedDraft = if (draftStorageKey == "draft.unassigned" || draftStorageKey == nextDraftKey) state.value.draft else runCatching { json.decodeFromString<LocalDraft>(prefs.getString(nextDraftKey, null) ?: "{}") }.getOrDefault(LocalDraft())
+        val loadedDraft = if (draftStorageKey == "draft.unassigned" || draftStorageKey == nextDraftKey) {
+            state.value.draft
+        } else {
+            runCatching { json.decodeFromString<LocalDraft>(prefs.getString(nextDraftKey, null) ?: "{}") }
+                .getOrDefault(LocalDraft())
+        }
+        val sanitized = sanitizeDraft(loadedDraft)
+        val boundProfile = profileForSnapshot(profiles, sanitized.ruleProfileId, sanitized.ruleSet, defaultProfileId)
+        val scopedDraft = sanitized.copy(
+            ruleProfileId = boundProfile.id,
+            competition = boundProfile.displayName.ifBlank { sanitized.competition },
+            ruleSet = sanitized.ruleSet ?: boundProfile.ruleSet,
+        )
         draftStorageKey = nextDraftKey
-        prefs.edit().putString("baseUrl", baseUrl.trim()).putString("lastDraftKey", nextDraftKey).putString(nextDraftKey, json.encodeToString(scopedDraft)).remove("draft.unassigned").apply()
-        undoDraft = null; privacyEpoch = null; localEditVersion++
-        mutableState.value = CoachUiState(baseUrl = baseUrl.trim(), connected = true, displayName = identity.displayName, catalog = catalog, draft = scopedDraft, notice = "服务已连接", busy = "正在同步资料", runId = prefs.getString("$nextDraftKey.recommendation", null))
+        prefs.edit()
+            .putString("baseUrl", baseUrl.trim())
+            .putString("lastDraftKey", nextDraftKey)
+            .putString(nextDraftKey, json.encodeToString(scopedDraft))
+            .remove("draft.unassigned")
+            .apply()
+        undoDraft = null
+        privacyEpoch = null
+        localEditVersion++
+        mutableState.value = CoachUiState(
+            baseUrl = baseUrl.trim(),
+            connected = true,
+            displayName = identity.displayName,
+            catalog = catalog,
+            ruleProfiles = profiles,
+            draft = scopedDraft,
+            comboSuggestions = LocalSkatingReference.fallbackSuggestCombos(scopedDraft.selectedSingles, ruleProfileId = scopedDraft.ruleProfileId),
+            notice = "已连接并同步规则库",
+            busy = "正在同步档案",
+        )
+        val storedRun = prefs.getString("$nextDraftKey.pendingRecommendation", null)?.let {
+            runCatching { json.decodeFromString<PendingRecommendation>(it) }.getOrNull()
+        }
+        rememberRecommendation(storedRun?.takeIf { it.draftFingerprint == draftFingerprint(scopedDraft) })
+        // Older clients stored completed run IDs as well, without identifying the originating draft.
+        prefs.edit().remove("$nextDraftKey.recommendation").apply()
         refreshAll(client)
+        refreshComboSuggestions()
+        if (scopedDraft.elements.isNotEmpty()) {
+            evaluate(false)
+        }
     }
 
     fun refresh() = operation("正在同步") { refreshAll(requireApi()) }
+
     private suspend fun refreshAll(client: CoachApi) {
         val plans = client.get<List<PlanView>>("/api/v1/plans")
         val memories = client.get<MemoryEnvelope>("/api/v1/memory")
         val knowledge = client.get<KnowledgeEnvelope>("/api/v1/knowledge")
         val catalog = client.get<ProfessionalCatalog>("/api/v1/knowledge/catalog")
         val competitions = runCatching { client.get<CompetitionSearchEnvelope>("/api/v1/competitions?limit=10").items }.getOrDefault(emptyList())
+        val profiles = runCatching { client.get<RuleProfilesEnvelope>("/api/v1/rule-profiles").items }
+            .getOrDefault(emptyList())
+            .ifEmpty { state.value.ruleProfiles }
         val revoked = privacyEpoch != null && privacyEpoch != memories.privacyEpoch
         if (revoked) undoDraft = null
         privacyEpoch = memories.privacyEpoch
         mutableState.update {
             val invalidated = plans.firstOrNull { plan -> plan.id == it.draft.planId }?.contextInvalidated ?: it.draft.contextInvalidated
-            it.copy(plans = plans, memories = memories.items, knowledge = knowledge.items, professionalSources = catalog.items,
+            val boundProfile = profiles.firstOrNull { p -> p.id == it.draft.ruleProfileId }
+            it.copy(
+                plans = plans,
+                memories = memories.items,
+                knowledge = knowledge.items,
+                professionalSources = catalog.items,
                 competitions = competitions,
-                draft = it.draft.copy(contextInvalidated = invalidated),
+                ruleProfiles = profiles,
+                draft = it.draft.copy(
+                    contextInvalidated = invalidated,
+                    ruleSet = it.draft.ruleSet ?: boundProfile?.ruleSet,
+                ),
                 explanation = if (revoked || invalidated) "" else it.explanation,
                 candidates = if (revoked || invalidated) emptyList() else it.candidates,
+                selectedCandidateId = if (revoked || invalidated) null else it.selectedCandidateId,
                 recommendationEvidence = if (revoked || invalidated) emptyList() else it.recommendationEvidence,
                 memorySource = if (revoked) null else it.memorySource,
                 selectedEvidence = if (revoked) null else it.selectedEvidence,
@@ -224,37 +706,96 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun body() = PlanBody(state.value.draft.elements, state.value.draft.ruleSet, state.value.draft.situation, selection = optionalSelection())
-    private fun selection() = Selection(state.value.draft.selectedSingles.toList(), state.value.draft.selectedCombinations.toList())
+    private fun body(): PlanBody {
+        val d = state.value.draft
+        val profile = state.value.activeRuleProfile
+        val split = d.secondHalfStartIndex ?: ProgramReorderHelper.effectiveSplitIndex(d.elements.size, null, profile.bonusLastElements)
+        return PlanBody(
+            elements = d.elements,
+            ruleSet = d.ruleSet ?: profile.ruleSet,
+            notes = d.situation,
+            selection = optionalSelection(),
+            ruleProfileId = profile.id,
+            secondHalfStartIndex = if (d.elements.isEmpty()) null else split,
+        )
+    }
+
+    private fun selection(): Selection {
+        val d = state.value.draft
+        val combos = d.selectedCombinations.filterNot { LocalSkatingReference.isSequenceKey(it) }
+        val seqs = (d.selectedSequences + d.selectedCombinations.filter { LocalSkatingReference.isSequenceKey(it) }).distinct()
+        return Selection(
+            selectedSingles = d.selectedSingles.toList(),
+            selectedCombinations = combos,
+            selectedSequences = seqs,
+        )
+    }
+
     private fun optionalSelection(): Selection? {
         val d = state.value.draft
-        return if (d.selectedSingles.isEmpty() && d.selectedCombinations.isEmpty()) null else selection()
+        return if (d.selectedSingles.isEmpty() && d.selectedCombinations.isEmpty() && d.selectedSequences.isEmpty()) null else selection()
     }
+
     fun evaluate(recovery: Boolean = false) {
         val client = api ?: return
         val version = localEditVersion
-        val planBody = if (recovery) state.value.recoveryBody ?: return else body()
+        val snapshot = state.value
+        val planBody = if (recovery) snapshot.recoveryBody ?: return else body()
+        if (planBody.elements.isEmpty()) {
+            mutableState.update { if (recovery) it.copy(recoveryEvaluation = null) else it.copy(evaluation = null) }
+            return
+        }
+        val profile = snapshot.profileForBody(planBody)
+        val split = planBody.secondHalfStartIndex
+            ?: ProgramReorderHelper.effectiveSplitIndex(planBody.elements.size, null, profile.bonusLastElements)
         mutableState.update { it.copy(evaluating = true) }
         viewModelScope.launch {
             try {
-                val sel = optionalSelection()
+                val sel = planBody.selection
                 val payload = buildJsonObject {
                     put(if (recovery) "proposedElements" else "elements", json.encodeToJsonElement(planBody.elements))
                     if (recovery) put("completedPrefix", json.encodeToJsonElement(planBody.completedPrefix))
-                    put("ruleSet", planBody.ruleSet ?: JsonNull)
+                    put("ruleProfileId", profile.id)
+                    put("secondHalfStartIndex", split)
+                    put("ruleSet", planBody.ruleSet ?: profile.ruleSet ?: JsonNull)
                     put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
                 }
-                val result = if (recovery) client.post<RecoveryEvaluation>("/api/v1/scoring/recovery", payload).evaluation else client.post<Evaluation>("/api/v1/scoring/evaluate", payload)
-                if (version == localEditVersion) mutableState.update { if (recovery) it.copy(recoveryEvaluation = result) else it.copy(evaluation = result) }
-            } catch (e: Exception) { if (e is CancellationException) throw e; mutableState.update { it.copy(error = e.message ?: "分值更新失败，请重试。") } }
-            finally { mutableState.update { it.copy(evaluating = false) } }
+                val result = if (recovery) {
+                    client.post<RecoveryEvaluation>("/api/v1/scoring/recovery", payload).evaluation
+                } else {
+                    client.post<Evaluation>("/api/v1/scoring/evaluate", payload)
+                }
+                if (version == localEditVersion) {
+                    mutableState.update {
+                        if (recovery) {
+                            it.copy(
+                                recoveryEvaluation = result,
+                                solvedRecovery = it.solvedRecovery?.copy(
+                                    recoveredBv = result.evaluatedTotal,
+                                    recoveryDeltaBv = if (result.evaluatedTotal != null && it.solvedRecovery.unchangedFailureBv != null) {
+                                        result.evaluatedTotal - it.solvedRecovery.unchangedFailureBv
+                                    } else null,
+                                    evaluation = result,
+                                )
+                            )
+                        } else {
+                            it.copy(evaluation = result)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (version == localEditVersion) mutableState.update { it.copy(error = e.message ?: "分值计算失败，请稍后重试。") }
+            } finally {
+                mutableState.update { it.copy(evaluating = false) }
+            }
         }
     }
 
     fun savePlan(recovery: Boolean = false) = operation("正在保存方案") {
         val client = requireApi()
         val snapshot = state.value
-        val planBody = if (recovery) snapshot.recoveryBody ?: error("先选择失误情景") else body()
+        val planBody = if (recovery) snapshot.recoveryBody ?: error("请先选择失误情景") else body()
         val existingId = if (recovery) snapshot.recoverySaved?.id else snapshot.draft.planId
         val revision = if (recovery) snapshot.recoverySaved?.revision else snapshot.draft.planRevision
         val payload = buildJsonObject {
@@ -264,68 +805,113 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             revision?.let { put("expectedRevision", it) }
         }
         val saved = if (recovery && existingId == null) {
-            val sourceId = snapshot.draft.planId ?: error("请先保存主编排，再保存与它关联的失误预案。")
-            client.post<SavedRecovery>("/api/v1/plans/$sourceId/recovery", buildJsonObject {
+            val sourceId = snapshot.draft.planId ?: error("请先保存主编排，再保存关联的失误预案。")
+            val path = "/api/v1/plans/$sourceId/recovery"
+            val request = buildJsonObject {
                 put("expectedRevision", snapshot.draft.planRevision ?: 0)
                 put("title", "${snapshot.draft.title} · 失误预案")
                 put("completedPrefix", json.encodeToJsonElement(planBody.completedPrefix))
                 put("proposedElements", json.encodeToJsonElement(planBody.elements))
+                put("ruleProfileId", snapshot.profileForBody(planBody).id)
+                planBody.secondHalfStartIndex?.let { put("secondHalfStartIndex", it) }
                 put("ruleSet", planBody.ruleSet ?: JsonNull)
-                put("selection", optionalSelection()?.let { json.encodeToJsonElement(it) } ?: JsonNull)
-                put("failureDescription", snapshot.recoveryDescription)
-                planBody.videoReview?.let { put("videoReview",json.encodeToJsonElement(it)) }
-            }).plan
-        } else if (existingId == null) client.post<PlanView>("/api/v1/plans", payload) else client.patch<PlanView>("/api/v1/plans/$existingId", payload)
-        if (recovery) mutableState.update { it.copy(recoverySaved = saved) } else {
+                put("selection", planBody.selection?.let { json.encodeToJsonElement(it) } ?: JsonNull)
+                put("failureDescription", planBody.failureDescription.orEmpty())
+                if (planBody.notes.isNotEmpty()) put("notes", planBody.notes)
+                planBody.videoReview?.let { put("videoReview", json.encodeToJsonElement(it)) }
+            }
+            submitWrite(path, request.toString()) { id ->
+                client.post<SavedRecovery>(path, JsonObject(request + ("requestId" to JsonPrimitive(id)))).plan
+            }
+        } else if (existingId == null) {
+            submitWrite("/api/v1/plans", payload.toString()) { id ->
+                client.post<PlanView>("/api/v1/plans", JsonObject(payload + ("requestId" to JsonPrimitive(id))))
+            }
+        } else {
+            client.patch<PlanView>("/api/v1/plans/$existingId", payload)
+        }
+        if (recovery) {
+            mutableState.update { it.copy(recoverySaved = saved) }
+        } else {
             val savedDraft = state.value.draft.copy(planId = saved.id, planRevision = saved.revision, contextInvalidated = saved.contextInvalidated)
             mutableState.update { it.copy(draft = savedDraft) }
             prefs.edit().putString(draftStorageKey, json.encodeToString(savedDraft)).apply()
         }
-        mutableState.update { it.copy(notice = "方案已保存到服务端") }
-        refreshAll(client)
+        mutableState.update { it.copy(plans = listOf(saved) + it.plans.filterNot { plan -> plan.id == saved.id }) }
+        refreshAfterWrite(client, "方案已保存")
     }
 
-    fun recommend(recovery: Boolean = false) = operation("正在结合资料分析") {
+    fun recommend(recovery: Boolean = false) = operation("正在生成编排方案") {
         val client = requireApi()
-        val session = conversationId ?: error("请重新连接服务")
+        val session = conversationId ?: error("请先连接服务")
         val snapshot = state.value
-        if (recovery) check(snapshot.draft.planId != null) { "请先保存主编排，再分析与它关联的失误预案。" }
-        mutableState.update { it.copy(explanation = "", candidates = emptyList(), recommendationEvidence = emptyList(), agentTrace = emptyList()) }
-        val prompt = buildString {
-            appendLine("请为我生成可编辑的跳跃编排与解释，考虑能力、偏好和疲劳，不仅追求 BV。")
-            appendLine("已选单跳（可用而非必须）：${snapshot.draft.selectedSingles.joinToString()}。")
-            appendLine("独立选择的连跳：${snapshot.draft.selectedCombinations.joinToString()}。")
-            appendLine("比赛与当前资料语境：${snapshot.draft.competition}")
-            appendLine("我的说明：${snapshot.draft.situation}")
-            if (recovery) appendLine("失误情景：${snapshot.recoveryDescription}。实际已完成前缀：${json.encodeToString(snapshot.recoveryBody?.elements?.take(snapshot.recoveryFrozenCount))}。保持已发生动作不变，仅调整剩余部分。")
+        val profile = snapshot.activeRuleProfile
+        if (recovery) {
+            // In recovery mode, run deterministic recovery solver directly for sub-second response!
+            solveRecoveryInternal(client, failureElementId = null, failureMode = snapshot.recoveryFailureMode)
+            return@operation
+        }
+        mutableState.update {
+            it.copy(
+                explanation = "",
+                candidates = emptyList(),
+                selectedCandidateId = null,
+                recommendationEvidence = emptyList(),
+                agentTrace = emptyList(),
+            )
         }
         val sel = optionalSelection()
-        val run = client.post<RecommendationRun>("/api/v1/recommendations", buildJsonObject {
-            put("requestId", UUID.randomUUID().toString()); put("sessionId", session); put("prompt", prompt)
-            snapshot.draft.planId?.let { put("planId", it) }
-            put("competitionKey", snapshot.draft.competition)
-            sel?.let { put("selection", json.encodeToJsonElement(it)) }
-            if (recovery) {
-                put("completedPrefix", json.encodeToJsonElement(snapshot.recoveryBody?.completedPrefix.orEmpty()))
-                snapshot.recoveryBody?.videoReview?.let { put("videoReview",json.encodeToJsonElement(it)) }
+        val prompt = buildString {
+            appendLine("请结合我的单跳、连跳与状态偏好生成可编辑的跳跃编排。")
+            appendLine("比赛规则：${profile.displayName}（${profile.summary}）")
+            if (snapshot.draft.situation.isNotBlank()) {
+                appendLine("个人说明：${snapshot.draft.situation}")
             }
-        })
-        readRun(run)
+        }
+        val fingerprint = draftFingerprint(snapshot.draft)
+        val pending = pendingRecommendation?.takeIf { it.draftFingerprint == fingerprint }
+            ?: PendingRecommendation(fingerprint, session).also(::rememberRecommendation)
+        val payload = buildJsonObject {
+            put("requestId", pending.requestId)
+            put("sessionId", pending.sessionId)
+            put("prompt", prompt)
+            snapshot.draft.planId?.let { put("planId", it) }
+            put("ruleProfileId", profile.id)
+            put("competitionKey", profile.displayName)
+            put("competition", profile.displayName)
+            put("situation", snapshot.draft.situation)
+            (snapshot.draft.ruleSet ?: profile.ruleSet)?.let { put("ruleSet", it) }
+            sel?.let { put("selection", json.encodeToJsonElement(it)) }
+        }
+        var acknowledged = pending.runId != null
+        try {
+            val initial = if (pending.runId == null) client.post<RecommendationRun>("/api/v1/recommendations", payload)
+                else client.get<RecommendationRun>("/api/v1/recommendations/${pending.runId}")
+            if (pendingRecommendation != pending) return@operation
+            acknowledged = true
+            val accepted = pending.copy(runId = initial.id)
+            rememberRecommendation(accepted)
+            readRun(client, accepted, initial)
+        } catch (e: ApiException) {
+            if (pendingRecommendation?.requestId == pending.requestId &&
+                ((!acknowledged && e.definitivelyRejected()) || e.status in setOf(404, 410))) {
+                rememberRecommendation(null)
+            }
+            throw e
+        }
     }
 
-    fun resumeRun() = operation("正在查看分析进度") {
-        val id = state.value.runId ?: return@operation
-        readRun(requireApi().get("/api/v1/recommendations/$id"))
+    private fun rememberRecommendation(pending: PendingRecommendation?) {
+        pendingRecommendation = pending
+        prefs.edit().putString("$draftStorageKey.pendingRecommendation", pending?.let { json.encodeToString(it) }).apply()
+        mutableState.update { it.copy(runId = pending?.runId) }
     }
 
-    private suspend fun readRun(initial: RecommendationRun) {
-        var run = initial
-        prefs.edit().putString("$draftStorageKey.recommendation", run.id).apply()
-        mutableState.update { it.copy(runId = run.id) }
-        repeat(150) {
-            if (run.status !in setOf("PENDING", "RUNNING", "QUEUED")) return@repeat
-            delay(1000)
-            run = requireApi().get("/api/v1/recommendations/${run.id}")
+    private suspend fun readRun(client: CoachApi, pending: PendingRecommendation, initial: RecommendationRun) {
+        val run = pollRecommendation(initial, { pendingRecommendation == pending }, { id ->
+            delay(500)
+            client.get("/api/v1/recommendations/$id")
+        }, { run ->
             val prog = run.progress?.jsonObject
             val label = prog?.get("stageLabel")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             val steps = prog?.get("steps")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
@@ -337,154 +923,536 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 mutableState.update { it.copy(busy = busyText, agentTrace = steps) }
             }
+        }) ?: return
+        if (run.inProgress) {
+            mutableState.update { it.copy(notice = "方案仍在计算中，可稍后继续查看") }
+            return
         }
+        val draftStillCurrent = pending.draftFingerprint == draftFingerprint(state.value.draft)
+        if (!draftStillCurrent || run.status != "SUCCEEDED") rememberRecommendation(null)
+        if (!draftStillCurrent) return
         if (run.status == "PROVIDER_UNAVAILABLE") {
-            if (run.errorCode == "PROVIDER_NOT_CONFIGURED") error("服务端尚未配置云端模型，资料和草稿已保留。配置后可以重新生成。")
-            error("本次无法连接云端模型，资料和草稿已保留。请稍后重新生成，或联系管理员检查服务配置。")
+            error("暂无法连接云端教练服务，本地草稿已保留，请稍后重试。")
         }
         if (run.status == "REDACTED") {
-            prefs.edit().remove("$draftStorageKey.recommendation").apply()
-            mutableState.update { it.copy(explanation = "", candidates = emptyList(), recommendationEvidence = emptyList(), runId = null) }
-            error("分析引用的资料已撤回，旧结果已停止使用。请按当前资料重新生成。")
+            mutableState.update { it.copy(explanation = "", candidates = emptyList(), selectedCandidateId = null, recommendationEvidence = emptyList(), runId = null) }
+            error("所引用资料已撤回，请重新生成方案。")
         }
-        if (run.status in setOf("FAILED", "CANCELLED", "STALE")) error("本次分析未完成（${run.errorCode ?: run.status}），请保留当前输入后重试。")
-        if (run.status in setOf("PENDING", "RUNNING", "QUEUED")) {
-            mutableState.update { it.copy(notice = "分析仍在进行，可稍后继续查看") }; return
+        if (run.status in setOf("FAILED", "CANCELLED", "STALE")) {
+            error("方案生成未完成（${run.errorCode ?: run.status}），请重试。")
         }
-        check(run.status == "SUCCEEDED") { "服务返回了尚未完成的分析状态，请稍后重新查看。" }
+        check(run.status == "SUCCEEDED") { "方案尚未完成，请稍后重试。" }
+
         val result = run.result?.jsonObject
-        val traceFromResult = result?.get("agentSummary")?.jsonObject?.get("steps")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-        val explanation = buildString {
-            append(result?.get("explanation")?.jsonPrimitive?.contentOrNull.orEmpty())
-            result?.get("unknowns")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.distinct()?.forEach { append("\n待核 · ").append(it) }
-        }
-        val candidates = result?.get("candidates")?.jsonArray?.mapNotNull { element ->
+        val resultRuleProfileId = result?.get("ruleProfileId")?.jsonPrimitive?.contentOrNull
+            ?: state.value.draft.ruleProfileId
+        val resultRuleSet = result?.get("ruleSet")?.takeUnless { it is JsonNull }
+            ?: state.value.ruleProfiles.firstOrNull { it.id == resultRuleProfileId }?.ruleSet
+            ?: state.value.draft.ruleSet
+        val explanation = result?.get("explanation")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val evidence = result?.get("evidence")?.let {
+            runCatching { json.decodeFromJsonElement<List<SearchHit>>(it) }.getOrDefault(emptyList())
+        }.orEmpty()
+
+        val candidates = result?.get("candidates")?.jsonArray?.mapIndexedNotNull { idx, element ->
             runCatching {
-                val candidate = element.jsonObject
-                val candidateBody = candidate["body"] ?: buildJsonObject { put("elements", candidate["elements"] ?: JsonArray(emptyList())); put("ruleSet", result["ruleSet"] ?: JsonNull) }
-                val candEval = candidate["evaluation"]?.let { runCatching { json.decodeFromJsonElement<Evaluation>(it) }.getOrNull() }
-                Candidate(candidate["title"]?.jsonPrimitive?.contentOrNull ?: "建议方案", json.decodeFromJsonElement<PlanBody>(candidateBody),
-                    candidate["kind"]?.jsonPrimitive?.contentOrNull ?: "MAIN", candidate["rationale"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    candidate["evidenceIds"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet().orEmpty(),
-                    candEval)
+                val obj = element.jsonObject
+                val candEval = obj["evaluation"]?.takeUnless { it is JsonNull }?.let {
+                    runCatching { json.decodeFromJsonElement<Evaluation>(it) }.getOrNull()
+                }
+                val candRecovery = obj["defaultRecovery"]?.takeUnless { it is JsonNull }?.let {
+                    runCatching { json.decodeFromJsonElement<SolvedRecovery>(it) }.getOrNull()
+                }
+                val splitIdx = obj["secondHalfStartIndex"]?.jsonPrimitive?.intOrNull
+                    ?: candEval?.effectiveSecondHalfStartIndex
+                val rawBody = obj["body"]?.takeUnless { it is JsonNull }
+                val parsedBody = if (rawBody != null) {
+                    val b = json.decodeFromJsonElement<PlanBody>(rawBody)
+                    b.copy(
+                        ruleSet = b.ruleSet ?: resultRuleSet,
+                        ruleProfileId = b.ruleProfileId ?: resultRuleProfileId,
+                        secondHalfStartIndex = b.secondHalfStartIndex ?: splitIdx,
+                    )
+                } else {
+                    PlanBody(
+                        elements = json.decodeFromJsonElement(obj["elements"] ?: JsonArray(emptyList())),
+                        ruleSet = resultRuleSet,
+                        ruleProfileId = resultRuleProfileId,
+                        secondHalfStartIndex = splitIdx,
+                    )
+                }
+                val tier = obj["tier"]?.jsonPrimitive?.contentOrNull ?: when (idx) {
+                    0 -> "CONSERVATIVE"
+                    1 -> "BALANCED"
+                    else -> "AGGRESSIVE"
+                }
+                val tierLabel = obj["tierLabel"]?.jsonPrimitive?.contentOrNull ?: when (tier.uppercase()) {
+                    "CONSERVATIVE" -> "稳健版"
+                    "BALANCED" -> "均衡版"
+                    "AGGRESSIVE" -> "进取版"
+                    else -> "方案 ${idx + 1}"
+                }
+                val totalBv = obj["totalBv"]?.jsonPrimitive?.doubleOrNull
+                    ?: candEval?.evaluatedTotal
+                Candidate(
+                    id = obj["id"]?.jsonPrimitive?.contentOrNull ?: "cand-$idx-${tier.lowercase()}",
+                    tier = tier,
+                    tierLabel = tierLabel,
+                    title = obj["title"]?.jsonPrimitive?.contentOrNull ?: tierLabel,
+                    shortTag = obj["shortTag"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    oneLiner = obj["oneLiner"]?.jsonPrimitive?.contentOrNull
+                        ?: obj["rationale"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    totalBv = totalBv,
+                    deltaBvFromConservative = obj["deltaBvFromConservative"]?.jsonPrimitive?.doubleOrNull,
+                    secondHalfStartIndex = splitIdx,
+                    secondHalfComboCount = obj["secondHalfComboCount"]?.jsonPrimitive?.intOrNull,
+                    zayakSummary = obj["zayakSummary"]?.jsonPrimitive?.contentOrNull
+                        ?: candEval?.zayakLedger?.summaryLine.orEmpty(),
+                    body = parsedBody,
+                    kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "MAIN",
+                    rationale = obj["rationale"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    evidenceIds = obj["evidenceIds"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet().orEmpty(),
+                    evaluation = candEval,
+                    defaultRecovery = candRecovery,
+                )
             }.getOrNull()
         }.orEmpty()
-        val evidence = result?.get("evidence")?.let { runCatching { json.decodeFromJsonElement<List<SearchHit>>(it) }.getOrDefault(emptyList()) }.orEmpty()
-        mutableState.update { it.copy(explanation = explanation.ifBlank { "分析已完成，服务端没有返回说明。" }, candidates = candidates, recommendationEvidence = evidence, agentTrace = traceFromResult.ifEmpty { it.agentTrace }, destination = Destination.PLAN) }
+
+        mutableState.update {
+            it.copy(
+                explanation = explanation,
+                candidates = candidates,
+                recommendationEvidence = evidence,
+                destination = Destination.PLAN,
+            )
+        }
+        // Automatically load the default tier directly into the single-screen PPC editor!
+        val primaryCandidate = candidates.firstOrNull { it.tier.equals("BALANCED", ignoreCase = true) }
+            ?: candidates.firstOrNull()
+        if (primaryCandidate != null) {
+            useCandidate(primaryCandidate)
+        }
+        // Usually changeDraft has atomically retired this marker along with saving the new draft.
+        if (pendingRecommendation == pending) rememberRecommendation(null)
     }
 
     fun useCandidate(candidate: Candidate) {
+        val profile = state.value.profileForBody(candidate.body)
         if (candidate.kind == "RECOVERY") {
             val prefix = candidate.body.completedPrefix.ifEmpty { state.value.recoveryBody?.completedPrefix.orEmpty() }
-            val recovered = candidate.body.copy(completedPrefix = prefix, sourcePlanId = candidate.body.sourcePlanId ?: state.value.draft.planId, failureDescription = candidate.body.failureDescription ?: state.value.recoveryDescription)
+            val recovered = candidate.body.copy(
+                completedPrefix = prefix,
+                sourcePlanId = candidate.body.sourcePlanId ?: state.value.draft.planId,
+                failureDescription = candidate.body.failureDescription ?: state.value.recoveryDescription,
+                ruleProfileId = profile.id,
+                secondHalfStartIndex = candidate.secondHalfStartIndex ?: candidate.body.secondHalfStartIndex,
+            )
             localEditVersion++
-            mutableState.update { it.copy(recoveryMode = true, recoveryBody = recovered, recoveryFrozenCount = prefix.size, recoverySaved = null, recoveryEvaluation = null) }
-            evaluate(true)
+            mutableState.update {
+                it.copy(
+                    recoveryMode = true,
+                    recoveryBody = recovered,
+                    recoveryDescription = recovered.failureDescription.orEmpty(),
+                    solvedRecovery = null,
+                    recoveryFrozenCount = prefix.size,
+                    recoverySaved = null,
+                    recoveryEvaluation = candidate.evaluation,
+                    selectedCandidateId = candidate.id,
+                )
+            }
+            if (candidate.evaluation == null) evaluate(true)
         } else {
-            showRecovery(false)
-            changeDraft { it.copy(title = candidate.title, elements = candidate.body.elements, ruleSet = candidate.body.ruleSet, planId = null, planRevision = null, contextInvalidated = false) }
-            evaluate()
+            val split = candidate.secondHalfStartIndex
+                ?: candidate.body.secondHalfStartIndex
+                ?: candidate.evaluation?.effectiveSecondHalfStartIndex
+                ?: ProgramReorderHelper.effectiveSplitIndex(candidate.body.elements.size, null, profile.bonusLastElements)
+            changeDraft(clearCandidateSelection = false) {
+                it.copy(
+                    title = candidate.title,
+                    elements = candidate.body.elements,
+                    secondHalfStartIndex = split,
+                    ruleProfileId = profile.id,
+                    competition = profile.displayName,
+                    ruleSet = candidate.body.ruleSet ?: profile.ruleSet,
+                    planId = null,
+                    planRevision = null,
+                    contextInvalidated = false,
+                )
+            }
+            val defaultRec = candidate.defaultRecovery
+            mutableState.update { st ->
+                st.copy(
+                    recoveryMode = false,
+                    selectedCandidateId = candidate.id,
+                    evaluation = candidate.evaluation ?: st.evaluation,
+                    solvedRecovery = defaultRec,
+                    recoveryBody = defaultRec?.let { rec ->
+                        PlanBody(
+                            elements = rec.proposedElements,
+                            ruleSet = candidate.body.ruleSet ?: st.draft.ruleSet ?: profile.ruleSet,
+                            completedPrefix = rec.completedPrefix,
+                            sourcePlanId = null,
+                            failureDescription = rec.instruction.ifBlank { rec.scenario?.description.orEmpty() },
+                            selection = optionalSelection(),
+                            ruleProfileId = profile.id,
+                            secondHalfStartIndex = rec.secondHalfStartIndex ?: split,
+                        )
+                    },
+                    recoveryFrozenCount = defaultRec?.completedPrefix?.size ?: 0,
+                    recoveryDescription = defaultRec?.instruction.orEmpty(),
+                    recoveryEvaluation = defaultRec?.evaluation,
+                    recoverySaved = null,
+                )
+            }
+            if (candidate.evaluation == null) {
+                evaluate(false)
+            }
         }
+    }
+
+    fun solveRecovery(failureElementId: String? = null, failureMode: String = state.value.recoveryFailureMode) =
+        operation("正在求解补救预案") {
+            val client = requireApi()
+            val snapshot = state.value
+            val review = snapshot.pendingVideoReview
+            val reviewVersion = videoReviewVersion
+            if (review != null) mutableState.update { it.copy(pendingVideoReview = null) }
+            try {
+                solveRecoveryInternal(client, failureElementId, failureMode, review?.let { ReviewRef(it.id, it.revision) })
+            } catch (e: Exception) {
+                if (e !is CancellationException && review != null && api === client && reviewVersion == videoReviewVersion) {
+                    mutableState.update {
+                        if (it.draft == snapshot.draft && it.pendingVideoReview == null) it.copy(pendingVideoReview = review) else it
+                    }
+                }
+                throw e
+            }
+        }
+
+    private suspend fun solveRecoveryInternal(
+        client: CoachApi,
+        failureElementId: String?,
+        failureMode: String,
+        videoReview: ReviewRef? = null,
+    ) {
+        val snapshot = state.value
+        val draft = snapshot.draft
+        if (draft.elements.isEmpty()) error("请先建立主编排后再生成失误预案。")
+        val version = localEditVersion
+        val profile = snapshot.activeRuleProfile
+        val split = snapshot.effectiveSplitIndex(false)
+        val sel = optionalSelection()
+        try {
+            val payload = buildJsonObject {
+                put("elements", json.encodeToJsonElement(draft.elements))
+                put("ruleProfileId", profile.id)
+                (draft.ruleSet ?: profile.ruleSet)?.let { put("ruleSet", it) }
+                put("secondHalfStartIndex", split)
+                put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
+                put("failureElementId", failureElementId?.let(::JsonPrimitive) ?: JsonNull)
+                put("failureMode", failureMode)
+            }
+            val solved = client.post<SolvedRecovery>("/api/v1/scoring/solve-recovery", payload)
+            check(version == localEditVersion) { "编排已在求解期间修改，请基于当前编排重新求解。" }
+            val recBody = PlanBody(
+                elements = solved.proposedElements,
+                ruleSet = draft.ruleSet ?: profile.ruleSet,
+                completedPrefix = solved.completedPrefix,
+                sourcePlanId = draft.planId,
+                videoReview = videoReview,
+                failureDescription = solved.instruction.ifBlank { solved.scenario?.description.orEmpty() },
+                selection = sel,
+                ruleProfileId = profile.id,
+                secondHalfStartIndex = solved.secondHalfStartIndex ?: split,
+            )
+            localEditVersion++
+            mutableState.update {
+                it.copy(
+                    recoveryMode = true,
+                    recoveryFailureMode = failureMode,
+                    solvedRecovery = solved,
+                    recoveryBody = recBody,
+                    recoveryFrozenCount = solved.completedPrefix.size,
+                    recoveryDescription = solved.instruction.ifBlank { solved.scenario?.description.orEmpty() },
+                    recoveryEvaluation = solved.evaluation,
+                    recoverySaved = null,
+                )
+            }
+            if (solved.evaluation == null) evaluate(true)
+        } catch (e: ApiException) {
+            if (!client.isRecoverySolverMissing(e)) throw e
+            check(failureMode == "MISSED_COMBO") { "当前服务仅支持默认连跳漏接情景，请用自定义失误记录所选情景。" }
+            defaultRecoveryLegacy(client, draft, sel, split, videoReview, failureElementId, version)
+        }
+    }
+
+    private suspend fun defaultRecoveryLegacy(
+        client: CoachApi,
+        draft: LocalDraft,
+        sel: Selection?,
+        split: Int,
+        videoReview: ReviewRef?,
+        failureElementId: String?,
+        version: Long,
+    ) {
+        val scenario = client.post<FailureScenario>("/api/v1/scoring/default-failure", buildJsonObject {
+            put("elements", json.encodeToJsonElement(draft.elements))
+            put("ruleProfileId", draft.ruleProfileId)
+            put("ruleSet", draft.ruleSet ?: JsonNull)
+            put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
+        })
+        check(failureElementId == null || failureElementId == scenario.elementId) {
+            "当前服务的默认情景与所选跳跃不同，请用自定义失误记录该跳跃。"
+        }
+        check(version == localEditVersion) { "编排已在求解期间修改，请基于当前编排重新求解。" }
+        localEditVersion++
+        val recovery = PlanBody(
+            elements = scenario.completedPrefix + scenario.unchangedSuffix,
+            ruleSet = draft.ruleSet,
+            completedPrefix = scenario.completedPrefix,
+            sourcePlanId = draft.planId,
+            videoReview = videoReview,
+            failureDescription = scenario.description,
+            selection = sel,
+            ruleProfileId = draft.ruleProfileId,
+            secondHalfStartIndex = split,
+        )
+        mutableState.update {
+            it.copy(
+                recoveryMode = true,
+                recoveryBody = recovery,
+                recoveryFrozenCount = scenario.completedPrefix.size,
+                recoveryDescription = scenario.description,
+                recoverySaved = null,
+                recoveryEvaluation = null,
+            )
+        }
+        evaluate(true)
     }
 
     fun createRecovery(index: Int, actual: String, description: String) {
         val draft = state.value.draft
         if (index !in draft.elements.indices) return
-        val codes = actual.split('+').map(String::trim).filter(String::isNotBlank)
-        val performed = draft.elements[index].copy(jumps = codes, type = if (codes.size > 1) "COMBINATION" else "SINGLE")
+        val rawParts = actual.split('+').map(String::trim).filter(String::isNotBlank)
+        val explicitSeq = rawParts.lastOrNull()?.equals("SEQ", ignoreCase = true) == true
+        val codes = if (explicitSeq) rawParts.dropLast(1) else rawParts
+        val performed = draft.elements[index].copy(
+            jumps = codes,
+            type = if (explicitSeq) "SEQUENCE" else LocalSkatingReference.elementTypeForJumps(codes),
+        )
         val elements = draft.elements.take(index) + performed + draft.elements.drop(index + 1)
         localEditVersion++
-        val reference = state.value.pendingVideoReview?.let { ReviewRef(it.id,it.revision) }
-        mutableState.update { it.copy(recoveryMode = true, recoveryBody = PlanBody(elements, draft.ruleSet, description, completedPrefix = elements.take(index + 1), sourcePlanId = draft.planId, failureDescription = description, selection = optionalSelection(), videoReview = reference), recoveryFrozenCount = index + 1, recoveryDescription = description, recoverySaved = null, recoveryEvaluation = null, pendingVideoReview = null) }
+        val reference = state.value.pendingVideoReview?.let { ReviewRef(it.id, it.revision) }
+        val split = state.value.effectiveSplitIndex(false)
+        mutableState.update {
+            it.copy(
+                recoveryMode = true,
+                recoveryBody = PlanBody(
+                    elements = elements,
+                    ruleSet = draft.ruleSet ?: it.activeRuleProfile.ruleSet,
+                    notes = description,
+                    completedPrefix = elements.take(index + 1),
+                    sourcePlanId = draft.planId,
+                    failureDescription = description,
+                    selection = optionalSelection(),
+                    videoReview = reference,
+                    ruleProfileId = draft.ruleProfileId,
+                    secondHalfStartIndex = split,
+                ),
+                recoveryFrozenCount = index + 1,
+                recoveryDescription = description,
+                recoverySaved = null,
+                recoveryEvaluation = null,
+                solvedRecovery = null,
+                pendingVideoReview = null,
+            )
+        }
         evaluate(true)
     }
-    fun defaultRecovery(onChooseScenario: () -> Unit) = operation("正在确定默认失误情景") {
-        val client = requireApi()
-        try {
-            val draft = state.value.draft
-            val sel = optionalSelection()
-            val scenario = client.post<FailureScenario>("/api/v1/scoring/default-failure", buildJsonObject {
-                put("elements", json.encodeToJsonElement(draft.elements)); put("ruleSet", draft.ruleSet ?: JsonNull); put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
-            })
-            localEditVersion++
-            val recovery = PlanBody(elements = scenario.completedPrefix + scenario.unchangedSuffix, ruleSet = draft.ruleSet, completedPrefix = scenario.completedPrefix, sourcePlanId = draft.planId, failureDescription = scenario.description, selection = sel)
-            mutableState.update { it.copy(recoveryMode = true, recoveryBody = recovery, recoveryFrozenCount = scenario.completedPrefix.size, recoveryDescription = scenario.description, recoverySaved = null, recoveryEvaluation = null) }
-            evaluate(true)
-        } catch (e: ApiException) {
-            if (e.status != 404) throw e
-            mutableState.update { it.copy(notice = "当前还不能确定最高 BV 连跳，请直接选择关心的失误情景。") }
-            onChooseScenario()
-        }
-    }
+
     fun updateRecoveryElement(id: String, jumps: String, time: String) {
         val body = state.value.recoveryBody ?: return
         if (body.elements.indexOfFirst { it.id == id } < state.value.recoveryFrozenCount) return
-        val codes = jumps.split('+').map(String::trim).filter(String::isNotBlank)
-        localEditVersion++
-        mutableState.update { it.copy(recoveryBody = body.copy(elements = body.elements.map { row -> if (row.id == id) row.copy(jumps = codes, type = if (codes.size > 1) { if (row.type == "SEQUENCE") "SEQUENCE" else "COMBINATION" } else "SINGLE", plannedStartSeconds = parsePlanTime(time)) else row }), recoveryEvaluation = null) }
+        val rawParts = jumps.split('+').map(String::trim).filter(String::isNotBlank)
+        val explicitSeq = rawParts.lastOrNull()?.equals("SEQ", ignoreCase = true) == true
+        val codes = if (explicitSeq) rawParts.dropLast(1) else rawParts
+        editRecovery { elements ->
+            elements.map { row ->
+                if (row.id == id) {
+                    row.copy(
+                        jumps = codes,
+                        type = if (explicitSeq) "SEQUENCE" else LocalSkatingReference.elementTypeForJumps(codes, row.type),
+                        plannedStartSeconds = parsePlanTime(time),
+                    )
+                } else row
+            }
+        }
     }
-    fun addRecoveryElement() = editRecovery { it + PlanElement(UUID.randomUUID().toString()) }
+
+    fun addRecoveryElement(initialJumps: List<String> = emptyList()) {
+        val el = PlanElement(
+            id = UUID.randomUUID().toString(),
+            type = LocalSkatingReference.elementTypeForJumps(initialJumps),
+            jumps = initialJumps,
+        )
+        editRecovery { it + el }
+    }
+
     fun removeRecoveryElement(index: Int) {
         if (index < state.value.recoveryFrozenCount) return
         editRecovery { it.filterIndexed { position, _ -> position != index } }
     }
+
     fun moveRecoveryElement(from: Int, to: Int) {
         val body = state.value.recoveryBody ?: return
         val frozen = state.value.recoveryFrozenCount
         if (from < frozen || to < frozen || from !in body.elements.indices || to !in body.elements.indices) return
         editRecovery { elements -> elements.toMutableList().apply { add(to, removeAt(from)) } }
     }
-    private fun editRecovery(transform: (List<PlanElement>) -> List<PlanElement>) {
-        val body = state.value.recoveryBody ?: return
-        val changed = transform(body.elements)
-        if (changed.take(body.completedPrefix.size) != body.completedPrefix) return
+
+    private fun editRecovery(
+        split: Int? = state.value.recoveryBody?.secondHalfStartIndex,
+        transform: (List<PlanElement>) -> List<PlanElement>,
+    ) {
+        val current = state.value
+        val body = current.recoveryBody ?: return
+        val next = current.withRecoveryLayout(transform(body.elements), split)
+        if (next === current) return
         localEditVersion++
-        mutableState.update { it.copy(recoveryBody = body.copy(elements = changed), recoveryEvaluation = null) }
+        mutableState.value = next
     }
 
-    fun addMemory(statement: String) = operation("正在记录") {
+    fun addMemory(statement: String, confirmed: () -> Unit) = operation("正在保存档案") {
         val client = requireApi()
-        client.post<JsonElement>("/api/v1/memory", buildJsonObject { put("statement", statement); put("scopeType", "global"); put("requestId", UUID.randomUUID().toString()) })
-        refreshAll(client); mutableState.update { it.copy(notice = "已记住你的描述，可随时纠正") }
+        val saved = submitWrite("/api/v1/memory", statement) { id ->
+            client.post<MemoryItem>("/api/v1/memory", buildJsonObject {
+                put("statement", statement)
+                put("scopeType", "global")
+                put("requestId", id)
+            })
+        }
+        mutableState.update { it.copy(memories = listOf(saved) + it.memories.filterNot { item -> item.id == saved.id }) }
+        confirmed()
+        refreshAfterWrite(client, "已记入个人档案")
     }
-    fun correctMemory(item: MemoryItem, statement: String) = operation("正在更新记忆") {
+
+    fun correctMemory(item: MemoryItem, statement: String, confirmed: () -> Unit) = operation("正在更新档案") {
         val client = requireApi()
-        client.patch<JsonElement>("/api/v1/memory/${item.id}", buildJsonObject { put("statement", statement); put("expectedRevision", item.revision) })
-        refreshAll(client); mutableState.update { it.copy(notice = "记忆已更新") }
+        val saved = client.patch<MemoryItem>("/api/v1/memory/${item.id}", buildJsonObject {
+            put("statement", statement)
+            put("expectedRevision", item.revision)
+        })
+        mutableState.update { it.copy(memories = it.memories.map { item -> if (item.id == saved.id) saved else item }) }
+        confirmed()
+        refreshAfterWrite(client, "档案记录已更新")
     }
-    fun forgetMemory(item: MemoryItem) = operation("正在停止使用这条记忆") {
-        val client = requireApi(); client.delete("/api/v1/memory/${item.id}?expectedRevision=${item.revision}")
-        refreshAll(client); mutableState.update { it.copy(notice = "已停止使用这条记忆", memorySource = null) }
-    }
-    fun readMemorySource(id: String) = operation("正在读取记忆来源") { val source = requireApi().get<MemorySource>("/api/v1/memory/$id/source"); mutableState.update { it.copy(memorySource = source) } }
-    fun addKnowledge(title: String, text: String) = operation("正在保存并理解资料") {
+
+    fun forgetMemory(item: MemoryItem) = operation("正在移除记录") {
         val client = requireApi()
-        client.post<JsonElement>("/api/v1/knowledge/text", buildJsonObject { put("title", title.ifBlank { "我的资料" }); put("text", text); put("competitionKey", state.value.draft.competition); put("requestId", UUID.randomUUID().toString()) })
-        refreshAll(client); mutableState.update { it.copy(notice = "资料已提交，可刷新查看处理进度") }
+        client.delete("/api/v1/memory/${item.id}?expectedRevision=${item.revision}")
+        mutableState.update { it.copy(memories = it.memories.filterNot { row -> row.id == item.id }, memorySource = null) }
+        refreshAfterWrite(client, "已停止使用这条记录")
     }
+
+    fun readMemorySource(id: String) = operation("正在读取来源") {
+        val source = requireApi().get<MemorySource>("/api/v1/memory/$id/source")
+        mutableState.update { it.copy(memorySource = source) }
+    }
+
+    fun addKnowledge(title: String, text: String, confirmed: () -> Unit) = operation("正在保存资料") {
+        val client = requireApi()
+        val competition = state.value.draft.competition
+        val saved = submitWrite("/api/v1/knowledge/text", title.ifBlank { "我的资料" }, text, competition) { id ->
+            client.post<KnowledgeItem>("/api/v1/knowledge/text", buildJsonObject {
+                put("title", title.ifBlank { "我的资料" })
+                put("text", text)
+                put("competitionKey", competition)
+                put("requestId", id)
+            })
+        }
+        mutableState.update { it.copy(knowledge = listOf(saved) + it.knowledge.filterNot { row -> row.id == saved.id }) }
+        confirmed()
+        refreshAfterWrite(client, "资料已提交处理")
+    }
+
     fun uploadKnowledge(uri: Uri) = operation("正在上传资料") {
         val resolver = getApplication<Application>().contentResolver
-        val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "资料"
+        val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: "资料"
         val mimeType = resolver.getType(uri) ?: "application/octet-stream"
         val body = object : RequestBody() {
             override fun contentType() = mimeType.toMediaTypeOrNull()
-            override fun writeTo(sink: BufferedSink) { resolver.openInputStream(uri)?.use { input -> sink.writeAll(input.source()) } ?: error("无法读取所选资料，请重新选择。") }
+            override fun writeTo(sink: BufferedSink) {
+                resolver.openInputStream(uri)?.use { input -> sink.writeAll(input.source()) }
+                    ?: error("无法读取所选文件，请重新选择。")
+            }
         }
         val client = requireApi()
-        client.upload(fileName, fileName, mimeType, body, state.value.draft.competition, UUID.randomUUID().toString())
-        refreshAll(client); mutableState.update { it.copy(notice = "资料已上传，可刷新查看进度") }
+        val competition = state.value.draft.competition
+        val contentHash = withContext(Dispatchers.IO) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            resolver.openInputStream(uri)?.use { stream ->
+                val buffer = ByteArray(16384)
+                var count = stream.read(buffer)
+                while (count >= 0) {
+                    digest.update(buffer, 0, count)
+                    count = stream.read(buffer)
+                }
+            } ?: error("无法读取所选文件，请重新选择。")
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
+        val saved = submitWrite("/api/v1/knowledge/upload", uri.toString(), contentHash, fileName, mimeType, competition) { id ->
+            client.upload(fileName, fileName, mimeType, body, competition, id)
+        }
+        mutableState.update { it.copy(knowledge = listOf(saved) + it.knowledge.filterNot { row -> row.id == saved.id }) }
+        refreshAfterWrite(client, "资料已上传")
     }
-    fun readKnowledge(id: String) = operation("正在读取来源") { val detail = requireApi().get<KnowledgeDetail>("/api/v1/knowledge/$id"); mutableState.update { it.copy(knowledgeDetail = detail) } }
-    fun deleteKnowledge(id: String) = operation("正在撤回资料") { val client = requireApi(); client.delete("/api/v1/knowledge/$id"); refreshAll(client); mutableState.update { it.copy(notice = "资料已撤回") } }
-    fun searchKnowledge(query: String) = operation("正在查找资料") { val result = requireApi().get<SearchResult>("/api/v1/knowledge/search?q=${Uri.encode(query)}&competitionKey=${Uri.encode(state.value.draft.competition)}"); mutableState.update { it.copy(searchResult = result) } }
 
-    private fun requireApi(): CoachApi = api ?: error("请先连接服务；当前输入已保存在本机草稿中。")
+    fun readKnowledge(id: String) = operation("正在读取原文") {
+        val detail = requireApi().get<KnowledgeDetail>("/api/v1/knowledge/$id")
+        mutableState.update { it.copy(knowledgeDetail = detail) }
+    }
+
+    fun deleteKnowledge(id: String) = operation("正在撤回资料") {
+        val client = requireApi()
+        client.delete("/api/v1/knowledge/$id")
+        mutableState.update {
+            it.copy(knowledge = it.knowledge.filterNot { row -> row.id == id }, knowledgeDetail = null, searchResult = null)
+        }
+        refreshAfterWrite(client, "资料已撤回")
+    }
+
+    fun searchKnowledge(query: String) = operation("正在搜索资料") {
+        val result = requireApi().get<SearchResult>(
+            "/api/v1/knowledge/search?q=${Uri.encode(query)}&competitionKey=${Uri.encode(state.value.draft.competition)}"
+        )
+        mutableState.update { it.copy(searchResult = result) }
+    }
+
+    private fun requireApi(): CoachApi = api ?: error("请先连接服务；当前输入已保存在本地草稿中。")
+
+    private suspend fun <T> submitWrite(path: String, vararg fields: String, send: suspend (String) -> T): T =
+        writes.submit("$draftStorageKey.write.${requestFingerprint(path, *fields)}", send)
+
+    private suspend fun refreshAfterWrite(client: CoachApi, confirmed: String) {
+        mutableState.update { it.copy(notice = confirmed) }
+        val outcome = confirmationAfterRefresh(confirmed) { refreshAll(client) }
+        if (outcome != confirmed) mutableState.update { it.copy(notice = outcome) }
+    }
+
     private fun operation(label: String, block: suspend () -> Unit) {
         if (state.value.busy != null) return
         mutableState.update { it.copy(busy = label, error = null) }
         viewModelScope.launch {
-            try { block() } catch (e: Exception) { if (e is CancellationException) throw e; mutableState.update { it.copy(error = e.message ?: "操作未完成，请重试。") } }
-            finally { mutableState.update { it.copy(busy = null) } }
+            try {
+                block()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                mutableState.update { it.copy(error = e.message ?: "操作未完成，请重试。") }
+            } finally {
+                mutableState.update { it.copy(busy = null) }
+            }
         }
     }
 }

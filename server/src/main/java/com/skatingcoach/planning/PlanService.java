@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.skatingcoach.access.CurrentActor;
 import com.skatingcoach.api.ApiException;
 import com.skatingcoach.persistence.TenantJdbc;
+import com.skatingcoach.scoring.RuleProfileRegistry;
 import com.skatingcoach.scoring.ScoringModels;
 import com.skatingcoach.scoring.ScoringService;
 import com.skatingcoach.video.VideoJobs;
@@ -14,6 +15,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -26,14 +28,23 @@ public class PlanService {
     private final ObjectMapper mapper;
     private final PlanBodyProjector projector;
     private final ScoringService scoring = new ScoringService();
+    private final RuleProfileRegistry ruleProfiles;
 
     private final VideoJobs videos;
-    public PlanService(JdbcTemplate jdbc, TenantJdbc tenant, ObjectMapper mapper, PlanBodyProjector projector, VideoJobs videos) {
+
+    @Autowired
+    public PlanService(JdbcTemplate jdbc, TenantJdbc tenant, ObjectMapper mapper, PlanBodyProjector projector,
+                       VideoJobs videos, RuleProfileRegistry ruleProfiles) {
         this.jdbc = jdbc;
         this.tenant = tenant;
         this.mapper = mapper;
         this.projector = projector;
         this.videos = videos;
+        this.ruleProfiles = ruleProfiles;
+    }
+
+    public PlanService(JdbcTemplate jdbc, TenantJdbc tenant, ObjectMapper mapper, PlanBodyProjector projector, VideoJobs videos) {
+        this(jdbc, tenant, mapper, projector, videos, new RuleProfileRegistry());
     }
 
     public List<PlanView> list(CurrentActor actor) {
@@ -110,18 +121,37 @@ public class PlanService {
                 ObjectNode saved = existing.body().deepCopy();
                 saved.set("proposedElements", saved.get("elements"));
                 var request = mapper.convertValue(saved, ScoringModels.RecoveryRequest.class);
-                return new RecoveryView(existing, scoring.evaluateRecovery(request).evaluation());
+                var mode = ruleProfiles.resolveForScoring(request.ruleProfileId(), request.ruleSet()).scoreMode();
+                return new RecoveryView(existing, scoring.evaluateRecovery(request).evaluation().withScoreMode(mode));
             }
             if (original.revision() != input.expectedRevision()) throw stale();
             requireCurrentContext(original);
+            String profileId = input.ruleProfileId();
+            if ((profileId == null || profileId.isBlank()) && original.body().path("ruleProfileId").isTextual()) {
+                profileId = original.body().path("ruleProfileId").asText();
+            }
+            Integer splitIdx = input.secondHalfStartIndex();
+            if (splitIdx == null && original.body().path("secondHalfStartIndex").isIntegralNumber()) {
+                splitIdx = original.body().path("secondHalfStartIndex").asInt();
+            }
+            var supplied = input.ruleSet();
+            if (supplied == null && original.body().path("ruleSet").isObject()) {
+                supplied = mapper.convertValue(original.body().get("ruleSet"), ScoringModels.RuleSet.class);
+            }
+            var resolved = ruleProfiles.resolveForScoring(profileId, supplied);
+            if (ruleProfiles.isCustomSnapshot(supplied)) profileId = resolved.profile().id();
+            var effectiveRuleSet = supplied != null ? resolved.ruleSet()
+                    : (profileId != null && !profileId.isBlank() ? resolved.ruleSet() : null);
             var recovery = scoring.evaluateRecovery(new ScoringModels.RecoveryRequest(input.completedPrefix(),
-                    input.proposedElements(), input.ruleSet(), input.selection()));
+                    input.proposedElements(), effectiveRuleSet, input.selection(), profileId, splitIdx));
             if (!recovery.prefixPreserved()) throw prefixChanged();
             ObjectNode body = mapper.createObjectNode();
             body.set("elements", mapper.valueToTree(input.proposedElements()));
             body.set("completedPrefix", mapper.valueToTree(input.completedPrefix()));
-            body.set("ruleSet", mapper.valueToTree(input.ruleSet()));
+            body.set("ruleSet", mapper.valueToTree(effectiveRuleSet));
             body.set("selection", mapper.valueToTree(input.selection()));
+            if (profileId != null && !profileId.isBlank()) body.put("ruleProfileId", profileId);
+            if (splitIdx != null) body.put("secondHalfStartIndex", splitIdx);
             body.put("sourcePlanId", id.toString());
             if(input.videoReview()!=null) body.set("videoReview",mapper.valueToTree(input.videoReview()));
             body.put("sourcePlanRevision", original.revision());
@@ -129,12 +159,13 @@ public class PlanService {
             if (input.notes() != null) body.put("notes", input.notes());
             String title = input.title() == null || input.title().isBlank() ? original.title() + " · 失误预案" : input.title();
             PlanView saved = insert(actor, new PlanInput(title, Kind.RECOVERY, body, null, input.requestId()));
-            return new RecoveryView(saved, recovery.evaluation());
+            return new RecoveryView(saved, recovery.evaluation().withScoreMode(resolved.scoreMode()));
         });
     }
 
     private ObjectNode validateBody(CurrentActor actor, Kind kind, JsonNode proposed) {
         ObjectNode body = projector.project(proposed);
+        restoreCustomProfileId(body);
         if(body.has("videoReview")) videos.reviewedEvidence(actor,mapper.convertValue(body.get("videoReview"),VideoJobs.ReviewRef.class));
         if (kind == Kind.RECOVERY) {
             if (!body.has("completedPrefix") && body.has("actualPrefix")) body.set("completedPrefix", body.get("actualPrefix"));
@@ -152,6 +183,12 @@ public class PlanService {
         return body;
     }
 
+    private void restoreCustomProfileId(JsonNode body) {
+        if (!(body instanceof ObjectNode object) || !object.path("ruleSet").isObject()) return;
+        var stored = mapper.convertValue(object.get("ruleSet"), ScoringModels.RuleSet.class);
+        if (ruleProfiles.isCustomSnapshot(stored)) object.put("ruleProfileId", stored.id());
+    }
+
     private PlanView require(CurrentActor actor, UUID id) {
         List<PlanView> found = jdbc.query("SELECT * FROM saved_plan WHERE id=? AND athlete_id=?", this::map, id, actor.athleteId());
         if (found.isEmpty()) throw new ApiException(HttpStatus.NOT_FOUND, "PLAN_NOT_FOUND", "找不到该方案。");
@@ -160,8 +197,10 @@ public class PlanService {
 
     private PlanView map(ResultSet rs, int row) throws SQLException {
         try {
+            JsonNode body = mapper.readTree(rs.getString("body"));
+            restoreCustomProfileId(body);
             return new PlanView(rs.getObject("id", UUID.class), rs.getString("title"), Kind.valueOf(rs.getString("kind")),
-                    rs.getLong("revision"), mapper.readTree(rs.getString("body")), rs.getTimestamp("created_at").toInstant(),
+                    rs.getLong("revision"), body, rs.getTimestamp("created_at").toInstant(),
                     rs.getTimestamp("updated_at").toInstant(), rs.getBoolean("context_invalidated"));
         } catch (JsonProcessingException error) { throw new IllegalStateException("Stored plan JSON is invalid", error); }
     }

@@ -14,6 +14,9 @@ import com.skatingcoach.planning.PlanModels.PlanInput;
 import com.skatingcoach.planning.PlanModels.RecoveryInput;
 import com.skatingcoach.scoring.ScoringModels.Element;
 import com.skatingcoach.scoring.ScoringModels.ElementType;
+import com.skatingcoach.scoring.ScoringModels.*;
+import com.skatingcoach.scoring.RuleProfileRegistry;
+import com.skatingcoach.coach.RecommendationModels.RecommendationInput;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
@@ -166,8 +169,11 @@ class KnowledgeMemoryIntegrationTest {
 
     private com.skatingcoach.coach.RecommendationModels.RunView runRecommendation() throws Exception {
         var session=conversations.create(alice);
-        var run=recommendations.submit(alice,new com.skatingcoach.coach.RecommendationModels.RecommendationInput(
-                UUID.randomUUID().toString(),session.id(),"Give me a training plan",null,null,null,null,null));
+        return runRecommendation(new RecommendationInput(UUID.randomUUID().toString(),session.id(),"Give me a training plan",null,null,null,null,null));
+    }
+
+    private com.skatingcoach.coach.RecommendationModels.RunView runRecommendation(RecommendationInput input) throws Exception {
+        var run=recommendations.submit(alice,input);
         long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
         while(Set.of("QUEUED","RUNNING").contains(run.status())&&System.nanoTime()<deadline) {
             Thread.sleep(25);
@@ -175,6 +181,48 @@ class KnowledgeMemoryIntegrationTest {
         }
         assertThat(run.status()).isNotIn("QUEUED","RUNNING");
         return run;
+    }
+
+    @Test void customRuleSnapshotControlsGenerationSavedLegacyPlansAndRecoveryScoring() throws Exception {
+        var limits = new Limits(CountLimit.atMost(3), CountLimit.atMost(1), CountLimit.atMost(0),
+                CountLimit.atMost(2), Map.of("2S", 2), true, Set.of("2S"));
+        var rules = new RuleSet("club-2026-fs", "v3", "Club test regulations",
+                Map.of("2S", new BigDecimal("7.123"), "2T", new BigDecimal("2.111")),
+                BonusRule.none(), BigDecimal.ONE, limits, 3, java.math.RoundingMode.HALF_UP, true, List.of());
+        var selection = new SelectionPolicy(Set.of("2S", "2T"), Set.of("2S+2T"), Set.of(), Set.of());
+        String oldId = RuleProfileRegistry.DEFAULT_PROFILE_ID;
+        var run = runRecommendation(new RecommendationInput(UUID.randomUUID().toString(), conversations.create(alice).id(),
+                "", null, null, null, selection, null, null, oldId, null, "", rules, null));
+        assertThat(run.status()).isEqualTo("SUCCEEDED");
+        var candidate = run.result().path("candidates").get(0);
+        var body = (ObjectNode)candidate.path("body");
+        assertThat(body.path("ruleProfileId").asText()).isEqualTo(rules.id());
+        assertThat(body.path("ruleSet").path("zayak").isObject()).isFalse();
+        assertThat(body.path("elements").size()).isEqualTo(3);
+        assertThat(candidate.path("totalBv").decimalValue()).isEqualByComparingTo("18.468");
+        assertThat(candidate.path("evaluation").path("scoreMode").asText()).isEqualTo("CUSTOM_RULES");
+        assertThat(candidate.at("/defaultRecovery/evaluation/ruleSetId").asText()).isEqualTo(rules.id());
+
+        var main = plans.create(alice, new PlanInput("Club plan", Kind.MAIN, body, null));
+        // Simulate the exact persisted shape written by the previous solver.
+        tenant.write(alice, () -> jdbc.update("update saved_plan set body=jsonb_set(body,'{ruleProfileId}',to_jsonb(?::text)) where id=?",
+                oldId, main.id()));
+        var legacy = plans.get(alice, main.id());
+        assertThat(legacy.body().path("ruleProfileId").asText()).isEqualTo(rules.id());
+        List<Element> rows = mapper.convertValue(legacy.body().get("elements"), new com.fasterxml.jackson.core.type.TypeReference<>() {});
+        var controller = new com.skatingcoach.api.ScoringController();
+        var edit = controller.evaluate(new EvaluationRequest(rows, rules, selection, oldId, 3));
+        assertThat(edit.evaluatedTotal()).isEqualByComparingTo("18.468");
+        var recoveryInput = new RecoveryInput(main.revision(), "Club recovery", rows.subList(0, 1), rows,
+                null, selection, "test", null, null, null, UUID.randomUUID(), null);
+        var saved = plans.recovery(alice, main.id(), recoveryInput);
+        assertThat(saved.evaluation().ruleSetId()).isEqualTo(rules.id());
+        assertThat(saved.evaluation().evaluatedTotal()).isEqualByComparingTo("18.468");
+        assertThat(saved.plan().body().path("ruleProfileId").asText()).isEqualTo(rules.id());
+        var retry = plans.recovery(alice, main.id(), recoveryInput);
+        assertThat(retry.plan().id()).isEqualTo(saved.plan().id());
+        assertThat(retry.evaluation().scoreMode()).isEqualTo(saved.evaluation().scoreMode()).isEqualTo("CUSTOM_RULES");
+        assertThat(retry.evaluation().evaluatedTotal()).isEqualByComparingTo("18.468");
     }
 
     @Test void actualDatabaseRoleEnforcesIsolationAndPoolScopeDoesNotLeak() {

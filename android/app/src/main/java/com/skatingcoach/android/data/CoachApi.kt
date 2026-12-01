@@ -38,6 +38,25 @@ class CoachApi(
     suspend inline fun <reified T> patch(path: String, body: JsonElement): T = json.decodeFromString(exchange("PATCH", path, body.toString().toRequestBody(JSON_MEDIA)))
     suspend fun delete(path: String) { exchange("DELETE", path) }
 
+    internal suspend fun isRecoverySolverMissing(error: ApiException): Boolean {
+        if (error.status == 404) return true
+        if (error.status != 500 || error.code != "INTERNAL_ERROR") return false
+        // The legacy service returns its generic 500 even for OPTIONS on an unmapped route.
+        try {
+            exchange("OPTIONS", "/api/v1/scoring/solve-recovery")
+            return false
+        } catch (probe: ApiException) {
+            if (probe.status == 404) return true
+            if (probe.status != 500 || probe.code != "INTERNAL_ERROR") return false
+        }
+        return try {
+            exchange("OPTIONS", "/api/v1/scoring/default-failure")
+            true
+        } catch (probe: ApiException) {
+            false
+        }
+    }
+
     suspend fun exchange(method: String, path: String, body: RequestBody? = null, frameConsent: Boolean = false): String = withContext(Dispatchers.IO) {
         require(path.startsWith("/api/v1/")) { "Unsupported API path" }
         val url = base.resolve(path) ?: throw IOException("服务地址无效")
