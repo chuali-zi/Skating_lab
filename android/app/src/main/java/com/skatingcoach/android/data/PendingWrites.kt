@@ -33,6 +33,7 @@ internal fun draftFingerprint(draft: LocalDraft): String {
         selectedSingles = draft.selectedSingles.toSortedSet(),
         selectedCombinations = draft.selectedCombinations.toSortedSet(),
         selectedSequences = draft.selectedSequences.toSortedSet(),
+        globallyExcludedJumps = draft.globallyExcludedJumps.toSortedSet(),
         excludedDefaults = draft.excludedDefaults.toSortedSet(),
         excludedCombinationDefaults = draft.excludedCombinationDefaults.toSortedSet(),
     )

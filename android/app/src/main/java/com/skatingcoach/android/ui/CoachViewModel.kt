@@ -55,6 +55,14 @@ data class Candidate(
     val defaultRecovery: SolvedRecovery? = null,
 )
 
+class SinglesRemovalUndo internal constructor(
+    val count: Int,
+    private val selected: Set<String>,
+    private val excluded: Set<String>,
+) {
+    internal fun restore(draft: LocalDraft) = draft.copy(selectedSingles = selected, excludedDefaults = excluded)
+}
+
 data class CoachUiState(
     val destination: Destination = Destination.PREPARE,
     val recoveryMode: Boolean = false,
@@ -66,13 +74,12 @@ data class CoachUiState(
     val error: String? = null,
     val notice: String? = null,
     val draft: LocalDraft = LocalDraft(),
+    val singlesRemovalUndo: SinglesRemovalUndo? = null,
     val catalog: List<JumpOption> = LocalSkatingReference.defaultJumps,
     val ruleProfiles: List<RuleProfile> = LocalSkatingReference.defaultRuleProfiles,
     val competitions: List<CompetitionSummary> = emptyList(),
     val comboSuggestions: List<ComboSuggestion> = emptyList(),
     val comboSuggestionsLoading: Boolean = false,
-    val comboValidation: ComboValidationResult? = null,
-    val comboValidating: Boolean = false,
     val plans: List<PlanView> = emptyList(),
     val evaluation: Evaluation? = null,
     val evaluating: Boolean = false,
@@ -98,6 +105,19 @@ data class CoachUiState(
     val pendingVideoReview: VideoReview? = null,
     val videoJobToOpen: String? = null,
 ) {
+    val singlesUndoCount get() = singlesRemovalUndo?.count ?: 0
+
+    internal fun singlesUndoAfter(next: LocalDraft, rememberRemoval: Boolean): SinglesRemovalUndo? {
+        if (next.planId != draft.planId || next.contextInvalidated != draft.contextInvalidated) return null
+        if (next.selectedSingles == draft.selectedSingles && next.excludedDefaults == draft.excludedDefaults) {
+            return singlesRemovalUndo
+        }
+        val removed = draft.selectedSingles.size - next.selectedSingles.size
+        return if (rememberRemoval && removed > 0) {
+            SinglesRemovalUndo(removed, draft.selectedSingles, draft.excludedDefaults)
+        } else null
+    }
+
     val activeRuleProfile: RuleProfile
         get() = profileForSnapshot(ruleProfiles, draft.ruleProfileId, draft.ruleSet)
 
@@ -180,11 +200,11 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private var undoDraft: LocalDraft? = null
     private var privacyEpoch: Long? = null
     private var suggestJob: Job? = null
-    private var validateJob: Job? = null
     private var videoReviewVersion = 0L
 
     private fun sanitizeDraft(draft: LocalDraft): LocalDraft {
         val cleanSingles = draft.selectedSingles.filterNot { it.equals("1Eu", ignoreCase = true) }.toSet()
+        val groups = SelectionEditor.planSelection(draft)
         val cleanExcluded = if (cleanSingles.isEmpty()) emptySet() else draft.excludedDefaults.filterNot { it.equals("1Eu", ignoreCase = true) }.toSet()
         val profileId = draft.ruleProfileId.ifBlank { DEFAULT_RULE_PROFILE_ID }
         val comp = draft.competition.ifBlank {
@@ -193,8 +213,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         }
         return draft.copy(
             selectedSingles = cleanSingles,
-            selectedCombinations = (draft.selectedCombinations + draft.selectedSequences).distinctBy(SelectionEditor::groupKey).toSet(),
-            selectedSequences = draft.selectedSequences.distinctBy(SelectionEditor::groupKey).toSet(),
+            selectedCombinations = (groups.selectedCombinations + groups.selectedSequences).toSet(),
+            selectedSequences = groups.selectedSequences.toSet(),
             excludedDefaults = cleanExcluded,
             ruleProfileId = profileId,
             competition = comp,
@@ -275,12 +295,24 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private fun changeDraft(
         recordUndo: Boolean = true,
         clearCandidateSelection: Boolean = false,
+        rememberSinglesRemoval: Boolean = false,
         transform: (LocalDraft) -> LocalDraft,
     ) {
         val previous = state.value.draft
-        if (recordUndo) undoDraft = previous
         val next = transform(previous)
-        val clearRun = next != previous && pendingRecommendation?.let { it.draftFingerprint != draftFingerprint(next) } == true
+        if (next == previous) return
+        val rosterChanged = previous.selectedSingles != next.selectedSingles ||
+            previous.selectedCombinations != next.selectedCombinations ||
+            previous.selectedSequences != next.selectedSequences ||
+            previous.globallyExcludedJumps != next.globallyExcludedJumps
+        // Program undo restores a full draft. A newer roster edit supersedes that snapshot.
+        if (rosterChanged || previous.excludedDefaults != next.excludedDefaults ||
+            previous.excludedCombinationDefaults != next.excludedCombinationDefaults || previous.planId != next.planId) {
+            undoDraft = null
+        } else if (recordUndo) {
+            undoDraft = previous
+        }
+        val clearRun = pendingRecommendation?.let { it.draftFingerprint != draftFingerprint(next) } == true
         val edit = prefs.edit().putString(draftStorageKey, json.encodeToString(next))
         if (clearRun) {
             pendingRecommendation = null
@@ -289,11 +321,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val layoutChanged = previous.elements != next.elements ||
             previous.secondHalfStartIndex != next.secondHalfStartIndex ||
             previous.ruleProfileId != next.ruleProfileId
-        val scoreChanged = layoutChanged ||
-            previous.ruleSet != next.ruleSet ||
-            previous.selectedSingles != next.selectedSingles ||
-            previous.selectedCombinations != next.selectedCombinations ||
-            previous.selectedSequences != next.selectedSequences
+        val scoreChanged = layoutChanged || previous.ruleSet != next.ruleSet || rosterChanged
         if (scoreChanged) localEditVersion++
         mutableState.update { st ->
             // If user edited/dragged the main program, clear any unsaved cached recovery
@@ -301,9 +329,13 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             val invalidateUnsavedRecovery = layoutChanged && st.recoverySaved == null
             st.copy(
                 draft = next,
+                singlesRemovalUndo = st.singlesUndoAfter(next, rememberSinglesRemoval),
                 runId = if (clearRun) null else st.runId,
-                evaluation = st.evaluation.takeIf { next.elements.isNotEmpty() },
-                selectedCandidateId = if (clearCandidateSelection) null else st.selectedCandidateId,
+                evaluation = st.evaluation.takeIf { next.elements.isNotEmpty() && !rosterChanged },
+                candidates = if (rosterChanged) emptyList() else st.candidates,
+                explanation = if (rosterChanged) "" else st.explanation,
+                recommendationEvidence = if (rosterChanged) emptyList() else st.recommendationEvidence,
+                selectedCandidateId = if (clearCandidateSelection || rosterChanged) null else st.selectedCandidateId,
                 recoveryBody = if (invalidateUnsavedRecovery) null else st.recoveryBody,
                 solvedRecovery = if (invalidateUnsavedRecovery) null else st.solvedRecovery,
                 recoveryEvaluation = if (invalidateUnsavedRecovery) null else st.recoveryEvaluation,
@@ -336,12 +368,23 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleGroup(revolutions: Int) {
-        changeDraft { SelectionEditor.toggleGroup(it, revolutions, state.value.catalog) }
+        changeDraft(rememberSinglesRemoval = true) { SelectionEditor.toggleGroup(it, revolutions, state.value.catalog) }
+        refreshComboSuggestions()
+    }
+
+    fun clearFromGroup(revolutions: Int) {
+        changeDraft(rememberSinglesRemoval = true) { SelectionEditor.clearFromGroup(it, revolutions, state.value.catalog) }
         refreshComboSuggestions()
     }
 
     fun clearAllSingles() {
-        changeDraft { it.copy(selectedSingles = emptySet(), excludedDefaults = emptySet()) }
+        changeDraft(rememberSinglesRemoval = true) { it.copy(selectedSingles = emptySet(), excludedDefaults = emptySet()) }
+        refreshComboSuggestions()
+    }
+
+    fun undoSinglesRemoval() {
+        val removal = state.value.singlesRemovalUndo ?: return
+        changeDraft(recordUndo = false, transform = removal::restore)
         refreshComboSuggestions()
     }
 
@@ -349,81 +392,35 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         changeDraft { SelectionEditor.toggleCombination(it, code) }
     }
 
-    fun refreshComboSuggestions(query: String = "") {
+    fun removeGlobalExclusion(code: String) {
+        changeDraft { it.copy(globallyExcludedJumps = it.globallyExcludedJumps - code) }
+    }
+
+    fun addCombination(code: String) {
+        if (!SelectionEditor.isCombinationSelected(state.value.draft.selectedCombinations, code)) toggleCombination(code)
+    }
+
+    fun refreshComboSuggestions() {
         suggestJob?.cancel()
-        val currentDraft = state.value.draft
-        val fallback = LocalSkatingReference.fallbackSuggestCombos(
-            selectedSingles = currentDraft.selectedSingles,
-            query = query,
-            ruleProfileId = currentDraft.ruleProfileId,
-        )
-        val client = api
-        if (client == null || (currentDraft.selectedSingles.isEmpty() && query.isBlank())) {
-            mutableState.update { it.copy(comboSuggestions = fallback, comboSuggestionsLoading = false) }
+        val draft = state.value.draft
+        if (api == null || draft.selectedSingles.isEmpty()) {
+            val items = LocalSkatingReference.fallbackSuggestCombos(draft.selectedSingles, ruleProfileId = draft.ruleProfileId)
+            mutableState.update { it.copy(comboSuggestions = items, comboSuggestionsLoading = false) }
             return
         }
-        // Keep previous authoritative server list visible during refresh so 1Eu SOV never flickers!
-        if (state.value.comboSuggestions.isEmpty()) {
-            mutableState.update { it.copy(comboSuggestions = fallback) }
-        }
+        mutableState.update { it.copy(comboSuggestions = emptyList(), comboSuggestionsLoading = true) }
         suggestJob = viewModelScope.launch {
-            delay(120)
-            mutableState.update { it.copy(comboSuggestionsLoading = true) }
-            try {
-                val payload = buildJsonObject {
-                    put("selectedSingles", json.encodeToJsonElement(currentDraft.selectedSingles.toList()))
-                    put("ruleProfileId", currentDraft.ruleProfileId)
-                    put("query", query.trim())
-                }
-                val envelope = client.post<ComboSuggestEnvelope>("/api/v1/catalog/combinations/suggest", payload)
-                mutableState.update { it.copy(comboSuggestions = envelope.items.ifEmpty { fallback }) }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                if (isActive) mutableState.update { it.copy(comboSuggestions = fallback) }
-            } finally {
-                if (isActive) mutableState.update { it.copy(comboSuggestionsLoading = false) }
-            }
+            val items = lookupComboSuggestions(api, draft.selectedSingles, draft.ruleProfileId, "")
+            if (isActive) mutableState.update { it.copy(comboSuggestions = items, comboSuggestionsLoading = false) }
         }
-    }
-
-    fun validateCombination(input: String) {
-        val trimmed = input.trim()
-        if (trimmed.isBlank()) {
-            validateJob?.cancel()
-            mutableState.update { it.copy(comboValidation = null, comboValidating = false) }
-            return
-        }
-        val localResult = LocalSkatingReference.fallbackValidateCombo(trimmed, state.value.draft.ruleProfileId)
-        mutableState.update { it.copy(comboValidation = localResult) }
-        val client = api ?: return
-        validateJob?.cancel()
-        validateJob = viewModelScope.launch {
-            delay(180)
-            mutableState.update { it.copy(comboValidating = true) }
-            try {
-                val payload = buildJsonObject {
-                    put("input", trimmed)
-                    put("ruleProfileId", state.value.draft.ruleProfileId)
-                }
-                val result = client.post<ComboValidationResult>("/api/v1/catalog/combinations/validate", payload)
-                mutableState.update { it.copy(comboValidation = result) }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                // Keep local validation result
-            } finally {
-                mutableState.update { it.copy(comboValidating = false) }
-            }
-        }
-    }
-
-    fun clearComboValidation() {
-        validateJob?.cancel()
-        mutableState.update { it.copy(comboValidation = null, comboValidating = false) }
     }
 
     fun undo() {
         undoDraft?.let { previous ->
+            undoDraft = null
+            val profileChanged = previous.ruleProfileId != state.value.draft.ruleProfileId
             changeDraft(recordUndo = false) { previous }
+            if (profileChanged) refreshComboSuggestions()
             mutableState.update { it.copy(notice = "已撤销最近一次修改") }
         }
     }
@@ -445,6 +442,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         }
         mutableState.update {
             it.copy(
+                singlesRemovalUndo = null,
                 recoveryMode = false,
                 recoveryBody = null,
                 recoverySaved = null,
@@ -540,6 +538,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             localEditVersion++
             mutableState.update {
                 it.copy(
+                    singlesRemovalUndo = null,
                     recoveryMode = true,
                     recoveryBody = plan.body.copy(ruleProfileId = it.profileForBody(plan.body).id),
                     recoverySaved = plan,
@@ -554,7 +553,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             val wasInvalidated = state.value.draft.contextInvalidated
             val matchedProfile = profileForSnapshot(state.value.ruleProfiles, plan.body.ruleProfileId, plan.body.ruleSet)
             changeDraft(clearCandidateSelection = true) {
-                SelectionEditor.restorePlanSelection(it, plan.body.selection).copy(
+                SelectionEditor.restorePlanSelection(it, plan.body.selection, state.value.catalog).copy(
                     title = plan.title,
                     elements = plan.body.elements,
                     secondHalfStartIndex = plan.body.secondHalfStartIndex,
@@ -571,6 +570,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             refreshComboSuggestions()
             mutableState.update {
                 it.copy(
+                    singlesRemovalUndo = null,
                     destination = Destination.PLAN,
                     recoveryMode = false,
                     explanation = "",
@@ -685,6 +685,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             val boundProfile = profiles.firstOrNull { p -> p.id == it.draft.ruleProfileId }
             it.copy(
                 plans = plans,
+                singlesRemovalUndo = if (revoked || invalidated) null else it.singlesRemovalUndo,
                 memories = memories.items,
                 knowledge = knowledge.items,
                 professionalSources = catalog.items,
@@ -720,20 +721,11 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun selection(): Selection {
-        val d = state.value.draft
-        val combos = d.selectedCombinations.filterNot { LocalSkatingReference.isSequenceKey(it) }
-        val seqs = (d.selectedSequences + d.selectedCombinations.filter { LocalSkatingReference.isSequenceKey(it) }).distinct()
-        return Selection(
-            selectedSingles = d.selectedSingles.toList(),
-            selectedCombinations = combos,
-            selectedSequences = seqs,
-        )
-    }
-
     private fun optionalSelection(): Selection? {
         val d = state.value.draft
-        return if (d.selectedSingles.isEmpty() && d.selectedCombinations.isEmpty() && d.selectedSequences.isEmpty()) null else selection()
+        if (d.selectedSingles.isEmpty() && d.selectedCombinations.isEmpty() &&
+            d.selectedSequences.isEmpty() && d.globallyExcludedJumps.isEmpty()) return null
+        return SelectionEditor.planSelection(d)
     }
 
     fun evaluate(recovery: Boolean = false) {
@@ -834,7 +826,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             mutableState.update { it.copy(recoverySaved = saved) }
         } else {
             val savedDraft = state.value.draft.copy(planId = saved.id, planRevision = saved.revision, contextInvalidated = saved.contextInvalidated)
-            mutableState.update { it.copy(draft = savedDraft) }
+            mutableState.update { it.copy(draft = savedDraft, singlesRemovalUndo = it.singlesUndoAfter(savedDraft, false)) }
             prefs.edit().putString(draftStorageKey, json.encodeToString(savedDraft)).apply()
         }
         mutableState.update { it.copy(plans = listOf(saved) + it.plans.filterNot { plan -> plan.id == saved.id }) }
@@ -1052,6 +1044,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     recoveryMode = true,
                     recoveryBody = recovered,
+                    singlesRemovalUndo = null,
                     recoveryDescription = recovered.failureDescription.orEmpty(),
                     solvedRecovery = null,
                     recoveryFrozenCount = prefix.size,
@@ -1083,6 +1076,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             mutableState.update { st ->
                 st.copy(
                     recoveryMode = false,
+                    singlesRemovalUndo = null,
                     selectedCandidateId = candidate.id,
                     evaluation = candidate.evaluation ?: st.evaluation,
                     solvedRecovery = defaultRec,

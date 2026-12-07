@@ -26,15 +26,15 @@ class SelectionEditorTest {
         val oldSequence = "3S+2A+SEQ"
         val previous = LocalDraft(selectedCombinations = setOf("2T+2T"), excludedDefaults = setOf("2T"))
         val selection = Selection(listOf("3Lz"), listOf("3Lz+3T", oldSequence), listOf(sequence))
-        val restored = SelectionEditor.restorePlanSelection(previous, selection)
+        val restored = SelectionEditor.restorePlanSelection(previous, selection, catalog)
         assertEquals(setOf("3Lz+3T", oldSequence, sequence), restored.selectedCombinations)
         assertEquals(setOf(oldSequence, sequence), restored.selectedSequences)
-        assertTrue(restored.excludedDefaults.isEmpty())
+        assertEquals(setOf("1S", "2A", "2T"), restored.excludedDefaults)
         assertTrue(SelectionEditor.isCombinationSelected(restored.selectedCombinations, "3Lz+2A"))
         val toggled = SelectionEditor.toggleCombination(restored, "3Lz+2A")
         assertFalse(sequence in toggled.selectedCombinations)
         assertFalse(sequence in toggled.selectedSequences)
-        assertEquals(LocalDraft(), SelectionEditor.restorePlanSelection(restored, null))
+        assertEquals(LocalDraft(), SelectionEditor.restorePlanSelection(restored, null, catalog))
     }
 
     @Test
@@ -42,9 +42,67 @@ class SelectionEditorTest {
         var draft = SelectionEditor.toggleSingle(LocalDraft(), "3S", catalog)
         assertTrue("2A" in draft.selectedSingles)
         draft = SelectionEditor.toggleSingle(draft, "2A", catalog)
+        assertTrue("3S" in draft.selectedSingles)
         draft = SelectionEditor.toggleSingle(draft, "3T", catalog)
         assertFalse("2A" in draft.selectedSingles)
         assertTrue("2T" in draft.selectedSingles)
+    }
+
+    @Test
+    fun clearingDoublesDropsEveryHigherSingleButKeepsLowerChoicesAndIndependentGroups() {
+        val jumps = catalog + listOf(JumpOption("1T", "后外点冰", 1), JumpOption("4T", "后外点冰", 4))
+        var draft = SelectionEditor.toggleSingle(LocalDraft(), "4T", jumps)
+        draft = SelectionEditor.toggleSingle(draft, "1S", jumps)
+        draft = SelectionEditor.toggleSingle(draft, "3T", jumps)
+        draft = SelectionEditor.toggleCombination(draft, "3S+3T")
+        draft = SelectionEditor.toggleCombination(draft, "3S+2A+SEQ")
+        // An old plan can contain higher jumps missing from the current catalog.
+        draft = draft.copy(selectedSingles = draft.selectedSingles + "5T")
+        val cleared = SelectionEditor.toggleGroup(draft, 2, jumps)
+        assertEquals(setOf("1T"), cleared.selectedSingles)
+        assertEquals(draft.selectedCombinations, cleared.selectedCombinations)
+        assertEquals(draft.selectedSequences, cleared.selectedSequences)
+        assertEquals(setOf("1S", "3T"), cleared.excludedDefaults)
+
+        val reselected = SelectionEditor.toggleSingle(cleared, "4T", jumps)
+        assertEquals(setOf("1T", "2A", "2T", "3S", "4T"), reselected.selectedSingles)
+    }
+
+    @Test
+    fun partialGroupCanBeCompletedOrClearedWithItsHigherSelections() {
+        val partial = LocalDraft(selectedSingles = setOf("1S", "2T", "3S"), excludedDefaults = setOf("2A"))
+        assertEquals(setOf("1S", "2A", "2T", "3S"), SelectionEditor.toggleGroup(partial, 2, catalog).selectedSingles)
+        val cleared = SelectionEditor.clearFromGroup(partial, 2, catalog)
+        assertEquals(setOf("1S"), cleared.selectedSingles)
+        assertEquals(setOf("2A"), cleared.excludedDefaults)
+        val empty = SelectionEditor.clearFromGroup(cleared, 1, catalog)
+        assertTrue(empty.selectedSingles.isEmpty())
+        assertTrue(empty.excludedDefaults.isEmpty())
+        assertEquals(partial, SelectionEditor.clearFromGroup(partial, 9, catalog))
+    }
+
+    @Test
+    fun savedLowerOmissionsStayExcludedWhenSelectingAnotherTriple() {
+        val saved = Selection(listOf("1S", "2T", "3S", "1Eu"), emptyList(), emptyList())
+        val restored = SelectionEditor.restorePlanSelection(LocalDraft(), saved, catalog)
+        assertEquals(setOf("2A"), restored.excludedDefaults)
+        val expanded = SelectionEditor.toggleSingle(restored, "3T", catalog)
+        assertEquals(setOf("1S", "2T", "3S", "3T"), expanded.selectedSingles)
+        assertTrue(SelectionEditor.toggleSingle(expanded, "2A", catalog).excludedDefaults.isEmpty())
+    }
+
+    @Test
+    fun savedGlobalExclusionsSurviveLocalEditsAndResetWhenOpeningAnotherPlan() {
+        val saved = Selection(listOf("1S", "2T", "2A", "3S"), listOf("3S+3T"), globallyExcludedJumps = listOf("3T"))
+        val restored = SelectionEditor.restorePlanSelection(LocalDraft(), saved, catalog)
+        val cleared = SelectionEditor.toggleGroup(restored, 2, catalog)
+        val edited = SelectionEditor.toggleSingle(cleared, "1S", catalog)
+        val outgoing = SelectionEditor.planSelection(edited)
+        assertEquals(listOf("3T"), outgoing.globallyExcludedJumps)
+        assertEquals(listOf("3S+3T"), outgoing.selectedCombinations)
+        assertTrue(outgoing.selectedSingles.isEmpty())
+        val next = SelectionEditor.restorePlanSelection(edited, null, catalog)
+        assertTrue(next.globallyExcludedJumps.isEmpty())
     }
 
     @Test
@@ -63,6 +121,35 @@ class SelectionEditorTest {
         draft = SelectionEditor.toggleCombination(draft, "3S+3T")
         draft = SelectionEditor.toggleCombination(draft, "3S+3T")
         assertFalse("3S+2T" in draft.selectedCombinations)
+    }
+
+    @Test
+    fun reopeningSavedCombinationsPreservesAnOmittedLowerDefault() {
+        val saved = Selection(emptyList(), listOf("3S+3T", "3F+3T", "3F+2T"))
+        val restored = SelectionEditor.restorePlanSelection(LocalDraft(), saved, catalog)
+        assertEquals(setOf("3S+2T"), restored.excludedCombinationDefaults)
+        val removed = SelectionEditor.toggleCombination(restored, "3S+3T")
+        val reselected = SelectionEditor.toggleCombination(removed, "3S+3T")
+        assertEquals(saved.selectedCombinations.toSet(), reselected.selectedCombinations)
+    }
+
+    @Test
+    fun legacySequenceSpellingsShareOneEntryWhenRestoredToggledAndSent() {
+        val seq = "3S+2A+SEQ"
+        val bare = "3S+2A"
+        val legacy = LocalDraft(selectedCombinations = setOf(bare, "3S+3T"), selectedSequences = setOf(seq, bare))
+        val saved = SelectionEditor.planSelection(legacy)
+        assertEquals(listOf(seq), saved.selectedSequences)
+        assertEquals(listOf("3S+3T"), saved.selectedCombinations)
+
+        val restored = SelectionEditor.restorePlanSelection(legacy, saved.copy(selectedCombinations = listOf(bare)), catalog)
+        assertEquals(setOf(seq), restored.selectedCombinations)
+        val removed = SelectionEditor.toggleCombination(restored, bare)
+        assertTrue(removed.selectedCombinations.isEmpty())
+        assertTrue(removed.selectedSequences.isEmpty())
+        val reselected = SelectionEditor.toggleCombination(removed, bare)
+        assertEquals(setOf(seq), reselected.selectedCombinations)
+        assertEquals(setOf(seq), reselected.selectedSequences)
     }
 
     @Test

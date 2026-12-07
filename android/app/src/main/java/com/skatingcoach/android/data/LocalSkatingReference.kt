@@ -122,16 +122,27 @@ object LocalSkatingReference {
         return if (hasTrailingAxel || existingType == "SEQUENCE") "SEQUENCE" else "COMBINATION"
     }
 
+    internal fun selectedComboLeads(selectedSingles: Set<String>, profile: RuleProfile?): List<String> {
+        val singles = selectedSingles.filterNot { it.equals("1Eu", ignoreCase = true) }
+        val multiRotation = singles.filter { (it.firstOrNull()?.digitToIntOrNull() ?: 0) >= 2 }
+        val leads = if (multiRotation.isEmpty() && profile?.segment != "SP") singles else multiRotation
+        return leads.sortedByDescending { profile?.catalogBv(it, soloBaseValues[it]) ?: soloBaseValues[it] ?: 0.0 }
+    }
+
+    internal fun singleRotationTails(selectedSingles: Set<String>): List<String> =
+        listOf("1T", "1Lo").filter { it in selectedSingles }
+
     /** Offline/instant combo suggestions derived dynamically from selected singles. */
     fun fallbackSuggestCombos(
         selectedSingles: Set<String>,
         query: String = "",
         ruleProfileId: String? = null,
     ): List<ComboSuggestion> {
-        val leads = selectedSingles.filter { !it.equals("1Eu", ignoreCase = true) && it in soloBaseValues }
-            .sortedByDescending { soloBaseValues[it] ?: 0.0 }
+        val profile = defaultRuleProfiles.find { it.id == ruleProfileId }
+        val leads = selectedComboLeads(selectedSingles, profile)
         if (leads.isEmpty()) return emptyList()
-        val followersCombo = listOf("3T", "3Lo", "2T", "2Lo").filter { it in selectedSingles }
+        val followersCombo = if (leads.all { it.startsWith("1") }) singleRotationTails(selectedSingles)
+            else listOf("3T", "3Lo", "2T", "2Lo").filter { it in selectedSingles }
         val followersSeq = listOf("3A", "2A").filter { it in selectedSingles }
         val eulerTargets = listOf("3S", "3F", "2S", "2F").filter { it in selectedSingles }
         val eulerBv = eulerBaseValue(ruleProfileId)
@@ -140,7 +151,6 @@ object LocalSkatingReference {
         for (lead in leads) {
             val leadBv = soloBaseValues[lead] ?: continue
             val leadRev = lead.firstOrNull()?.digitToIntOrNull() ?: 1
-            if (leadRev < 2) continue
             for (f in followersCombo) {
                 val key = "$lead+$f"
                 val bv = leadBv + (soloBaseValues[f] ?: 0.0)
@@ -169,6 +179,7 @@ object LocalSkatingReference {
         val q = query.trim()
         return out.values
             .filter { q.isBlank() || it.key.contains(q, ignoreCase = true) }
+            .filter { shortProgramIssue(profile, it.jumps, it.type == "SEQUENCE") == null }
             .sortedByDescending { it.baseValue }
             .take(40)
     }
@@ -195,6 +206,8 @@ object LocalSkatingReference {
             return ComboValidationResult(false, message = "1Eu 不能作为最后一跳，需后接 S 或 F")
         }
         val isSeq = hasExplicitSeq || normalized.drop(1).any { it.endsWith("A") }
+        val profile = defaultRuleProfiles.find { it.id == ruleProfileId }
+        shortProgramIssue(profile, normalized, isSeq)?.let { return ComboValidationResult(false, message = it) }
         if (isSeq) {
             val tail = normalized.drop(1)
             val validTail = tail.all { it.endsWith("A") || it.endsWith("T") || it.endsWith("Lo") || it == "1Eu" }
@@ -227,5 +240,15 @@ object LocalSkatingReference {
         val key = normalized.joinToString("+")
         val tag = if (normalized.size == 3) "三连跳" else "二连跳"
         return ComboValidationResult(true, key, "COMBINATION", normalized, bv, "合法$tag · BV ${"%.2f".format(java.util.Locale.ROOT, bv)}")
+    }
+
+    private fun shortProgramIssue(profile: RuleProfile?, jumps: List<String>, sequence: Boolean): String? {
+        if (profile?.segment != "SP") return null
+        if (sequence) return "当前短节目不允许 Axel 连续跳"
+        if (jumps.size != 2) return "当前短节目连跳须由两个动作组成"
+        if (jumps.any { it.startsWith("4") } && (profile.level != "成年" || profile.discipline != "男单")) {
+            return "当前短节目不允许四周跳"
+        }
+        return null
     }
 }

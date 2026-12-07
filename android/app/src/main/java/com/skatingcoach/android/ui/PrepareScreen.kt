@@ -8,6 +8,7 @@ package com.skatingcoach.android.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,11 +26,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.skatingcoach.android.data.*
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun PrepareScreen(
@@ -50,15 +57,22 @@ internal fun PrepareScreen(
     val groupedSingles = remember(cleanCatalog) {
         cleanCatalog.groupBy { it.revolutions }.toSortedMap(compareByDescending { it })
     }
+    val unlistedSingles = remember(cleanCatalog, state.draft.selectedSingles) {
+        state.draft.selectedSingles - cleanCatalog.map { it.code }.toSet()
+    }
     val leadFilters = remember(state.comboSuggestions) {
         val leads = state.comboSuggestions.mapNotNull { it.jumps.firstOrNull() }.distinct().take(6)
         listOf("全部") + leads
     }
-    val visibleSuggestions = remember(state.comboSuggestions, leadFilter) {
-        if (leadFilter == "全部" || leadFilter !in leadFilters) {
+    val activeLeadFilter = leadFilter.takeIf { it in leadFilters } ?: "全部"
+    LaunchedEffect(leadFilters, state.comboSuggestionsLoading) {
+        if (!state.comboSuggestionsLoading && leadFilter !in leadFilters) leadFilter = "全部"
+    }
+    val visibleSuggestions = remember(state.comboSuggestions, activeLeadFilter) {
+        if (activeLeadFilter == "全部") {
             state.comboSuggestions.take(18)
         } else {
-            state.comboSuggestions.filter { it.jumps.firstOrNull() == leadFilter }.take(18)
+            state.comboSuggestions.filter { it.jumps.firstOrNull() == activeLeadFilter }.take(18)
         }
     }
 
@@ -150,7 +164,6 @@ internal fun PrepareScreen(
                 }
             }
 
-            // 2. Unified Singles Jump Matrix Card (no 1Eu, clean grouped summary, fixed lower-rev auto-link)
             item(key = "singles-card") {
                 SkatingCard {
                     Column(
@@ -162,10 +175,10 @@ internal fun PrepareScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 Text("可用单跳", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "选高周自动带出对应低周 · 已选 ${state.draft.selectedSingles.size} 项",
+                                    "已选 ${state.draft.selectedSingles.size} 项",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -175,7 +188,35 @@ internal fun PrepareScreen(
                                     onClick = vm::clearAllSingles,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    Text("清空", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("清空单跳", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Text(
+                            "选高周会补选低周。取消整组会移除该组及更高周的单跳，单独取消只影响该动作。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (state.singlesUndoCount > 0) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "已移除 ${state.singlesUndoCount} 项单跳",
+                                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                TextButton(onClick = vm::undoSinglesRemoval) { Text("撤销") }
+                            }
+                        }
+                        if (state.draft.globallyExcludedJumps.isNotEmpty()) {
+                            Text("方案中全局禁用的动作（含连跳）", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                state.draft.globallyExcludedJumps.forEach { code ->
+                                    OutlinedButton(onClick = { vm.removeGlobalExclusion(code) }) {
+                                        Text("解除 $code 禁用")
+                                    }
                                 }
                             }
                         }
@@ -210,31 +251,36 @@ internal fun PrepareScreen(
                                         TriStateCheckbox(
                                             state = triState,
                                             onClick = { vm.toggleGroup(rev) },
-                                            modifier = Modifier.size(36.dp),
+                                            modifier = Modifier.size(48.dp).semantics {
+                                                contentDescription = if (allSelected) "取消${rev}周及更高周单跳" else "全选${rev}周跳"
+                                            },
                                         )
-                                        Spacer(Modifier.width(4.dp))
-                                        Box(
-                                            Modifier.size(7.dp).clip(CircleShape).background(revColor)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            "${rev}周跳",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        StatusPill(
-                                            text = "$selectedInGroup/${jumps.size}",
-                                            containerColor = if (selectedInGroup > 0) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
-                                            contentColor = if (selectedInGroup > 0) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        IconButton(
-                                            onClick = { expandedRev = if (expanded) -1 else rev },
-                                            modifier = Modifier.size(36.dp),
+                                        val expandAction = if (expanded) "收起${rev}周跳" else "展开${rev}周跳"
+                                        Row(
+                                            Modifier.weight(1f)
+                                                .clickable(role = Role.Button, onClickLabel = expandAction) {
+                                                    expandedRev = if (expanded) -1 else rev
+                                                }
+                                                .heightIn(min = 48.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            Box(Modifier.size(7.dp).clip(CircleShape).background(revColor))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                "${rev}周跳",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            StatusPill(
+                                                text = "$selectedInGroup/${jumps.size}",
+                                                containerColor = if (selectedInGroup > 0) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = if (selectedInGroup > 0) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Spacer(Modifier.width(4.dp))
                                             Icon(
                                                 if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                                contentDescription = "展开${rev}周跳",
+                                                contentDescription = null,
                                                 modifier = Modifier.size(18.dp),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -252,7 +298,8 @@ internal fun PrepareScreen(
                                             jumps.forEach { jump ->
                                                 val chosen = jump.code in state.draft.selectedSingles
                                                 Surface(
-                                                    onClick = { vm.toggleSingle(jump.code) },
+                                                    checked = chosen,
+                                                    onCheckedChange = { vm.toggleSingle(jump.code) },
                                                     shape = RoundedCornerShape(10.dp),
                                                     color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                                                     border = BorderStroke(
@@ -288,12 +335,24 @@ internal fun PrepareScreen(
                                             }
                                         }
                                     }
+                                    if (expanded && selectedInGroup in 1 until jumps.size) {
+                                        TextButton(onClick = { vm.clearFromGroup(rev) }) {
+                                            Text("清除${rev}周及更高周单跳")
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        // Compact ordered summary grouped by revolution (never unsorted chaos!)
-                        if (state.draft.selectedSingles.isNotEmpty()) {
+                        if (unlistedSingles.isNotEmpty()) {
+                            Text("当前目录外的已选单跳", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                unlistedSingles.forEach { code ->
+                                    OutlinedButton(onClick = { vm.toggleSingle(code) }) { Text("移除 $code") }
+                                }
+                            }
+                        }
+                        if (state.draft.selectedSingles.size > unlistedSingles.size) {
                             val summaryText = remember(state.draft.selectedSingles, groupedSingles) {
                                 groupedSingles.entries.mapNotNull { (rev, jumps) ->
                                     val chosen = jumps.filter { it.code in state.draft.selectedSingles }
@@ -343,10 +402,7 @@ internal fun PrepareScreen(
                                 )
                             }
                             FilledTonalButton(
-                                onClick = {
-                                    vm.clearComboValidation()
-                                    showComboSheet = true
-                                },
+                                onClick = { showComboSheet = true },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
@@ -368,7 +424,8 @@ internal fun PrepareScreen(
                                         profile.previewBv(parts)
                                     }
                                     Surface(
-                                        onClick = { vm.toggleCombination(combo) },
+                                        checked = true,
+                                        onCheckedChange = { vm.toggleCombination(combo) },
                                         shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.primary,
                                     ) {
@@ -410,8 +467,9 @@ internal fun PrepareScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 leadFilters.forEach { lead ->
-                                    val active = lead == leadFilter
+                                    val active = lead == activeLeadFilter
                                     Surface(
+                                        selected = active,
                                         onClick = { leadFilter = lead },
                                         shape = RoundedCornerShape(999.dp),
                                         color = if (active) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
@@ -433,7 +491,8 @@ internal fun PrepareScreen(
                                 visibleSuggestions.forEach { suggestion ->
                                     val selected = SelectionEditor.isCombinationSelected(state.draft.selectedCombinations, suggestion.key)
                                     Surface(
-                                        onClick = { vm.toggleCombination(suggestion.key) },
+                                        checked = selected,
+                                        onCheckedChange = { vm.toggleCombination(suggestion.key) },
                                         shape = RoundedCornerShape(10.dp),
                                         color = if (selected) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceContainerLow,
                                         border = BorderStroke(
@@ -465,7 +524,11 @@ internal fun PrepareScreen(
                             }
                         } else {
                             Text(
-                                "勾选 2 周或 3 周单跳后，会自动推荐所有合法的二连跳、1Eu 三连跳与 +2A+SEQ 连续跳。",
+                                when {
+                                    state.comboSuggestionsLoading -> "正在按当前选择更新候选…"
+                                    state.draft.selectedSingles.isEmpty() -> "勾选单跳后可查看推荐，也可以直接添加自定义连跳。"
+                                    else -> "当前选择暂无推荐连跳，可调整单跳或添加自定义连跳。"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -477,6 +540,7 @@ internal fun PrepareScreen(
             // 4. Compact optional preference & fatigue note card
             item(key = "prefs-card") {
                 val quickNotes = listOf("后半程易疲劳", "连跳求稳", "开场放 2A", "不排 3Lo 连跳")
+                val notes = state.draft.situation.split('；')
                 SkatingCard {
                     Column(
                         Modifier.fillMaxWidth().padding(14.dp),
@@ -488,13 +552,14 @@ internal fun PrepareScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             quickNotes.forEach { tag ->
-                                val included = state.draft.situation.contains(tag)
+                                val included = notes.any { it.trim() == tag }
                                 Surface(
-                                    onClick = {
+                                    checked = included,
+                                    onCheckedChange = {
                                         val next = if (included) {
-                                            state.draft.situation.replace(tag, "").replace("；；", "；").trim('；', ' ')
+                                            notes.filterNot { it.trim() == tag }.joinToString("；")
                                         } else {
-                                            listOf(state.draft.situation.trim(), tag).filter { it.isNotBlank() }.joinToString("；")
+                                            if (state.draft.situation.isBlank()) tag else "${state.draft.situation}；$tag"
                                         }
                                         vm.updateSituation(next)
                                     },
@@ -586,14 +651,19 @@ internal fun PrepareScreen(
                     Text("空白编写", style = MaterialTheme.typography.labelLarge)
                 }
                 Button(
-                    onClick = { vm.recommend(false) },
+                    onClick = { if (state.connected) vm.recommend(false) else onConnect() },
                     enabled = state.busy == null,
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (state.runId == null) "生成三档编排" else "继续查看编排", style = MaterialTheme.typography.labelLarge)
+                    val actionLabel = when {
+                        !state.connected -> "连接服务以生成编排"
+                        state.runId != null -> "继续查看编排"
+                        else -> "生成三档编排"
+                    }
+                    Text(actionLabel, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -617,31 +687,41 @@ private fun ComboBuilderBottomSheet(
     val ext = SkatingThemeTokens.colors
     val profile = state.activeRuleProfile
     var input by rememberSaveable { mutableStateOf("") }
-    var leadPick by remember { mutableStateOf(state.draft.selectedSingles.firstOrNull { it.startsWith("3") } ?: "3Lz") }
-    var useEuler by remember { mutableStateOf(false) }
-
-    LaunchedEffect(input) {
-        vm.validateCombination(input)
-        vm.refreshComboSuggestions(input)
+    val query = input.trim().replace('＋', '+')
+    val client = vm.connectedApi
+    // Scope both requests to this input. Leaving the sheet cancels them and leaves plan recommendations intact.
+    val matches by key(query, state.draft.selectedSingles, profile.id, client) {
+        produceState<List<ComboSuggestion>?>(null) {
+            if (query.isNotEmpty()) value = lookupComboSuggestions(client, state.draft.selectedSingles, profile.id, query)
+        }
+    }
+    val isCombinationInput = '+' in query && !query.endsWith('+')
+    val validation by key(query, profile, client) {
+        produceState<ComboValidationResult?>(null) {
+            if (isCombinationInput) value = validateCombination(client, query, profile)
+        }
     }
 
     val leadOptions = remember(state.draft.selectedSingles, profile) {
-        val fromSelected = state.draft.selectedSingles
-            .filter { (it.firstOrNull()?.digitToIntOrNull() ?: 1) >= 2 }
-            .sortedByDescending { profile.catalogBv(it, LocalSkatingReference.baseValueOf(it)) ?: 0.0 }
-        fromSelected.ifEmpty { listOf("3Lz", "3F", "3Lo", "3S", "3T", "2A") }
+        if (state.draft.selectedSingles.isEmpty()) listOf("3Lz", "3F", "3Lo", "3S", "3T", "2A")
+        else LocalSkatingReference.selectedComboLeads(state.draft.selectedSingles, profile)
     }
-    val tailOptions = remember(useEuler) {
-        if (useEuler) listOf("3S", "3F", "2S", "2F")
-        else listOf("3T", "3Lo", "2T", "2Lo", "2A+SEQ", "2T+2Lo")
+    var leadPick by rememberSaveable(leadOptions) { mutableStateOf(leadOptions.firstOrNull().orEmpty()) }
+    val allowEuler = leadPick.isNotEmpty() && !leadPick.startsWith("1") && profile.segment != "SP"
+    var useEuler by rememberSaveable(allowEuler) { mutableStateOf(false) }
+    val tailOptions = when {
+        leadPick.isEmpty() -> emptyList()
+        leadPick.startsWith("1") -> LocalSkatingReference.singleRotationTails(state.draft.selectedSingles)
+        profile.segment == "SP" -> listOf("3T", "3Lo", "2T", "2Lo")
+        useEuler -> listOf("3S", "3F", "2S", "2F")
+        else -> listOf("3T", "3Lo", "2T", "2Lo", "2A+SEQ", "2T+2Lo")
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetScroll = rememberScrollState()
+    val sheetScope = rememberCoroutineScope()
     ModalBottomSheet(
-        onDismissRequest = {
-            vm.refreshComboSuggestions("")
-            onDismiss()
-        },
+        onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
@@ -651,7 +731,7 @@ private fun ComboBuilderBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(sheetScroll)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -676,8 +756,12 @@ private fun ComboBuilderBottomSheet(
             )
 
             // Live ISU validation & BV feedback banner!
-            state.comboValidation?.let { res ->
+            if (isCombinationInput && validation == null) {
+                Text("正在校验组合…", style = MaterialTheme.typography.bodySmall)
+            }
+            validation?.let { res ->
                 Surface(
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     shape = RoundedCornerShape(11.dp),
                     color = if (res.valid) ext.validGreenSoft else ext.roseSoft,
                     border = BorderStroke(1.dp, (if (res.valid) ext.validGreen else ext.rose).copy(alpha = 0.35f)),
@@ -704,10 +788,8 @@ private fun ComboBuilderBottomSheet(
                             val targetKey = res.normalizedKey.ifBlank { input.trim() }
                             val already = SelectionEditor.isCombinationSelected(state.draft.selectedCombinations, targetKey)
                             FilledTonalButton(
-                                onClick = {
-                                    if (!already) vm.toggleCombination(targetKey)
-                                    input = ""
-                                },
+                                onClick = { vm.addCombination(targetKey) },
+                                enabled = !already,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 shape = RoundedCornerShape(8.dp),
                             ) {
@@ -719,7 +801,7 @@ private fun ComboBuilderBottomSheet(
             }
 
             // Guided tap composer (zero typing required!)
-            Text("快速点选拼装", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("快速拼装 · 选择首跳", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -727,6 +809,7 @@ private fun ComboBuilderBottomSheet(
                 leadOptions.forEach { lead ->
                     val active = lead == leadPick
                     Surface(
+                        selected = active,
                         onClick = { leadPick = lead },
                         shape = RoundedCornerShape(9.dp),
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -741,7 +824,7 @@ private fun ComboBuilderBottomSheet(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (allowEuler) {
                 FilterChip(
                     selected = useEuler,
                     onClick = { useEuler = !useEuler },
@@ -749,6 +832,12 @@ private fun ComboBuilderBottomSheet(
                 )
             }
 
+            val composerHint = when {
+                leadOptions.isEmpty() -> "当前短节目需要选择两周或更高周数的首跳。"
+                tailOptions.isEmpty() -> "当前单跳缺少可接的一周 T 或 Lo，可直接输入完整组合。"
+                else -> "点选组合进行校验，点已选组合可移除。"
+            }
+            Text(composerHint, style = MaterialTheme.typography.bodySmall)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -760,7 +849,15 @@ private fun ComboBuilderBottomSheet(
                     )
                     val selected = SelectionEditor.isCombinationSelected(state.draft.selectedCombinations, composed)
                     Surface(
-                        onClick = { vm.toggleCombination(composed) },
+                        selected = selected,
+                        onClick = {
+                            if (selected) {
+                                vm.toggleCombination(composed)
+                            } else {
+                                input = composed
+                                sheetScope.launch { sheetScroll.animateScrollTo(0) }
+                            }
+                        },
                         shape = RoundedCornerShape(10.dp),
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else ext.cardBorder),
@@ -788,16 +885,24 @@ private fun ComboBuilderBottomSheet(
             }
 
             // Matching suggestions when searching
-            if (input.isNotBlank() && state.comboSuggestions.isNotEmpty()) {
+            if (query.isNotEmpty() && matches.isNullOrEmpty()) {
+                Text(
+                    if (matches == null) "正在搜索候选…" else "暂无匹配候选，可输入完整组合校验。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!matches.isNullOrEmpty()) {
                 Text("匹配候选", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    state.comboSuggestions.take(12).forEach { s ->
+                    matches.orEmpty().take(12).forEach { s ->
                         val chosen = SelectionEditor.isCombinationSelected(state.draft.selectedCombinations, s.key)
                         Surface(
-                            onClick = { vm.toggleCombination(s.key) },
+                            checked = chosen,
+                            onCheckedChange = { vm.toggleCombination(s.key) },
                             shape = RoundedCornerShape(10.dp),
                             color = if (chosen) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(1.dp, if (chosen) ext.iceAccent else ext.cardBorder),

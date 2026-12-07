@@ -353,4 +353,5 @@ data class LocalDraft(
     val planRevision: Long? = null,
     val ruleSet: JsonElement? = null,
     val contextInvalidated: Boolean = false,
+    val globallyExcludedJumps: Set<String> = emptySet(),
 )

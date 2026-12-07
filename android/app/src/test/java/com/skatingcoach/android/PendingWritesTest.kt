@@ -45,14 +45,17 @@ class PendingWritesTest {
     fun draftIdentityIgnoresJsonFormattingAndSetOrderButKeepsElementOrder() {
         val first = LocalDraft(
             selectedSingles = linkedSetOf("2A", "3S"),
+            globallyExcludedJumps = linkedSetOf("3T", "4T"),
             elements = listOf(PlanElement("a"), PlanElement("b")),
             ruleSet = Json.parseToJsonElement("""{"bonus":{"multiplier":1.10},"id":"club"}"""),
         )
         val equivalent = first.copy(
             selectedSingles = linkedSetOf("3S", "2A"),
+            globallyExcludedJumps = linkedSetOf("4T", "3T"),
             ruleSet = Json.parseToJsonElement("""{"id":"club","bonus":{"multiplier":1.1}}"""),
         )
         assertEquals(draftFingerprint(first), draftFingerprint(equivalent))
+        assertNotEquals(draftFingerprint(first), draftFingerprint(first.copy(globallyExcludedJumps = emptySet())))
         assertNotEquals(draftFingerprint(first), draftFingerprint(first.copy(elements = first.elements.reversed())))
         assertNotEquals(draftFingerprint(first), draftFingerprint(first.copy(situation = "edited")))
     }

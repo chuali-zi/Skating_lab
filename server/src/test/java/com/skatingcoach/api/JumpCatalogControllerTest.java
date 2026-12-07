@@ -49,6 +49,18 @@ class JumpCatalogControllerTest {
     }
 
     @Test
+    void defaultsAreSearchableOnlyWhenNoSinglesWereSupplied() {
+        String womensShortProgram = "isu-2026-27-senior-women-sp";
+        var blocked = new CombinationSuggestRequest(List.of("4S"), womensShortProgram, "");
+        assertThat(controller.suggestCombinations(blocked).items()).isEmpty();
+
+        var browsing = new CombinationSuggestRequest(List.of(), womensShortProgram, "3S+2T");
+        assertThat(controller.suggestCombinations(browsing).items())
+                .extracting(JumpCatalogController.CombinationSuggestion::key)
+                .containsExactly("3S+2T");
+    }
+
+    @Test
     void validatesCustomCombinationsWithBiomechanicsAndExactBv() {
         var validCombo = controller.validateCombination(new CombinationValidateRequest("3lo + 3t", "isu-2026-27-senior-women-fs"));
         assertThat(validCombo.valid()).isTrue();

@@ -54,8 +54,12 @@ public class JumpCatalogController {
         ZayakPolicy zp = profile.ruleSet().zayak() != null ? profile.ruleSet().zayak() : ZayakPolicy.isu202627Fs();
 
         Set<String> singles = new LinkedHashSet<>();
-        if (request != null && request.selectedSingles() != null) {
-            for (String raw : request.selectedSingles()) {
+        List<String> selected = request == null ? null : request.selectedSingles();
+        if (selected == null || selected.isEmpty()) {
+            // Browsing the catalog without a roster uses the default repertoire.
+            singles.addAll(List.of("3Lz", "3F", "3Lo", "3S", "3T", "2A", "2Lz", "2F", "2Lo", "2S", "2T"));
+        } else {
+            for (String raw : selected) {
                 String norm = ScoringService.normalizeJumpCode(raw);
                 if (!norm.isBlank() && !ScoringService.isEuler(norm) && sov.containsKey(norm)) {
                     if (zp.quadAllowed() || ScoringService.revolutionsOf(norm) < 4) {
@@ -63,10 +67,6 @@ public class JumpCatalogController {
                     }
                 }
             }
-        }
-        if (singles.isEmpty()) {
-            // Sensible default repertoire if user opens combo picker before selecting singles
-            singles.addAll(List.of("3Lz", "3F", "3Lo", "3S", "3T", "2A", "2Lz", "2F", "2Lo", "2S", "2T"));
         }
 
         String query = request == null || request.query() == null ? "" :

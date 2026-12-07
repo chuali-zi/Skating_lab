@@ -13,20 +13,49 @@ import com.skatingcoach.android.data.Selection
 object SelectionEditor {
     private val tripleToeComboRegex = Regex("""^([34][A-Za-z]+)\+3T$""")
 
-    internal fun groupKey(code: String): String = code.trim().removeSuffix("+SEQ")
+    internal fun groupKey(code: String): String {
+        val trimmed = code.trim()
+        return if (trimmed.endsWith("+SEQ", ignoreCase = true)) trimmed.dropLast(4) else trimmed
+    }
 
     internal fun isCombinationSelected(selected: Set<String>, code: String): Boolean =
         selected.any { groupKey(it) == groupKey(code) }
 
-    fun restorePlanSelection(draft: LocalDraft, selection: Selection?): LocalDraft {
-        val combos = selection?.selectedCombinations.orEmpty()
-        val sequences = selection?.selectedSequences.orEmpty() + combos.filter(LocalSkatingReference::isSequenceKey)
+    private fun revolutionsOf(code: String, catalog: List<JumpOption>): Int? =
+        catalog.firstOrNull { it.code == code }?.revolutions ?: code.takeWhile { it.isDigit() }.toIntOrNull()
+
+    private fun Selection.normalizedGroups(): Selection {
+        val sequenceKeys = (selectedSequences + selectedCombinations.filter(LocalSkatingReference::isSequenceKey))
+            .mapTo(linkedSetOf(), ::groupKey)
+        return copy(
+            selectedCombinations = selectedCombinations.map(::groupKey).distinct().filterNot { it in sequenceKeys },
+            selectedSequences = sequenceKeys.map { "$it+SEQ" },
+        )
+    }
+
+    fun planSelection(draft: LocalDraft): Selection = Selection(
+        selectedSingles = draft.selectedSingles.toList(),
+        selectedCombinations = draft.selectedCombinations.toList(),
+        selectedSequences = draft.selectedSequences.toList(),
+        globallyExcludedJumps = draft.globallyExcludedJumps.toList(),
+    ).normalizedGroups()
+
+    fun restorePlanSelection(draft: LocalDraft, selection: Selection?, catalog: List<JumpOption>): LocalDraft {
+        val singles = selection?.selectedSingles.orEmpty().filterNot { it.equals("1Eu", ignoreCase = true) }.toSet()
+        val highest = singles.mapNotNull { revolutionsOf(it, catalog) }.maxOrNull() ?: 0
+        // Saved plans contain the final roster. Missing lower defaults must stay missing on the next edit.
+        val excluded = catalog.filter { it.revolutions < highest && !it.code.equals("1Eu", ignoreCase = true) }
+            .map { it.code }.toSet() - singles
+        val normalized = selection?.normalizedGroups()
+        val combos = normalized?.selectedCombinations.orEmpty()
+        val sequences = normalized?.selectedSequences.orEmpty()
         return draft.copy(
-            selectedSingles = selection?.selectedSingles.orEmpty().filterNot { it.equals("1Eu", ignoreCase = true) }.toSet(),
-            selectedCombinations = (combos + sequences).distinctBy(::groupKey).toSet(),
-            selectedSequences = sequences.distinctBy(::groupKey).toSet(),
-            excludedDefaults = emptySet(),
-            excludedCombinationDefaults = emptySet(),
+            selectedSingles = singles,
+            selectedCombinations = (combos + sequences).toSet(),
+            selectedSequences = sequences.toSet(),
+            globallyExcludedJumps = selection?.globallyExcludedJumps.orEmpty().toSet(),
+            excludedDefaults = excluded,
+            excludedCombinationDefaults = combos.flatMap(::lowerComboDefaults).toSet() - combos.toSet(),
         )
     }
 
@@ -42,9 +71,8 @@ object SelectionEditor {
                 excludedDefaults = nextExcluded,
             )
         }
-        val revolutions = eligibleCatalog.firstOrNull { it.code == code }?.revolutions
-            ?: code.firstOrNull()?.digitToIntOrNull()
-            ?: 0
+        if (code.equals("1Eu", ignoreCase = true)) return draft
+        val revolutions = revolutionsOf(code, eligibleCatalog) ?: return draft
         val lower = eligibleCatalog.filter { it.revolutions < revolutions }.map { it.code }.toSet()
         // If starting from an empty selection, stale exclusions should not block lower defaults.
         val activeExclusions = if (draft.selectedSingles.isEmpty()) emptySet() else draft.excludedDefaults
@@ -59,48 +87,47 @@ object SelectionEditor {
         val group = eligibleCatalog.filter { it.revolutions == revolutions }
         if (group.isEmpty()) return draft
         val allSelected = group.all { it.code in draft.selectedSingles }
-        return if (allSelected) {
-            val groupCodes = group.map { it.code }.toSet()
-            val remaining = draft.selectedSingles - groupCodes
-            val hasHigherRemaining = remaining.any { code ->
-                val rev = eligibleCatalog.firstOrNull { it.code == code }?.revolutions ?: 0
-                rev > revolutions
-            }
-            draft.copy(
-                selectedSingles = remaining,
-                // Only remember exclusions when a higher-rev jump stays selected; clearing down resets cleanly.
-                excludedDefaults = if (remaining.isEmpty() || !hasHigherRemaining) emptySet() else draft.excludedDefaults + groupCodes,
-            )
-        } else {
-            val activeExclusions = if (draft.selectedSingles.isEmpty()) emptySet() else draft.excludedDefaults
-            val groupCodes = group.map { it.code }.toSet()
-            val lowerCodes = eligibleCatalog.filter { it.revolutions < revolutions }.map { it.code }.toSet()
-            draft.copy(
-                selectedSingles = draft.selectedSingles + groupCodes + (lowerCodes - activeExclusions),
-                excludedDefaults = activeExclusions - groupCodes,
-            )
-        }
+        if (allSelected) return clearFromGroup(draft, revolutions, eligibleCatalog)
+        val activeExclusions = if (draft.selectedSingles.isEmpty()) emptySet() else draft.excludedDefaults
+        val groupCodes = group.map { it.code }.toSet()
+        val lowerCodes = eligibleCatalog.filter { it.revolutions < revolutions }.map { it.code }.toSet()
+        return draft.copy(
+            selectedSingles = draft.selectedSingles + groupCodes + (lowerCodes - activeExclusions),
+            excludedDefaults = activeExclusions - groupCodes,
+        )
+    }
+
+    fun clearFromGroup(draft: LocalDraft, revolutions: Int, catalog: List<JumpOption>): LocalDraft {
+        if (catalog.none { it.revolutions == revolutions && !it.code.equals("1Eu", ignoreCase = true) }) return draft
+        val remaining = draft.selectedSingles.filterNot { code ->
+            (revolutionsOf(code, catalog) ?: 0) >= revolutions
+        }.toSet()
+        return draft.copy(
+            selectedSingles = remaining,
+            // Only individual removals are exceptions to later automatic selection.
+            excludedDefaults = if (remaining.isEmpty()) emptySet() else draft.excludedDefaults,
+        )
     }
 
     fun toggleCombination(draft: LocalDraft, code: String): LocalDraft {
-        val trimmed = code.trim()
-        if (trimmed.isBlank()) return draft
-        val isSeq = LocalSkatingReference.isSequenceKey(trimmed)
-        if (isCombinationSelected(draft.selectedCombinations, trimmed)) {
-            val key = groupKey(trimmed)
+        val key = groupKey(code)
+        if (key.isBlank()) return draft
+        val isSeq = LocalSkatingReference.isSequenceKey(code)
+        val normalized = if (isSeq) "$key+SEQ" else key
+        if (isCombinationSelected(draft.selectedCombinations, key)) {
             return draft.copy(
                 selectedCombinations = draft.selectedCombinations.filterNot { groupKey(it) == key }.toSet(),
                 selectedSequences = draft.selectedSequences.filterNot { groupKey(it) == key }.toSet(),
-                excludedCombinationDefaults = draft.excludedCombinationDefaults + trimmed,
+                excludedCombinationDefaults = draft.excludedCombinationDefaults + key,
             )
         }
-        val defaults = lowerComboDefaults(trimmed)
-        val addedCombos = setOf(trimmed) + (defaults - draft.excludedCombinationDefaults)
-        val nextSequences = if (isSeq) draft.selectedSequences + trimmed else draft.selectedSequences
+        val defaults = lowerComboDefaults(normalized)
+        val addedCombos = setOf(normalized) + defaults.filterNot { isCombinationSelected(draft.excludedCombinationDefaults, it) }
+        val nextSequences = if (isSeq) draft.selectedSequences + normalized else draft.selectedSequences
         return draft.copy(
             selectedCombinations = draft.selectedCombinations + addedCombos,
             selectedSequences = nextSequences,
-            excludedCombinationDefaults = draft.excludedCombinationDefaults - trimmed,
+            excludedCombinationDefaults = draft.excludedCombinationDefaults.filterNot { groupKey(it) == key }.toSet(),
         )
     }
 
