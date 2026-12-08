@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   server:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -17,10 +17,16 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+      - name: Install and verify video tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+          ffprobe -version
       - working-directory: server
         run: bash mvnw --batch-mode test
   android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +35,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+      - run: sdkmanager --list_installed
       - working-directory: android
         run: bash gradlew --no-daemon testDebugUnitTest assembleDebug
