@@ -662,6 +662,13 @@ private fun MainTelemetryBar(
     }
 }
 
+internal fun recoveryDeltaForDisplay(solved: SolvedRecovery?, evaluation: Evaluation?): Double? {
+    val baseline = solved?.unchangedFailureBv ?: return null
+    val current = evaluation ?: solved.evaluation ?: return null
+    if (!current.scoreComplete) return null
+    return current.evaluatedTotal?.minus(baseline)
+}
+
 @Composable
 private fun RecoveryTelemetryBar(
     profile: RuleProfile,
@@ -690,8 +697,9 @@ private fun RecoveryTelemetryBar(
                 Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 MetricCol("失误照旧", solved?.unchangedFailureBv?.let(profile::formatBv) ?: "--", ext.amber)
                 Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                val recovered = evaluation?.evaluatedTotal ?: solved?.recoveredBv
-                val delta = solved?.recoveryDeltaBv
+                val currentEvaluation = evaluation ?: solved?.evaluation
+                val recovered = if (currentEvaluation != null) currentEvaluation.evaluatedTotal else solved?.recoveredBv
+                val delta = recoveryDeltaForDisplay(solved, evaluation)
                 Column(horizontalAlignment = Alignment.Start) {
                     Text("预案补救", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -701,15 +709,20 @@ private fun RecoveryTelemetryBar(
                             fontWeight = FontWeight.Bold,
                             color = ext.iceAccent,
                         )
-                        if (delta != null && delta > 0.005) {
+                        if (delta != null && kotlin.math.abs(delta) > 0.005) {
+                            val improved = delta > 0
                             StatusPill(
                                 text = profile.formatDeltaBv(delta),
-                                containerColor = ext.validGreenSoft,
-                                contentColor = ext.validGreen,
+                                containerColor = if (improved) ext.validGreenSoft else ext.roseSoft,
+                                contentColor = if (improved) ext.validGreen else ext.rose,
                             )
                         }
                     }
                 }
+            }
+
+            if (evaluation?.scoreComplete == false || (evaluation == null && solved?.evaluation?.scoreComplete == false)) {
+                Text("分值尚不完整，不显示补救收益。", style = MaterialTheme.typography.bodySmall, color = ext.amber)
             }
 
             // One-line actionable instruction strip
