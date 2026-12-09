@@ -1104,7 +1104,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun solveRecovery(failureElementId: String? = null, failureMode: String = state.value.recoveryFailureMode) =
+    fun solveRecovery(failureElementId: String? = null, failureMode: String = state.value.recoveryFailureMode, continuation: Boolean = false) =
         operation("正在求解补救预案") {
             val client = requireApi()
             val snapshot = state.value
@@ -1112,7 +1112,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             val reviewVersion = videoReviewVersion
             if (review != null) mutableState.update { it.copy(pendingVideoReview = null) }
             try {
-                solveRecoveryInternal(client, failureElementId, failureMode, review?.let { ReviewRef(it.id, it.revision) })
+                solveRecoveryInternal(client, failureElementId, failureMode, review?.let { ReviewRef(it.id, it.revision) }, continuation)
             } catch (e: Exception) {
                 if (e !is CancellationException && review != null && api === client && reviewVersion == videoReviewVersion) {
                     mutableState.update {
@@ -1128,19 +1128,28 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         failureElementId: String?,
         failureMode: String,
         videoReview: ReviewRef? = null,
+        continuation: Boolean = false,
     ) {
         val snapshot = state.value
         val draft = snapshot.draft
-        if (draft.elements.isEmpty()) error("请先建立主编排后再生成失误预案。")
+        val previous = if (continuation) requireNotNull(snapshot.recoveryBody) { "请先建立失误预案。" } else null
+        val source = previous?.elements ?: draft.elements
+        if (source.isEmpty()) error("请先建立主编排后再生成失误预案。")
+        val frozen = previous?.completedPrefix.orEmpty()
+        if (previous != null) {
+            check(source.take(frozen.size) == frozen) { "已完成动作与预案不一致。" }
+            check(source.drop(frozen.size).any { it.id == failureElementId }) { "请选择尚未完成的跳跃。" }
+        }
         val version = localEditVersion
-        val profile = snapshot.activeRuleProfile
-        val split = snapshot.effectiveSplitIndex(false)
-        val sel = optionalSelection()
+        val profile = previous?.let(snapshot::profileForBody) ?: snapshot.activeRuleProfile
+        val split = snapshot.effectiveSplitIndex(continuation)
+        val sel = if (previous != null) previous.selection else optionalSelection()
+        val rules = if (previous != null) previous.ruleSet ?: profile.ruleSet else draft.ruleSet ?: profile.ruleSet
         try {
             val payload = buildJsonObject {
-                put("elements", json.encodeToJsonElement(draft.elements))
+                put("elements", json.encodeToJsonElement(source))
                 put("ruleProfileId", profile.id)
-                (draft.ruleSet ?: profile.ruleSet)?.let { put("ruleSet", it) }
+                rules?.let { put("ruleSet", it) }
                 put("secondHalfStartIndex", split)
                 put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
                 put("failureElementId", failureElementId?.let(::JsonPrimitive) ?: JsonNull)
@@ -1148,12 +1157,22 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             }
             val solved = client.post<SolvedRecovery>("/api/v1/scoring/solve-recovery", payload)
             check(version == localEditVersion) { "编排已在求解期间修改，请基于当前编排重新求解。" }
+            if (previous != null) {
+                check(solved.completedPrefix.size > frozen.size &&
+                    solved.completedPrefix.take(frozen.size) == frozen &&
+                    solved.proposedElements.take(solved.completedPrefix.size) == solved.completedPrefix) {
+                    "求解结果未保留已完成动作，请重试。"
+                }
+            }
             val recBody = PlanBody(
                 elements = solved.proposedElements,
-                ruleSet = draft.ruleSet ?: profile.ruleSet,
+                ruleSet = rules,
                 completedPrefix = solved.completedPrefix,
-                sourcePlanId = draft.planId,
-                videoReview = videoReview,
+                sourcePlanId = previous?.sourcePlanId ?: draft.planId,
+                notes = listOfNotNull(previous?.notes?.takeIf { it.isNotBlank() },
+                    previous?.failureDescription?.takeIf { it.isNotBlank() },
+                    solved.scenario?.description?.takeIf { it.isNotBlank() }).distinct().joinToString("；"),
+                videoReview = videoReview ?: previous?.videoReview,
                 failureDescription = solved.instruction.ifBlank { solved.scenario?.description.orEmpty() },
                 selection = sel,
                 ruleProfileId = profile.id,
@@ -1175,6 +1194,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             if (solved.evaluation == null) evaluate(true)
         } catch (e: ApiException) {
             if (!client.isRecoverySolverMissing(e)) throw e
+            check(!continuation) { "当前服务不支持连续失误求解，请使用自定义失误记录。" }
             check(failureMode == "MISSED_COMBO") { "当前服务仅支持默认连跳漏接情景，请用自定义失误记录所选情景。" }
             defaultRecoveryLegacy(client, draft, sel, split, videoReview, failureElementId, version)
         }
@@ -1224,33 +1244,38 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         evaluate(true)
     }
 
-    fun createRecovery(index: Int, actual: String, description: String) {
-        val draft = state.value.draft
-        if (index !in draft.elements.indices) return
+    fun createRecovery(index: Int, actual: String, description: String, continuation: Boolean = false) {
+        val snapshot = state.value
+        val draft = snapshot.draft
+        val previous = if (continuation) snapshot.recoveryBody ?: return else null
+        val source = previous?.elements ?: draft.elements
+        val frozen = previous?.completedPrefix.orEmpty()
+        if (index !in source.indices || index < frozen.size || source.take(frozen.size) != frozen) return
         val rawParts = actual.split('+').map(String::trim).filter(String::isNotBlank)
         val explicitSeq = rawParts.lastOrNull()?.equals("SEQ", ignoreCase = true) == true
         val codes = if (explicitSeq) rawParts.dropLast(1) else rawParts
-        val performed = draft.elements[index].copy(
+        val performed = source[index].copy(
             jumps = codes,
             type = if (explicitSeq) "SEQUENCE" else LocalSkatingReference.elementTypeForJumps(codes),
         )
-        val elements = draft.elements.take(index) + performed + draft.elements.drop(index + 1)
+        val elements = source.take(index) + performed + source.drop(index + 1)
         localEditVersion++
-        val reference = state.value.pendingVideoReview?.let { ReviewRef(it.id, it.revision) }
-        val split = state.value.effectiveSplitIndex(false)
+        val reference = state.value.pendingVideoReview?.let { ReviewRef(it.id, it.revision) } ?: previous?.videoReview
+        val split = state.value.effectiveSplitIndex(continuation)
         mutableState.update {
             it.copy(
                 recoveryMode = true,
                 recoveryBody = PlanBody(
                     elements = elements,
-                    ruleSet = draft.ruleSet ?: it.activeRuleProfile.ruleSet,
-                    notes = description,
+                    ruleSet = if (previous != null) previous.ruleSet else draft.ruleSet ?: it.activeRuleProfile.ruleSet,
+                    notes = listOfNotNull(previous?.notes?.takeIf { it.isNotBlank() },
+                        previous?.failureDescription?.takeIf { it.isNotBlank() }, description).distinct().joinToString("；"),
                     completedPrefix = elements.take(index + 1),
-                    sourcePlanId = draft.planId,
+                    sourcePlanId = previous?.sourcePlanId ?: draft.planId,
                     failureDescription = description,
-                    selection = optionalSelection(),
+                    selection = if (previous != null) previous.selection else optionalSelection(),
                     videoReview = reference,
-                    ruleProfileId = draft.ruleProfileId,
+                    ruleProfileId = previous?.ruleProfileId ?: draft.ruleProfileId,
                     secondHalfStartIndex = split,
                 ),
                 recoveryFrozenCount = index + 1,
