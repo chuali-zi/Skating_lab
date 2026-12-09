@@ -2,10 +2,20 @@ package com.skatingcoach.android
 
 import com.skatingcoach.android.data.*
 import com.skatingcoach.android.ui.CoachUiState
+import com.skatingcoach.android.ui.recoveryDeltaForDisplay
 import org.junit.Assert.*
 import org.junit.Test
 
 class RecoveryEditingTest {
+    @Test fun recoveryDeltaReflectsCurrentCompleteScoreIncludingLosses() {
+        val solved = SolvedRecovery(unchangedFailureBv = 10.0, recoveryDeltaBv = 2.0,
+            evaluation = Evaluation(evaluatedTotal = 12.0, scoreComplete = true))
+        assertEquals(2.0, recoveryDeltaForDisplay(solved, null)!!, 0.001)
+        assertEquals(-1.5, recoveryDeltaForDisplay(solved, Evaluation(evaluatedTotal = 8.5, scoreComplete = true))!!, 0.001)
+        assertNull(recoveryDeltaForDisplay(solved, Evaluation(evaluatedTotal = 20.0, scoreComplete = false)))
+        assertNull(recoveryDeltaForDisplay(solved.copy(unchangedFailureBv = null), null))
+    }
+
     @Test fun manualEditReplacesSolverAdviceAndKeepsTheFrozenScenario() {
         val actual = PlanElement("first", jumps = listOf("3Lz"))
         val later = PlanElement("later", jumps = listOf("2T"))
