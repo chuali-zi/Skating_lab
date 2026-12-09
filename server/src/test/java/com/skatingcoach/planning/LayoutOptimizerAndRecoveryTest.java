@@ -171,6 +171,18 @@ class LayoutOptimizerAndRecoveryTest {
         assertThat(rec.instruction()).contains("第 4 跳", "第 6 跳", "+3T");
         assertThat(rec.evaluation().hasViolations()).isFalse();
         assertThat(rec.evaluation().scoreComplete()).isTrue();
+
+        // A second failure is evaluated against the already recovered layout, not the main plan.
+        var second = recoverySolver.solve(new SolveRecoveryRequest(
+                rec.proposedElements(), null, "isu-2026-27-senior-women-fs", 3, videoSelection,
+                "e6", "MISSED_COMBO", null, null, null));
+        assertThat(second.scenario().elementId()).isEqualTo("e6");
+        assertThat(second.completedPrefix().subList(0, rec.completedPrefix().size()))
+                .isEqualTo(rec.completedPrefix());
+        assertThat(second.completedPrefix()).hasSize(6);
+        assertThat(ScoringService.elementKey(second.completedPrefix().get(5))).isEqualTo("3Lz");
+        assertThat(second.proposedElements()).isEqualTo(second.completedPrefix());
+        assertThat(second.originalBv()).isEqualByComparingTo(rec.recoveredBv());
     }
 
     @Test
