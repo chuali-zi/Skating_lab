@@ -68,6 +68,7 @@ internal fun PlanScreen(
     var editingElement by remember { mutableStateOf<Pair<Int, PlanElement>?>(null) }
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var showScenarioSheet by rememberSaveable { mutableStateOf(false) }
+    var continuationScenario by rememberSaveable { mutableStateOf(false) }
     var showChecksDialog by rememberSaveable { mutableStateOf(false) }
 
     // Fast 180ms debounced authoritative scoring when rows or bonus split line change
@@ -145,7 +146,7 @@ internal fun PlanScreen(
                     evaluation = evaluation,
                     description = state.recoveryDescription,
                     hasMainPlan = state.draft.elements.isNotEmpty(),
-                    onSwitchScenario = { showScenarioSheet = true },
+                    onSwitchScenario = { continuationScenario = false; showScenarioSheet = true },
                 )
             } else {
                 MainTelemetryBar(
@@ -325,13 +326,13 @@ internal fun PlanScreen(
                     }
                 } else {
                     OutlinedButton(
-                        onClick = { showScenarioSheet = true },
-                        enabled = state.draft.elements.isNotEmpty() && state.busy == null,
+                        onClick = { continuationScenario = true; showScenarioSheet = true },
+                        enabled = rows.size > state.recoveryFrozenCount && state.busy == null,
                         shape = RoundedCornerShape(11.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier.height(42.dp),
                     ) {
-                        Text("切换情景", style = MaterialTheme.typography.labelLarge)
+                        Text("再次失误", style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
@@ -431,20 +432,25 @@ internal fun PlanScreen(
 
     // Recovery Scenario Selector Sheet (supports instant deterministic solver + custom mode)
     if (showScenarioSheet || state.pendingVideoReview != null) {
+        val continuing = continuationScenario && showScenarioSheet && state.recoveryBody != null
         RecoveryScenarioSheet(
-            elements = state.draft.elements,
+            elements = if (continuing) state.recoveryBody?.elements.orEmpty() else state.draft.elements,
+            frozenCount = if (continuing) state.recoveryFrozenCount else 0,
             connected = state.connected,
             videoNote = state.pendingVideoReview?.capability_note,
             onSolveQuick = { elementId, mode ->
                 showScenarioSheet = false
-                vm.solveRecovery(elementId, mode)
+                continuationScenario = false
+                vm.solveRecovery(elementId, mode, continuing)
             },
             onCreateCustom = { idx, actual, desc ->
                 showScenarioSheet = false
-                vm.createRecovery(idx, actual, desc)
+                continuationScenario = false
+                vm.createRecovery(idx, actual, desc, continuing)
             },
             onDismiss = {
                 showScenarioSheet = false
+                continuationScenario = false
                 vm.clearPendingReview()
             },
         )
@@ -1094,6 +1100,7 @@ private fun EmptyProgramPanel(
 @Composable
 private fun RecoveryScenarioSheet(
     elements: List<PlanElement>,
+    frozenCount: Int,
     connected: Boolean,
     videoNote: String?,
     onSolveQuick: (elementId: String?, mode: String) -> Unit,
@@ -1101,7 +1108,7 @@ private fun RecoveryScenarioSheet(
     onDismiss: () -> Unit,
 ) {
     val ext = SkatingThemeTokens.colors
-    var selectedIdx by rememberSaveable { mutableIntStateOf(elements.indexOfFirst { it.jumps.size > 1 }.coerceAtLeast(0)) }
+    var selectedIdx by rememberSaveable { mutableIntStateOf(elements.drop(frozenCount).indexOfFirst { it.jumps.size > 1 }.coerceAtLeast(0) + frozenCount) }
     var mode by rememberSaveable { mutableStateOf("MISSED_COMBO") }
     var customActual by rememberSaveable { mutableStateOf(elements.getOrNull(selectedIdx)?.jumps?.firstOrNull().orEmpty()) }
     var customDesc by rememberSaveable { mutableStateOf("连跳第一跳落冰不稳，未接上后跳") }
@@ -1134,7 +1141,10 @@ private fun RecoveryScenarioSheet(
                     .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("设定失误情景", style = MaterialTheme.typography.headlineSmall)
+                Text(if (frozenCount > 0) "记录再次失误" else "设定失误情景", style = MaterialTheme.typography.headlineSmall)
+                if (frozenCount > 0) {
+                    Text("前 $frozenCount 项已完成，保持锁定；仅选择后续跳跃。", style = MaterialTheme.typography.bodySmall)
+                }
                 videoNote?.let {
                     Surface(shape = RoundedCornerShape(10.dp), color = ext.iceAccentSoft) {
                         Text("关联视频复核：$it", Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
@@ -1143,7 +1153,8 @@ private fun RecoveryScenarioSheet(
 
                 Text("失误发生在哪一跳", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    elements.forEachIndexed { idx, el ->
+                    elements.drop(frozenCount).forEachIndexed { offset, el ->
+                        val idx = offset + frozenCount
                         val active = idx == selectedIdx
                         Surface(
                             onClick = {
@@ -1216,7 +1227,7 @@ private fun RecoveryScenarioSheet(
                             onCreateCustom(selectedIdx, customActual, customDesc)
                         }
                     },
-                    enabled = elements.isNotEmpty(),
+                    enabled = selectedIdx in frozenCount until elements.size,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
