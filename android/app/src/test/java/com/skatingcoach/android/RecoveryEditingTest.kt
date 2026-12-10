@@ -7,6 +7,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecoveryEditingTest {
+    @Test fun recoverySourceMismatchAndUnsavedMainEditsAreVisible() {
+        val row = PlanElement("a", jumps = listOf("3S"))
+        val main = PlanView("main", "比赛", revision = 3, body = PlanBody(elements = listOf(row)))
+        val recovery = PlanBody(elements = listOf(row), completedPrefix = listOf(row), sourcePlanId = main.id, sourcePlanRevision = 3)
+        val state = CoachUiState(plans = listOf(main), recoveryBody = recovery,
+            draft = LocalDraft(planId = main.id, planRevision = 3, elements = listOf(row)))
+        assertNull(state.recoverySourceWarning())
+        assertNotNull(state.copy(plans = emptyList()).recoverySourceWarning())
+        assertNotNull(state.copy(plans = listOf(main.copy(revision = 4))).recoverySourceWarning())
+        assertNotNull(state.copy(draft = state.draft.copy(planId = "different")).recoverySourceWarning())
+        assertNotNull(state.copy(draft = state.draft.copy(elements = listOf(row.copy(jumps = listOf("2S"))))).recoverySourceWarning())
+    }
+
+    @Test fun separateRecoveryScenariosReceiveDistinctTitles() {
+        val state = CoachUiState(draft = LocalDraft(title = "比赛"),
+            recoveryBody = PlanBody(completedPrefix = listOf(PlanElement("a"))))
+        val base = state.nextRecoveryTitle()
+        val first = PlanView("first", base, "RECOVERY", 1, PlanBody())
+        val secondState = state.copy(plans = listOf(first))
+        val second = secondState.nextRecoveryTitle()
+        assertNotEquals(base, second)
+        val thirdState = secondState.copy(plans = listOf(first, first.copy(id = "second", title = second)))
+        assertNotEquals(base, thirdState.nextRecoveryTitle())
+        assertNotEquals(second, thirdState.nextRecoveryTitle())
+    }
+
     @Test fun recoveryDeltaReflectsCurrentCompleteScoreIncludingLosses() {
         val solved = SolvedRecovery(unchangedFailureBv = 10.0, recoveryDeltaBv = 2.0,
             evaluation = Evaluation(evaluatedTotal = 12.0, scoreComplete = true))
