@@ -113,7 +113,7 @@ public class PlanService {
 
     public RecoveryView recovery(CurrentActor actor, UUID id, RecoveryInput input) {
         return tenant.write(actor, () -> {
-            PlanView original = require(actor, id);
+            PlanView original = requireMainSource(actor, id);
             PlanView existing = createdByRequest(actor, input.requestId(), Kind.RECOVERY);
             if (existing != null) {
                 if (!id.toString().equals(existing.body().path("sourcePlanId").asText())) throw requestConflict();
@@ -172,7 +172,7 @@ public class PlanService {
             if (!body.path("completedPrefix").isArray() || !body.path("elements").isArray() || !body.path("sourcePlanId").isTextual()) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "RECOVERY_CONTEXT_REQUIRED", "预案需要保存主方案引用和已经发生的动作。");
             }
-            requireCurrentContext(require(actor, UUID.fromString(body.path("sourcePlanId").asText())));
+            requireCurrentContext(requireMainSource(actor, UUID.fromString(body.path("sourcePlanId").asText())));
             JsonNode prefix = body.path("completedPrefix");
             JsonNode elements = body.path("elements");
             if (prefix.size() > elements.size()) throw prefixChanged();
@@ -187,6 +187,14 @@ public class PlanService {
         if (!(body instanceof ObjectNode object) || !object.path("ruleSet").isObject()) return;
         var stored = mapper.convertValue(object.get("ruleSet"), ScoringModels.RuleSet.class);
         if (ruleProfiles.isCustomSnapshot(stored)) object.put("ruleProfileId", stored.id());
+    }
+
+    private PlanView requireMainSource(CurrentActor actor, UUID id) {
+        PlanView source = require(actor, id);
+        if (source.kind() != Kind.MAIN) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "MAIN_PLAN_REQUIRED", "失误预案必须关联主编排，不能关联另一份预案。");
+        }
+        return source;
     }
 
     private PlanView require(CurrentActor actor, UUID id) {
