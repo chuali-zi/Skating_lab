@@ -143,6 +143,7 @@ internal fun PlanScreen(
                     solved = state.solvedRecovery,
                     evaluation = evaluation,
                     description = state.recoveryDescription,
+                    recoveryBody = state.recoveryBody,
                     hasMainPlan = state.draft.elements.isNotEmpty(),
                     onSwitchScenario = { continuationScenario = false; showScenarioSheet = true },
                 )
@@ -673,10 +674,40 @@ private fun RecoveryTelemetryBar(
     solved: SolvedRecovery?,
     evaluation: Evaluation?,
     description: String,
+    recoveryBody: PlanBody?,
     hasMainPlan: Boolean,
     onSwitchScenario: () -> Unit,
 ) {
     val ext = SkatingThemeTokens.colors
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    if (showHistory && recoveryBody != null) {
+        AlertDialog(
+            onDismissRequest = { showHistory = false },
+            title = { Text("失误情景记录") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("已完成动作（固定）", style = MaterialTheme.typography.titleSmall)
+                    if (recoveryBody.completedPrefix.isEmpty()) Text("暂无已完成动作")
+                    recoveryBody.completedPrefix.forEachIndexed { index, element ->
+                        Text("${index + 1}. ${element.jumps.joinToString("+").ifBlank { "未完成" }}",
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (recoveryBody.notes.isNotBlank()) {
+                        HorizontalDivider()
+                        Text("情景历史", style = MaterialTheme.typography.titleSmall)
+                        Text(recoveryBody.notes)
+                    }
+                    if (description.isNotBlank() && description != recoveryBody.notes) {
+                        HorizontalDivider()
+                        Text("当前补救说明", style = MaterialTheme.typography.titleSmall)
+                        Text(description)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showHistory = false }) { Text("关闭") } },
+        )
+    }
     SkatingCard(
         cornerRadius = 14.dp,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -721,6 +752,12 @@ private fun RecoveryTelemetryBar(
 
             if (evaluation?.scoreComplete == false || (evaluation == null && solved?.evaluation?.scoreComplete == false)) {
                 Text("分值尚不完整，不显示补救收益。", style = MaterialTheme.typography.bodySmall, color = ext.amber)
+            }
+
+            if (recoveryBody != null) {
+                TextButton(onClick = { showHistory = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("已完成 ${recoveryBody.completedPrefix.size} 项 · 查看情景记录", style = MaterialTheme.typography.labelMedium)
+                }
             }
 
             // One-line actionable instruction strip
