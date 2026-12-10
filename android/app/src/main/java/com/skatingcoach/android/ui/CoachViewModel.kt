@@ -141,6 +141,33 @@ data class CoachUiState(
         return ProgramReorderHelper.effectiveSplitIndex(els.size, explicit, profile.bonusLastElements)
     }
 
+    internal fun recoverySourceWarning(): String? {
+        val recovery = recoveryBody ?: return null
+        val sourceId = recovery.sourcePlanId ?: recoverySaved?.body?.sourcePlanId ?: return null
+        val source = plans.firstOrNull { it.id == sourceId && it.kind == "MAIN" }
+            ?: return "关联主编排当前不可用，请同步方案列表。"
+        if (draft.planId != sourceId) return "当前主编排不是该预案的来源，请重新打开关联方案。"
+        if (recovery.sourcePlanRevision != null && recovery.sourcePlanRevision != source.revision)
+            return "主方案已更新；已完成及手动编辑内容保留，请核对后续动作。"
+        if (draft.elements != source.body.elements ||
+            (source.body.ruleProfileId != null && draft.ruleProfileId != source.body.ruleProfileId) ||
+            (source.body.secondHalfStartIndex != null && effectiveSplitIndex(false) != source.body.secondHalfStartIndex) ||
+            (source.body.ruleSet != null && activeRuleProfile.ruleSet != source.body.ruleSet && draft.ruleSet != source.body.ruleSet))
+            return "主编排存在未保存的动作或规则修改，请核对预案。"
+        return null
+    }
+
+    internal fun nextRecoveryTitle(): String {
+        val base = "${draft.title} · 失误预案"
+        val taken = plans.map { it.title }.toSet()
+        if (base !in taken) return base
+        val detail = "$base · 第${recoveryBody?.completedPrefix?.size ?: 0}跳"
+        if (detail !in taken) return detail
+        var n = 2
+        while ("$detail ($n)" in taken) n++
+        return "$detail ($n)"
+    }
+
     internal fun withRecoveryLayout(elements: List<PlanElement>, split: Int?): CoachUiState {
         val body = recoveryBody ?: return this
         val prefix = body.completedPrefix
@@ -534,7 +561,12 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun openPlan(plan: PlanView) {
         if (pendingRecommendation != null) rememberRecommendation(null)
         if (plan.kind == "RECOVERY") {
-            state.value.plans.firstOrNull { it.id == plan.body.sourcePlanId && it.kind == "MAIN" }?.let(::openPlan)
+            val source = state.value.plans.firstOrNull { it.id == plan.body.sourcePlanId && it.kind == "MAIN" }
+            if (source == null) {
+                mutableState.update { it.copy(error = "关联主编排当前不可用，请同步方案列表后重试。") }
+                return
+            }
+            openPlan(source)
             localEditVersion++
             mutableState.update {
                 it.copy(
@@ -586,7 +618,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reloadPlan() = operation("正在同步最新方案") {
-        val id = state.value.draft.planId ?: return@operation
+        val snapshot = state.value
+        val id = (if (snapshot.recoveryMode) snapshot.recoverySaved?.id else snapshot.draft.planId) ?: return@operation
         openPlan(requireApi().get("/api/v1/plans/$id"))
     }
 
@@ -790,18 +823,22 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val planBody = if (recovery) snapshot.recoveryBody ?: error("请先选择失误情景") else body()
         val existingId = if (recovery) snapshot.recoverySaved?.id else snapshot.draft.planId
         val revision = if (recovery) snapshot.recoverySaved?.revision else snapshot.draft.planRevision
+        val title = if (recovery) snapshot.recoverySaved?.title ?: snapshot.nextRecoveryTitle() else snapshot.draft.title
         val payload = buildJsonObject {
-            put("title", if (recovery) snapshot.recoverySaved?.title ?: "${snapshot.draft.title} · 失误预案" else snapshot.draft.title)
+            put("title", title)
             put("kind", if (recovery) "RECOVERY" else "MAIN")
             put("body", client.encodePlanBody(planBody))
             revision?.let { put("expectedRevision", it) }
         }
         val saved = if (recovery && existingId == null) {
             val sourceId = snapshot.draft.planId ?: error("请先保存主编排，再保存关联的失误预案。")
+            check(planBody.sourcePlanId == null || planBody.sourcePlanId == sourceId) { "请先打开预案对应的主编排。" }
+            val warning = snapshot.recoverySourceWarning()
+            check(warning == null) { warning.orEmpty() }
             val path = "/api/v1/plans/$sourceId/recovery"
             val request = buildJsonObject {
                 put("expectedRevision", snapshot.draft.planRevision ?: 0)
-                put("title", "${snapshot.draft.title} · 失误预案")
+                put("title", title)
                 put("completedPrefix", json.encodeToJsonElement(planBody.completedPrefix))
                 put("proposedElements", json.encodeToJsonElement(planBody.elements))
                 put("ruleProfileId", snapshot.profileForBody(planBody).id)
@@ -823,7 +860,11 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             client.patch<PlanView>("/api/v1/plans/$existingId", payload)
         }
         if (recovery) {
-            mutableState.update { it.copy(recoverySaved = saved) }
+            mutableState.update { current ->
+                current.copy(recoverySaved = saved,
+                    recoveryBody = current.recoveryBody?.copy(sourcePlanId = saved.body.sourcePlanId,
+                        sourcePlanRevision = saved.body.sourcePlanRevision))
+            }
         } else {
             val savedDraft = state.value.draft.copy(planId = saved.id, planRevision = saved.revision, contextInvalidated = saved.contextInvalidated)
             mutableState.update { it.copy(draft = savedDraft, singlesRemovalUndo = it.singlesUndoAfter(savedDraft, false)) }
@@ -1035,6 +1076,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             val recovered = candidate.body.copy(
                 completedPrefix = prefix,
                 sourcePlanId = candidate.body.sourcePlanId ?: state.value.draft.planId,
+                sourcePlanRevision = candidate.body.sourcePlanRevision ?: state.value.draft.planRevision,
                 failureDescription = candidate.body.failureDescription ?: state.value.recoveryDescription,
                 ruleProfileId = profile.id,
                 secondHalfStartIndex = candidate.secondHalfStartIndex ?: candidate.body.secondHalfStartIndex,
@@ -1169,6 +1211,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 ruleSet = rules,
                 completedPrefix = solved.completedPrefix,
                 sourcePlanId = previous?.sourcePlanId ?: draft.planId,
+                sourcePlanRevision = previous?.sourcePlanRevision ?: draft.planRevision,
                 notes = listOfNotNull(previous?.notes?.takeIf { it.isNotBlank() },
                     previous?.failureDescription?.takeIf { it.isNotBlank() },
                     solved.scenario?.description?.takeIf { it.isNotBlank() }).distinct().joinToString("；"),
@@ -1225,6 +1268,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             ruleSet = draft.ruleSet,
             completedPrefix = scenario.completedPrefix,
             sourcePlanId = draft.planId,
+            sourcePlanRevision = draft.planRevision,
             videoReview = videoReview,
             failureDescription = scenario.description,
             selection = sel,
@@ -1272,6 +1316,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                         previous?.failureDescription?.takeIf { it.isNotBlank() }, description).distinct().joinToString("；"),
                     completedPrefix = elements.take(index + 1),
                     sourcePlanId = previous?.sourcePlanId ?: draft.planId,
+                    sourcePlanRevision = previous?.sourcePlanRevision ?: draft.planRevision,
                     failureDescription = description,
                     selection = if (previous != null) previous.selection else optionalSelection(),
                     videoReview = reference,
