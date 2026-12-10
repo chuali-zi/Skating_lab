@@ -111,10 +111,8 @@ internal fun PlanScreen(
             )
 
             // Context warnings (compact, only shown when truly needed)
-            val savedRecovery = state.recoverySaved
-            val source = state.plans.firstOrNull { it.id == savedRecovery?.body?.sourcePlanId }
-            if (recovery && savedRecovery != null && source != null && savedRecovery.body.sourcePlanRevision != source.revision) {
-                InlineAlertStrip("主方案已更新，请重新求解或核对失误预案。", ext.amber, ext.amberSoft)
+            if (recovery) state.recoverySourceWarning()?.let {
+                InlineAlertStrip(it, ext.amber, ext.amberSoft)
             }
             if ((!recovery && state.draft.contextInvalidated) || (recovery && state.recoverySaved?.contextInvalidated == true)) {
                 InlineAlertStrip(
