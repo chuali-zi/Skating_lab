@@ -104,6 +104,32 @@ class KnowledgeMemoryIntegrationTest {
         assertThat(plans.list(alice)).hasSize(2);
     }
 
+    @Test void successiveRecoverySavesRemainSeparateAndReopenAgainstMainSource() throws Exception {
+        var main = plans.create(alice, new PlanInput("Main", Kind.MAIN, mapper.readTree("""
+                {"elements":[{"id":"a","type":"COMBINATION","jumps":["3S","2T"]},
+                             {"id":"b","type":"SINGLE","jumps":["2A"]}]}
+                """), null));
+        var first = new Element("a", ElementType.SINGLE, List.of("3S"));
+        var planned = new Element("b", ElementType.SINGLE, List.of("2A"));
+        var actual = new Element("b", ElementType.SINGLE, List.of("1A"));
+        var firstSaved = plans.recovery(alice, main.id(), new RecoveryInput(main.revision(), "First",
+                List.of(first), List.of(first, planned), null, null, "漏接")).plan();
+        var secondInput = new RecoveryInput(main.revision(), "Second",
+                List.of(first, actual), List.of(first, actual), null, null, "跳空", null, null, null,
+                UUID.randomUUID(), "漏接；跳空");
+        var secondSaved = plans.recovery(alice, main.id(), secondInput).plan();
+        var reopened = plans.get(alice, secondSaved.id());
+        assertThat(reopened.id()).isNotEqualTo(firstSaved.id());
+        assertThat(reopened.body().path("sourcePlanId").asText()).isEqualTo(main.id().toString());
+        assertThat(reopened.body().path("completedPrefix").size()).isEqualTo(2);
+        assertThat(reopened.body().path("completedPrefix").get(0).path("jumps").get(0).asText()).isEqualTo("3S");
+        assertThat(reopened.body().path("completedPrefix").get(1).path("jumps").get(0).asText()).isEqualTo("1A");
+        assertThat(reopened.body().path("notes").asText()).isEqualTo("漏接；跳空");
+        assertThat(plans.get(alice, firstSaved.id()).body().path("completedPrefix").size()).isEqualTo(1);
+        assertThatThrownBy(() -> plans.recovery(alice, firstSaved.id(), secondInput))
+                .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.code()).isEqualTo("MAIN_PLAN_REQUIRED"));
+    }
+
     @Test void savedRecoveryCanBeEditedWhenFrozenTimeHasTheSameValue() throws Exception {
         var main = plans.create(alice, new PlanInput("Main", Kind.MAIN, mapper.readTree("""
                 {"elements":[{"id":"first","type":"COMBINATION","jumps":["3S","2T"],"plannedStartSeconds":30}]}
