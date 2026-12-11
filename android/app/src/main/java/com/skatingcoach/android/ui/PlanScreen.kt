@@ -144,6 +144,7 @@ internal fun PlanScreen(
                     evaluation = evaluation,
                     description = state.recoveryDescription,
                     recoveryBody = state.recoveryBody,
+                    evaluating = state.evaluating,
                     hasMainPlan = state.draft.elements.isNotEmpty(),
                     onSwitchScenario = { continuationScenario = false; showScenarioSheet = true },
                 )
@@ -681,6 +682,7 @@ private fun RecoveryTelemetryBar(
     evaluation: Evaluation?,
     description: String,
     recoveryBody: PlanBody?,
+    evaluating: Boolean,
     hasMainPlan: Boolean,
     onSwitchScenario: () -> Unit,
 ) {
@@ -757,6 +759,12 @@ private fun RecoveryTelemetryBar(
                 }
             }
 
+            if (evaluating) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp)
+                    Text("正在更新预案分值…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
             if (evaluation?.scoreComplete == false || (evaluation == null && solved?.evaluation?.scoreComplete == false)) {
                 Text("分值尚不完整，不显示补救收益。", style = MaterialTheme.typography.bodySmall, color = ext.amber)
             }

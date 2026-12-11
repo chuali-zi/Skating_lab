@@ -2,6 +2,7 @@ package com.skatingcoach.android
 
 import com.skatingcoach.android.data.*
 import com.skatingcoach.android.ui.CoachUiState
+import com.skatingcoach.android.ui.EvaluationRequests
 import com.skatingcoach.android.ui.recoveryDeltaForDisplay
 import com.skatingcoach.android.ui.savedRecoveryDelta
 import kotlinx.serialization.encodeToString
@@ -34,6 +35,22 @@ class RecoveryEditingTest {
         val thirdState = secondState.copy(plans = listOf(first, first.copy(id = "second", title = second)))
         assertNotEquals(base, thirdState.nextRecoveryTitle())
         assertNotEquals(second, thirdState.nextRecoveryTitle())
+    }
+
+    @Test fun olderEvaluationCannotPublishOrClearNewerPaneRequest() {
+        val requests = EvaluationRequests()
+        val main1 = requests.begin(false)
+        val recovery1 = requests.begin(true)
+        val main2 = requests.begin(false)
+        assertFalse(requests.isLatest(false, main1))
+        assertTrue(requests.isLatest(false, main2))
+        assertTrue(requests.isLatest(true, recovery1))
+        val recovery2 = requests.begin(true)
+        assertFalse(requests.isLatest(true, recovery1))
+        assertTrue(requests.isLatest(true, recovery2))
+        assertTrue(requests.isLatest(false, main2))
+        assertTrue(CoachUiState(evaluatingMain = true).evaluating)
+        assertFalse(CoachUiState(recoveryMode = true, evaluatingMain = true).evaluating)
     }
 
     @Test fun savedBaselineRoundTripRetainsContinuationAndRequiresMatchingCompleteScore() {

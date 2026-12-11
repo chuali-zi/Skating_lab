@@ -28,6 +28,13 @@ import java.util.UUID
 
 internal fun parsePlanTime(input: String): Double? = input.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
 
+/** Only the newest evaluation for each pane may publish a result or finish its spinner. */
+internal class EvaluationRequests {
+    private val versions = LongArray(2)
+    fun begin(recovery: Boolean): Long = ++versions[if (recovery) 1 else 0]
+    fun isLatest(recovery: Boolean, ticket: Long): Boolean = versions[if (recovery) 1 else 0] == ticket
+}
+
 enum class Destination(val label: String) {
     PREPARE("准备"),
     PLAN("编排"),
@@ -82,7 +89,8 @@ data class CoachUiState(
     val comboSuggestionsLoading: Boolean = false,
     val plans: List<PlanView> = emptyList(),
     val evaluation: Evaluation? = null,
-    val evaluating: Boolean = false,
+    val evaluatingMain: Boolean = false,
+    val evaluatingRecovery: Boolean = false,
     val memories: List<MemoryItem> = emptyList(),
     val memorySource: MemorySource? = null,
     val selectedEvidence: SearchHit? = null,
@@ -105,6 +113,7 @@ data class CoachUiState(
     val pendingVideoReview: VideoReview? = null,
     val videoJobToOpen: String? = null,
 ) {
+    val evaluating get() = if (recoveryMode) evaluatingRecovery else evaluatingMain
     val singlesUndoCount get() = singlesRemovalUndo?.count ?: 0
 
     internal fun singlesUndoAfter(next: LocalDraft, rememberRemoval: Boolean): SinglesRemovalUndo? {
@@ -224,6 +233,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     internal val connectedApi get() = api
     private var conversationId: String? = null
     private var localEditVersion = 0L
+    private val evaluationRequests = EvaluationRequests()
     private var undoDraft: LocalDraft? = null
     private var privacyEpoch: Long? = null
     private var suggestJob: Job? = null
@@ -358,7 +368,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 draft = next,
                 singlesRemovalUndo = st.singlesUndoAfter(next, rememberSinglesRemoval),
                 runId = if (clearRun) null else st.runId,
-                evaluation = st.evaluation.takeIf { next.elements.isNotEmpty() && !rosterChanged },
+                evaluation = st.evaluation.takeIf { next.elements.isNotEmpty() && !scoreChanged },
                 candidates = if (rosterChanged) emptyList() else st.candidates,
                 explanation = if (rosterChanged) "" else st.explanation,
                 recommendationEvidence = if (rosterChanged) emptyList() else st.recommendationEvidence,
@@ -765,15 +775,17 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val client = api ?: return
         val version = localEditVersion
         val snapshot = state.value
-        val planBody = if (recovery) snapshot.recoveryBody ?: return else body()
-        if (planBody.elements.isEmpty()) {
-            mutableState.update { if (recovery) it.copy(recoveryEvaluation = null) else it.copy(evaluation = null) }
+        val ticket = evaluationRequests.begin(recovery)
+        val planBody = if (recovery) snapshot.recoveryBody else body()
+        if (planBody == null || planBody.elements.isEmpty()) {
+            mutableState.update { if (recovery) it.copy(recoveryEvaluation = null, evaluatingRecovery = false) else it.copy(evaluation = null, evaluatingMain = false) }
             return
         }
+        fun validResult() = api === client && version == localEditVersion && evaluationRequests.isLatest(recovery, ticket)
         val profile = snapshot.profileForBody(planBody)
         val split = planBody.secondHalfStartIndex
             ?: ProgramReorderHelper.effectiveSplitIndex(planBody.elements.size, null, profile.bonusLastElements)
-        mutableState.update { it.copy(evaluating = true) }
+        mutableState.update { if (recovery) it.copy(evaluatingRecovery = true) else it.copy(evaluatingMain = true) }
         viewModelScope.launch {
             try {
                 val sel = planBody.selection
@@ -790,14 +802,14 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     client.post<Evaluation>("/api/v1/scoring/evaluate", payload)
                 }
-                if (version == localEditVersion) {
+                if (validResult()) {
                     mutableState.update {
                         if (recovery) {
                             it.copy(
                                 recoveryEvaluation = result,
                                 solvedRecovery = it.solvedRecovery?.copy(
                                     recoveredBv = result.evaluatedTotal,
-                                    recoveryDeltaBv = if (result.evaluatedTotal != null && it.solvedRecovery.unchangedFailureBv != null) {
+                                    recoveryDeltaBv = if (result.scoreComplete && result.evaluatedTotal != null && it.solvedRecovery.unchangedFailureBv != null) {
                                         result.evaluatedTotal - it.solvedRecovery.unchangedFailureBv
                                     } else null,
                                     evaluation = result,
@@ -810,9 +822,11 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (version == localEditVersion) mutableState.update { it.copy(error = e.message ?: "分值计算失败，请稍后重试。") }
+                if (validResult()) mutableState.update { it.copy(error = e.message ?: "分值计算失败，请稍后重试。") }
             } finally {
-                mutableState.update { it.copy(evaluating = false) }
+                if (evaluationRequests.isLatest(recovery, ticket)) {
+                    mutableState.update { if (recovery) it.copy(evaluatingRecovery = false) else it.copy(evaluatingMain = false) }
+                }
             }
         }
     }
