@@ -209,6 +209,18 @@ data class CoachUiState(
     }
 }
 
+// Undo snapshots contain editor content, but never regain an older server revision.
+internal fun rebaseUndoAfterSave(before: LocalDraft, saved: LocalDraft, undo: LocalDraft?): LocalDraft? {
+    if (undo == null || undo.planId != before.planId || undo.planRevision != before.planRevision ||
+        undo.contextInvalidated || saved.contextInvalidated || saved.planId == null || saved.planRevision == null ||
+        (before.planId != null && before.planId != saved.planId)) return null
+    return undo.copy(planId = saved.planId, planRevision = saved.planRevision, contextInvalidated = saved.contextInvalidated)
+}
+
+internal fun safeUndoDraft(current: LocalDraft, undo: LocalDraft?): LocalDraft? =
+    undo?.takeIf { it.planId == current.planId && it.planRevision == current.planRevision &&
+        !it.contextInvalidated && !current.contextInvalidated }
+
 class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("local_draft", 0)
     private val writes = PendingWrites({ key -> prefs.getString(key, null) }, { key, id ->
@@ -453,13 +465,13 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun undo() {
-        undoDraft?.let { previous ->
-            undoDraft = null
-            val profileChanged = previous.ruleProfileId != state.value.draft.ruleProfileId
-            changeDraft(recordUndo = false) { previous }
-            if (profileChanged) refreshComboSuggestions()
-            mutableState.update { it.copy(notice = "已撤销最近一次修改") }
-        }
+        val previous = safeUndoDraft(state.value.draft, undoDraft)
+        undoDraft = null
+        if (previous == null) return
+        val profileChanged = previous.ruleProfileId != state.value.draft.ruleProfileId
+        changeDraft(recordUndo = false) { previous }
+        if (profileChanged) refreshComboSuggestions()
+        mutableState.update { it.copy(notice = "已撤销最近一次修改") }
     }
 
     fun newPlan() {
@@ -477,6 +489,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 contextInvalidated = false,
             )
         }
+        undoDraft = null
         mutableState.update {
             it.copy(
                 singlesRemovalUndo = null,
@@ -592,7 +605,6 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         } else {
-            val wasInvalidated = state.value.draft.contextInvalidated
             val matchedProfile = profileForSnapshot(state.value.ruleProfiles, plan.body.ruleProfileId, plan.body.ruleSet)
             changeDraft(clearCandidateSelection = true) {
                 SelectionEditor.restorePlanSelection(it, plan.body.selection, state.value.catalog).copy(
@@ -608,7 +620,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                     contextInvalidated = plan.contextInvalidated,
                 )
             }
-            if (wasInvalidated || plan.contextInvalidated) undoDraft = null
+            // Opening a stored snapshot establishes a new editing base.
+            undoDraft = null
             refreshComboSuggestions()
             mutableState.update {
                 it.copy(
@@ -883,6 +896,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
             val savedDraft = state.value.draft.copy(planId = saved.id, planRevision = saved.revision, contextInvalidated = saved.contextInvalidated)
+            undoDraft = rebaseUndoAfterSave(snapshot.draft, savedDraft, undoDraft)
             mutableState.update { it.copy(draft = savedDraft, singlesRemovalUndo = it.singlesUndoAfter(savedDraft, false)) }
             prefs.edit().putString(draftStorageKey, json.encodeToString(savedDraft)).apply()
         }
