@@ -41,3 +41,24 @@ jobs:
       - run: sdkmanager --list_installed
       - working-directory: android
         run: bash gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: Prepare debug review bundle
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+        run: |
+          mkdir -p review-build
+          cp android/app/build/outputs/apk/debug/app-debug.apk review-build/skating-lab-debug.apk
+          (
+            cd review-build
+            sha256sum skating-lab-debug.apk > SHA256SUMS.txt
+            printf 'Commit: %s\nAndroid checks: testDebugUnitTest and assembleDebug passed\nBuild: debug, not production release\nDevice acceptance: not verified by this workflow\n' "$GITHUB_SHA" > BUILD_INFO.txt
+          )
+      - name: Upload debug review bundle
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+        uses: actions/upload-artifact@v4
+        with:
+          name: skating-lab-debug-${{ github.sha }}
+          path: |
+            review-build/skating-lab-debug.apk
+            review-build/SHA256SUMS.txt
+            review-build/BUILD_INFO.txt
+          if-no-files-found: error
+          retention-days: 7
