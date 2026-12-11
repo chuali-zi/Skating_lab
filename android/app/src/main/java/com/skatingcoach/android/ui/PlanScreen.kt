@@ -145,6 +145,7 @@ internal fun PlanScreen(
                     evaluation = evaluation,
                     description = state.recoveryDescription,
                     recoveryBody = state.recoveryBody,
+                    reviewReasons = state.recoveryReviewReasons,
                     evaluating = state.evaluating,
                     hasMainPlan = state.draft.elements.isNotEmpty(),
                     onSwitchScenario = { continuationScenario = false; showScenarioSheet = true },
@@ -316,7 +317,8 @@ internal fun PlanScreen(
                     // Solve Recovery Plan shortcut
                     OutlinedButton(
                         onClick = {
-                            if (state.connected) vm.solveRecovery() else showScenarioSheet = true
+                            if (state.recoveryBody != null) vm.showRecovery(true)
+                            else if (state.connected) vm.solveRecovery() else showScenarioSheet = true
                         },
                         enabled = rows.isNotEmpty() && state.busy == null,
                         shape = RoundedCornerShape(11.dp),
@@ -683,6 +685,7 @@ private fun RecoveryTelemetryBar(
     evaluation: Evaluation?,
     description: String,
     recoveryBody: PlanBody?,
+    reviewReasons: List<String>,
     evaluating: Boolean,
     hasMainPlan: Boolean,
     onSwitchScenario: () -> Unit,
@@ -701,6 +704,11 @@ private fun RecoveryTelemetryBar(
                     recoveryBody.completedPrefix.forEachIndexed { index, element ->
                         Text("${index + 1}. ${element.jumps.joinToString("+").ifBlank { "未完成" }}",
                             style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (reviewReasons.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("主编排待核项", style = MaterialTheme.typography.titleSmall, color = ext.amber)
+                        reviewReasons.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
                     }
                     if (recoveryBody.notes.isNotBlank()) {
                         HorizontalDivider()

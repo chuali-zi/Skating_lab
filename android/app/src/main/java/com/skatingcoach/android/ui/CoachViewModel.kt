@@ -108,6 +108,8 @@ data class CoachUiState(
     val recoveryFrozenCount: Int = 0,
     val recoveryDescription: String = "",
     val recoverySaved: PlanView? = null,
+    val recoveryManuallyEdited: Boolean = false,
+    val recoveryReviewReasons: List<String> = emptyList(),
     val solvedRecovery: SolvedRecovery? = null,
     val recoveryFailureMode: String = "MISSED_COMBO",
     val pendingVideoReview: VideoReview? = null,
@@ -152,18 +154,32 @@ data class CoachUiState(
 
     internal fun recoverySourceWarning(): String? {
         val recovery = recoveryBody ?: return null
+        if (recoveryReviewReasons.isNotEmpty()) return "主编排已变化：保留当前预案及已完成动作，请查看情景记录中的待核项。"
         val sourceId = recovery.sourcePlanId ?: recoverySaved?.body?.sourcePlanId ?: return null
         val source = plans.firstOrNull { it.id == sourceId && it.kind == "MAIN" }
             ?: return "关联主编排当前不可用，请同步方案列表。"
         if (draft.planId != sourceId) return "当前主编排不是该预案的来源，请重新打开关联方案。"
+        if (draft.planRevision != source.revision) return "主方案版本已更新，请同步最新主编排。"
         if (recovery.sourcePlanRevision != null && recovery.sourcePlanRevision != source.revision)
             return "主方案已更新；已完成及手动编辑内容保留，请核对后续动作。"
         if (draft.elements != source.body.elements ||
             (source.body.ruleProfileId != null && draft.ruleProfileId != source.body.ruleProfileId) ||
             (source.body.secondHalfStartIndex != null && effectiveSplitIndex(false) != source.body.secondHalfStartIndex) ||
-            (source.body.ruleSet != null && activeRuleProfile.ruleSet != source.body.ruleSet && draft.ruleSet != source.body.ruleSet))
+            (source.body.ruleSet != null && (draft.ruleSet ?: activeRuleProfile.ruleSet) != source.body.ruleSet))
             return "主编排存在未保存的动作或规则修改，请核对预案。"
         return null
+    }
+
+    /** Retain an explicitly edited or recorded recovery rather than silently replacing it. */
+    internal fun recoveryAfterMainChange(next: LocalDraft): CoachUiState {
+        val changes = recoveryMainChanges(draft, next)
+        if (changes.isEmpty() || recoveryBody == null) return this
+        return if (recoveryManuallyEdited || recoverySaved != null) {
+            copy(recoveryReviewReasons = (recoveryReviewReasons + changes).distinct())
+        } else {
+            copy(recoveryBody = null, recoveryEvaluation = null, solvedRecovery = null,
+                recoveryFrozenCount = 0, recoveryDescription = "", recoveryReviewReasons = emptyList())
+        }
     }
 
     internal fun nextRecoveryTitle(): String {
@@ -200,6 +216,7 @@ data class CoachUiState(
                 notes = body.notes.ifBlank { solvedRecovery?.scenario?.description ?: body.failureDescription.orEmpty() },
             ),
             recoveryDescription = description,
+            recoveryManuallyEdited = true,
             recoveryEvaluation = null,
             solvedRecovery = solvedRecovery?.copy(
                 instruction = description, proposedElements = elements, changedElementIds = changedIds,
@@ -209,12 +226,50 @@ data class CoachUiState(
     }
 }
 
+internal fun recoveryMainChanges(previous: LocalDraft, next: LocalDraft): List<String> = buildList {
+    val before = previous.elements.associateBy { it.id }
+    val after = next.elements.associateBy { it.id }
+    previous.elements.forEachIndexed { index, item ->
+        val updated = after[item.id]
+        when {
+            updated == null -> add("原第 ${index + 1} 跳已删除")
+            updated != item -> add("原第 ${index + 1} 跳的动作或时间已修改")
+        }
+    }
+    next.elements.forEachIndexed { index, item ->
+        if (item.id !in before) add("新增第 ${index + 1} 跳")
+    }
+    val commonBefore = previous.elements.map { it.id }.filter { it in after }
+    val commonAfter = next.elements.map { it.id }.filter { it in before }
+    if (commonBefore != commonAfter) add("跳跃顺序已调整")
+    if (previous.secondHalfStartIndex != next.secondHalfStartIndex) add("后半程分界已调整")
+    if (previous.ruleProfileId != next.ruleProfileId || previous.ruleSet != next.ruleSet) add("计分规则已修改")
+    if (SelectionEditor.planSelection(previous) != SelectionEditor.planSelection(next)) add("可用动作清单已修改")
+    if (previous.planId != next.planId) add("主方案来源已改变")
+}
+
+// The server projects plan bodies into its canonical schema. A successful save
+// adopts that representation for fields the user did not edit during the request.
+internal fun acknowledgeMainSave(submitted: LocalDraft, current: LocalDraft, saved: PlanView): LocalDraft {
+    if (current.planId != submitted.planId || current.planRevision != submitted.planRevision) return current
+    val body = saved.body
+    return current.copy(
+        planId = saved.id, planRevision = saved.revision, contextInvalidated = saved.contextInvalidated,
+        elements = if (current.elements == submitted.elements) body.elements else current.elements,
+        secondHalfStartIndex = if (current.secondHalfStartIndex == submitted.secondHalfStartIndex) body.secondHalfStartIndex else current.secondHalfStartIndex,
+        ruleSet = if (current.ruleSet == submitted.ruleSet) body.ruleSet ?: current.ruleSet else current.ruleSet,
+        ruleProfileId = if (current.ruleProfileId == submitted.ruleProfileId) body.ruleProfileId ?: current.ruleProfileId else current.ruleProfileId,
+    )
+}
+
 // Undo snapshots contain editor content, but never regain an older server revision.
 internal fun rebaseUndoAfterSave(before: LocalDraft, saved: LocalDraft, undo: LocalDraft?): LocalDraft? {
     if (undo == null || undo.planId != before.planId || undo.planRevision != before.planRevision ||
         undo.contextInvalidated || saved.contextInvalidated || saved.planId == null || saved.planRevision == null ||
         (before.planId != null && before.planId != saved.planId)) return null
-    return undo.copy(planId = saved.planId, planRevision = saved.planRevision, contextInvalidated = saved.contextInvalidated)
+    return undo.copy(planId = saved.planId, planRevision = saved.planRevision, contextInvalidated = saved.contextInvalidated,
+        ruleSet = if (undo.ruleSet == before.ruleSet) saved.ruleSet else undo.ruleSet,
+        ruleProfileId = if (undo.ruleProfileId == before.ruleProfileId) saved.ruleProfileId else undo.ruleProfileId)
 }
 
 internal fun safeUndoDraft(current: LocalDraft, undo: LocalDraft?): LocalDraft? =
@@ -373,10 +428,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val scoreChanged = layoutChanged || previous.ruleSet != next.ruleSet || rosterChanged
         if (scoreChanged) localEditVersion++
         mutableState.update { st ->
-            // If user edited/dragged the main program, clear any unsaved cached recovery
-            // so switching to "失误预案" automatically re-solves against the latest layout!
-            val invalidateUnsavedRecovery = layoutChanged && st.recoverySaved == null
-            st.copy(
+            // Automatically regenerate only untouched drafts; never erase deliberate recovery edits.
+            st.recoveryAfterMainChange(next).copy(
                 draft = next,
                 singlesRemovalUndo = st.singlesUndoAfter(next, rememberSinglesRemoval),
                 runId = if (clearRun) null else st.runId,
@@ -385,9 +438,6 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 explanation = if (rosterChanged) "" else st.explanation,
                 recommendationEvidence = if (rosterChanged) emptyList() else st.recommendationEvidence,
                 selectedCandidateId = if (clearCandidateSelection || rosterChanged) null else st.selectedCandidateId,
-                recoveryBody = if (invalidateUnsavedRecovery) null else st.recoveryBody,
-                solvedRecovery = if (invalidateUnsavedRecovery) null else st.solvedRecovery,
-                recoveryEvaluation = if (invalidateUnsavedRecovery) null else st.recoveryEvaluation,
             )
         }
         edit.apply()
@@ -495,6 +545,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 singlesRemovalUndo = null,
                 recoveryMode = false,
                 recoveryBody = null,
+                recoveryManuallyEdited = false,
+                recoveryReviewReasons = emptyList(),
                 recoverySaved = null,
                 solvedRecovery = null,
                 evaluation = null,
@@ -597,6 +649,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                     recoveryMode = true,
                     recoveryBody = plan.body.copy(ruleProfileId = it.profileForBody(plan.body).id),
                     recoverySaved = plan,
+                    recoveryManuallyEdited = false,
+                    recoveryReviewReasons = emptyList(),
                     recoveryFrozenCount = plan.body.completedPrefix.size,
                     recoveryDescription = plan.body.failureDescription.orEmpty(),
                     recoveryEvaluation = null,
@@ -632,6 +686,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                     candidates = emptyList(),
                     selectedCandidateId = null,
                     recoveryBody = null,
+                    recoveryManuallyEdited = false,
+                    recoveryReviewReasons = emptyList(),
                     recoverySaved = null,
                     solvedRecovery = null,
                 )
@@ -895,7 +951,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                         recoveryBaseline = saved.body.recoveryBaseline))
             }
         } else {
-            val savedDraft = state.value.draft.copy(planId = saved.id, planRevision = saved.revision, contextInvalidated = saved.contextInvalidated)
+            val savedDraft = acknowledgeMainSave(snapshot.draft, state.value.draft, saved)
             undoDraft = rebaseUndoAfterSave(snapshot.draft, savedDraft, undoDraft)
             mutableState.update { it.copy(draft = savedDraft, singlesRemovalUndo = it.singlesUndoAfter(savedDraft, false)) }
             prefs.edit().putString(draftStorageKey, json.encodeToString(savedDraft)).apply()
@@ -1116,6 +1172,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     recoveryMode = true,
                     recoveryBody = recovered,
+                    recoveryManuallyEdited = true,
+                    recoveryReviewReasons = it.recoveryReviewReasons,
                     singlesRemovalUndo = null,
                     recoveryDescription = recovered.failureDescription.orEmpty(),
                     solvedRecovery = null,
@@ -1146,8 +1204,14 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             }
             val defaultRec = candidate.defaultRecovery
             mutableState.update { st ->
+                if (st.recoveryManuallyEdited && st.recoveryBody != null) {
+                    return@update st.copy(recoveryMode = false, singlesRemovalUndo = null,
+                        selectedCandidateId = candidate.id, evaluation = candidate.evaluation ?: st.evaluation)
+                }
                 st.copy(
                     recoveryMode = false,
+                    recoveryManuallyEdited = false,
+                    recoveryReviewReasons = emptyList(),
                     singlesRemovalUndo = null,
                     selectedCandidateId = candidate.id,
                     evaluation = candidate.evaluation ?: st.evaluation,
@@ -1260,6 +1324,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                     recoveryFailureMode = failureMode,
                     solvedRecovery = solved,
                     recoveryBody = recBody,
+                    recoveryManuallyEdited = continuation || videoReview != null,
+                    recoveryReviewReasons = if (continuation) snapshot.recoveryReviewReasons else emptyList(),
                     recoveryFrozenCount = solved.completedPrefix.size,
                     recoveryDescription = solved.instruction.ifBlank { solved.scenario?.description.orEmpty() },
                     recoveryEvaluation = solved.evaluation,
@@ -1311,6 +1377,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 recoveryMode = true,
                 recoveryBody = recovery,
+                recoveryManuallyEdited = videoReview != null,
+                recoveryReviewReasons = emptyList(),
                 solvedRecovery = null,
                 recoveryFrozenCount = scenario.completedPrefix.size,
                 recoveryDescription = scenario.description,
@@ -1342,6 +1410,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.update {
             it.copy(
                 recoveryMode = true,
+                recoveryManuallyEdited = true,
+                recoveryReviewReasons = if (continuation) snapshot.recoveryReviewReasons else emptyList(),
                 recoveryBody = PlanBody(
                     elements = elements,
                     ruleSet = if (previous != null) previous.ruleSet else draft.ruleSet ?: it.activeRuleProfile.ruleSet,
