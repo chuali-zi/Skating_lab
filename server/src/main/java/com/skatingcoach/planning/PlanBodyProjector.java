@@ -36,6 +36,23 @@ public class PlanBodyProjector {
             }
             if (proposed.path("sourcePlanId").isTextual()) clean.put("sourcePlanId", UUID.fromString(proposed.path("sourcePlanId").asText()).toString());
             if (proposed.path("sourcePlanRevision").isIntegralNumber()) clean.put("sourcePlanRevision", proposed.path("sourcePlanRevision").asLong());
+            if (proposed.hasNonNull("recoveryBaseline")) {
+                JsonNode baseline = proposed.get("recoveryBaseline");
+                if (!baseline.isObject()) throw invalid();
+                ObjectNode snapshot = mapper.createObjectNode();
+                for (String field : List.of("originalBv", "unchangedFailureBv")) {
+                    if (baseline.hasNonNull(field)) {
+                        JsonNode value = baseline.get(field);
+                        if (!value.isNumber() || !Double.isFinite(value.asDouble()) || value.asDouble() < 0) throw invalid();
+                        snapshot.set(field, value);
+                    }
+                }
+                for (String field : List.of("ruleSetId", "ruleVersion")) {
+                    if (baseline.path(field).isTextual()) snapshot.put(field, baseline.path(field).asText());
+                }
+                if (baseline.path("continuation").isBoolean()) snapshot.put("continuation", baseline.path("continuation").asBoolean());
+                clean.set("recoveryBaseline", snapshot);
+            }
             if (proposed.hasNonNull("videoReview")) clean.set("videoReview",mapper.valueToTree(mapper.convertValue(proposed.get("videoReview"),com.skatingcoach.video.VideoJobs.ReviewRef.class)));
             return clean;
         } catch (IllegalArgumentException error) { throw invalid(); }

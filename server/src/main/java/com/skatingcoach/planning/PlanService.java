@@ -98,6 +98,10 @@ public class PlanService {
                         || !savedBody.path("sourcePlanId").equals(body.path("sourcePlanId"))) {
                     throw new ApiException(HttpStatus.CONFLICT, "ACTUAL_PREFIX_LOCKED", "该预案已发生的动作已冻结；修正失误情境请创建新预案。");
                 }
+                // The baseline belongs to the original failure scenario; ordinary layout edits cannot rewrite it.
+                JsonNode baseline = savedBody.get("recoveryBaseline");
+                if (baseline == null) body.remove("recoveryBaseline");
+                else body.set("recoveryBaseline", baseline);
                 JsonNode version = existing.body().get("sourcePlanRevision");
                 if (version == null) body.remove("sourcePlanRevision");
                 else body.set("sourcePlanRevision", version);
@@ -157,6 +161,7 @@ public class PlanService {
             body.put("sourcePlanRevision", original.revision());
             body.put("failureDescription", input.failureDescription() == null ? "" : input.failureDescription());
             if (input.notes() != null) body.put("notes", input.notes());
+            if (input.recoveryBaseline() != null) body.set("recoveryBaseline", input.recoveryBaseline());
             String title = input.title() == null || input.title().isBlank() ? original.title() + " · 失误预案" : input.title();
             PlanView saved = insert(actor, new PlanInput(title, Kind.RECOVERY, body, null, input.requestId()));
             return new RecoveryView(saved, recovery.evaluation().withScoreMode(resolved.scoreMode()));
@@ -167,6 +172,7 @@ public class PlanService {
         ObjectNode body = projector.project(proposed);
         restoreCustomProfileId(body);
         if(body.has("videoReview")) videos.reviewedEvidence(actor,mapper.convertValue(body.get("videoReview"),VideoJobs.ReviewRef.class));
+        if (kind == Kind.MAIN) body.remove("recoveryBaseline");
         if (kind == Kind.RECOVERY) {
             if (!body.has("completedPrefix") && body.has("actualPrefix")) body.set("completedPrefix", body.get("actualPrefix"));
             if (!body.path("completedPrefix").isArray() || !body.path("elements").isArray() || !body.path("sourcePlanId").isTextual()) {

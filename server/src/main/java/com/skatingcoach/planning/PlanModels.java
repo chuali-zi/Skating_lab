@@ -28,7 +28,14 @@ public final class PlanModels {
     public record RecoveryInput(long expectedRevision, String title, List<ScoringModels.Element> completedPrefix,
                                 List<ScoringModels.Element> proposedElements, ScoringModels.RuleSet ruleSet,
                                 ScoringModels.SelectionPolicy selection, String failureDescription, ReviewRef videoReview,
-                                String ruleProfileId, Integer secondHalfStartIndex, UUID requestId, String notes) {
+                                String ruleProfileId, Integer secondHalfStartIndex, UUID requestId, String notes, JsonNode recoveryBaseline) {
+        public RecoveryInput(long expectedRevision, String title, List<ScoringModels.Element> completedPrefix,
+                             List<ScoringModels.Element> proposedElements, ScoringModels.RuleSet ruleSet,
+                             ScoringModels.SelectionPolicy selection, String failureDescription, ReviewRef videoReview,
+                             String ruleProfileId, Integer secondHalfStartIndex, UUID requestId, String notes) {
+            this(expectedRevision, title, completedPrefix, proposedElements, ruleSet, selection, failureDescription,
+                    videoReview, ruleProfileId, secondHalfStartIndex, requestId, notes, null);
+        }
         public RecoveryInput(long expectedRevision, String title, List<ScoringModels.Element> completedPrefix,
                              List<ScoringModels.Element> proposedElements, ScoringModels.RuleSet ruleSet,
                              ScoringModels.SelectionPolicy selection, String failureDescription, ReviewRef videoReview,

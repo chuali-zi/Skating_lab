@@ -103,6 +103,29 @@ data class PlanBody(
     val videoReview: ReviewRef? = null,
     val ruleProfileId: String? = null,
     val secondHalfStartIndex: Int? = null,
+    val recoveryBaseline: RecoveryBaseline? = null,
+)
+
+/** Historical solver result; never substituted for a fresh evaluation of the current plan. */
+@Serializable
+data class RecoveryBaseline(
+    val originalBv: Double? = null,
+    val unchangedFailureBv: Double? = null,
+    val ruleSetId: String? = null,
+    val ruleVersion: String? = null,
+    val continuation: Boolean = false,
+) {
+    fun matches(evaluation: Evaluation?): Boolean = evaluation != null &&
+        ruleSetId != null && ruleVersion != null &&
+        ruleSetId == evaluation.ruleSetId && ruleVersion == evaluation.ruleVersion
+}
+
+internal fun SolvedRecovery.recordBaseline(continuation: Boolean = false) = RecoveryBaseline(
+    originalBv = originalBv?.takeIf { it.isFinite() && it >= 0 },
+    unchangedFailureBv = unchangedFailureBv?.takeIf { it.isFinite() && it >= 0 },
+    ruleSetId = evaluation?.ruleSetId,
+    ruleVersion = evaluation?.ruleVersion,
+    continuation = continuation,
 )
 
 @Serializable

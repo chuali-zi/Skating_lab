@@ -28,6 +28,19 @@ class PlanBodyProjectorTest {
         assertThat(projected.path("notes").asText()).isEqualTo("user note");
     }
 
+    @Test void projectsOnlyTypedHistoricalBaselineFields() throws Exception {
+        var projected = projector.project(mapper.readTree("""
+                {"elements":[],"recoveryBaseline":{"originalBv":12.0,"unchangedFailureBv":10.0,
+                "ruleSetId":"r","ruleVersion":"1","continuation":true,"privateEvidence":"discard"}}
+                """));
+        var baseline = projected.path("recoveryBaseline");
+        assertThat(baseline.path("originalBv").asDouble()).isEqualTo(12.0);
+        assertThat(baseline.path("continuation").asBoolean()).isTrue();
+        assertThat(baseline.has("privateEvidence")).isFalse();
+        assertThatThrownBy(() -> projector.project(mapper.readTree("{\"elements\":[],\"recoveryBaseline\":{\"originalBv\":-1}}")))
+                .isInstanceOf(ApiException.class);
+    }
+
     @Test void revokedPlanCannotEnterRecommendationOrRecoveryContext() {
         var plan = new PlanModels.PlanView(UUID.randomUUID(), "plan", PlanModels.Kind.MAIN, 2,
                 mapper.createObjectNode(), Instant.now(), Instant.now(), true);

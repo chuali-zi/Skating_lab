@@ -116,11 +116,13 @@ class KnowledgeMemoryIntegrationTest {
                 List.of(first), List.of(first, planned), null, null, "漏接")).plan();
         var secondInput = new RecoveryInput(main.revision(), "Second",
                 List.of(first, actual), List.of(first, actual), null, null, "跳空", null, null, null,
-                UUID.randomUUID(), "漏接；跳空");
+                UUID.randomUUID(), "漏接；跳空", mapper.readTree("{\"originalBv\":12.0,\"unchangedFailureBv\":10.0,\"ruleSetId\":\"r\",\"ruleVersion\":\"1\",\"continuation\":true}"));
         var secondSaved = plans.recovery(alice, main.id(), secondInput).plan();
         var reopened = plans.get(alice, secondSaved.id());
         assertThat(reopened.id()).isNotEqualTo(firstSaved.id());
         assertThat(reopened.body().path("sourcePlanId").asText()).isEqualTo(main.id().toString());
+        assertThat(reopened.body().path("recoveryBaseline").path("continuation").asBoolean()).isTrue();
+        assertThat(reopened.body().path("recoveryBaseline").path("unchangedFailureBv").asDouble()).isEqualTo(10.0);
         assertThat(reopened.body().path("completedPrefix").size()).isEqualTo(2);
         assertThat(reopened.body().path("completedPrefix").get(0).path("jumps").get(0).asText()).isEqualTo("3S");
         assertThat(reopened.body().path("completedPrefix").get(1).path("jumps").get(0).asText()).isEqualTo("1A");

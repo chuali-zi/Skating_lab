@@ -668,6 +668,12 @@ internal fun recoveryDeltaForDisplay(solved: SolvedRecovery?, evaluation: Evalua
     return current.evaluatedTotal?.minus(baseline)
 }
 
+internal fun savedRecoveryDelta(baseline: RecoveryBaseline?, current: Evaluation?): Double? {
+    if (baseline == null || !baseline.matches(current) || current?.scoreComplete != true) return null
+    val unchanged = baseline.unchangedFailureBv?.takeIf { it.isFinite() && it >= 0 } ?: return null
+    return current.evaluatedTotal?.takeIf { it.isFinite() }?.minus(unchanged)
+}
+
 @Composable
 private fun RecoveryTelemetryBar(
     profile: RuleProfile,
@@ -722,13 +728,14 @@ private fun RecoveryTelemetryBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MetricCol("原计划", solved?.originalBv?.let(profile::formatBv) ?: "--", MaterialTheme.colorScheme.onSurfaceVariant)
+                val baseline = recoveryBody?.recoveryBaseline
+                MetricCol(if (baseline?.continuation == true) "失误前方案" else "原计划", (baseline?.originalBv ?: solved?.originalBv)?.let(profile::formatBv) ?: "--", MaterialTheme.colorScheme.onSurfaceVariant)
                 Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                MetricCol("失误照旧", solved?.unchangedFailureBv?.let(profile::formatBv) ?: "--", ext.amber)
+                MetricCol("失误照旧", (baseline?.unchangedFailureBv ?: solved?.unchangedFailureBv)?.let(profile::formatBv) ?: "--", ext.amber)
                 Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 val currentEvaluation = evaluation ?: solved?.evaluation
-                val recovered = if (currentEvaluation != null) currentEvaluation.evaluatedTotal else solved?.recoveredBv
-                val delta = recoveryDeltaForDisplay(solved, evaluation)
+                val recovered = if (currentEvaluation?.scoreComplete == true) currentEvaluation.evaluatedTotal else null
+                val delta = if (baseline != null) savedRecoveryDelta(baseline, currentEvaluation) else recoveryDeltaForDisplay(solved, evaluation)
                 Column(horizontalAlignment = Alignment.Start) {
                     Text("预案补救", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -754,6 +761,14 @@ private fun RecoveryTelemetryBar(
                 Text("分值尚不完整，不显示补救收益。", style = MaterialTheme.typography.bodySmall, color = ext.amber)
             }
 
+            if (recoveryBody?.recoveryBaseline != null) {
+                val baseline = recoveryBody.recoveryBaseline
+                val current = evaluation ?: solved?.evaluation
+                Text(if (current != null && !baseline.matches(current)) "历史基线与当前规则版本未能核对，不比较收益。" else "基线来自本次失误情景的历史求解；补救分以当前计算为准。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (recoveryBody != null && solved == null) {
+                Text("未保存可核对的历史基线，仅展示当前补救分值。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (recoveryBody != null) {
                 TextButton(onClick = { showHistory = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text("已完成 ${recoveryBody.completedPrefix.size} 项 · 查看情景记录", style = MaterialTheme.typography.labelMedium)

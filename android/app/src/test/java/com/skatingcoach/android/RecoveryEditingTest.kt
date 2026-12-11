@@ -3,6 +3,9 @@ package com.skatingcoach.android
 import com.skatingcoach.android.data.*
 import com.skatingcoach.android.ui.CoachUiState
 import com.skatingcoach.android.ui.recoveryDeltaForDisplay
+import com.skatingcoach.android.ui.savedRecoveryDelta
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -31,6 +34,19 @@ class RecoveryEditingTest {
         val thirdState = secondState.copy(plans = listOf(first, first.copy(id = "second", title = second)))
         assertNotEquals(base, thirdState.nextRecoveryTitle())
         assertNotEquals(second, thirdState.nextRecoveryTitle())
+    }
+
+    @Test fun savedBaselineRoundTripRetainsContinuationAndRequiresMatchingCompleteScore() {
+        val baseline = RecoveryBaseline(12.0, 10.0, "rules", "v1", continuation = true)
+        val saved = PlanBody(recoveryBaseline = baseline)
+        val reopened = Json.decodeFromString<PlanBody>(Json.encodeToString(saved))
+        assertEquals(baseline, reopened.recoveryBaseline)
+        val current = Evaluation(ruleSetId = "rules", ruleVersion = "v1", evaluatedTotal = 8.5, scoreComplete = true)
+        assertEquals(-1.5, savedRecoveryDelta(reopened.recoveryBaseline, current)!!, 0.001)
+        assertNull(savedRecoveryDelta(baseline, current.copy(scoreComplete = false)))
+        assertNull(savedRecoveryDelta(baseline, current.copy(ruleVersion = "v2")))
+        assertNull(savedRecoveryDelta(null, current))
+        assertNull(Json.decodeFromString<PlanBody>("{}").recoveryBaseline)
     }
 
     @Test fun recoveryDeltaReflectsCurrentCompleteScoreIncludingLosses() {

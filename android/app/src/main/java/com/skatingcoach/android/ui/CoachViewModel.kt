@@ -847,6 +847,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 put("selection", planBody.selection?.let { json.encodeToJsonElement(it) } ?: JsonNull)
                 put("failureDescription", planBody.failureDescription.orEmpty())
                 if (planBody.notes.isNotEmpty()) put("notes", planBody.notes)
+                planBody.recoveryBaseline?.let { put("recoveryBaseline", json.encodeToJsonElement(it)) }
                 planBody.videoReview?.let { put("videoReview", json.encodeToJsonElement(it)) }
             }
             submitWrite(path, request.toString()) { id ->
@@ -863,7 +864,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             mutableState.update { current ->
                 current.copy(recoverySaved = saved,
                     recoveryBody = current.recoveryBody?.copy(sourcePlanId = saved.body.sourcePlanId,
-                        sourcePlanRevision = saved.body.sourcePlanRevision))
+                        sourcePlanRevision = saved.body.sourcePlanRevision,
+                        recoveryBaseline = saved.body.recoveryBaseline))
             }
         } else {
             val savedDraft = state.value.draft.copy(planId = saved.id, planRevision = saved.revision, contextInvalidated = saved.contextInvalidated)
@@ -1132,6 +1134,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                             selection = optionalSelection(),
                             ruleProfileId = profile.id,
                             secondHalfStartIndex = rec.secondHalfStartIndex ?: split,
+                            recoveryBaseline = rec.recordBaseline(),
                         )
                     },
                     recoveryFrozenCount = defaultRec?.completedPrefix?.size ?: 0,
@@ -1220,6 +1223,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 selection = sel,
                 ruleProfileId = profile.id,
                 secondHalfStartIndex = solved.secondHalfStartIndex ?: split,
+                recoveryBaseline = solved.recordBaseline(continuation),
             )
             localEditVersion++
             mutableState.update {
@@ -1279,6 +1283,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 recoveryMode = true,
                 recoveryBody = recovery,
+                solvedRecovery = null,
                 recoveryFrozenCount = scenario.completedPrefix.size,
                 recoveryDescription = scenario.description,
                 recoverySaved = null,
