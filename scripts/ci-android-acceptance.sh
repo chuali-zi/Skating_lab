@@ -90,6 +90,7 @@ adb -s "$ADB_SERIAL" reverse tcp:8080 tcp:8080
 adb -s "$ADB_SERIAL" install -r "$apk"
 adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android/.MainActivity
 printf 'Commit: %s\nDevice: API 36, x86_64, isolated emulator\nAPK SHA256: %s\nBackend: fresh PostgreSQL, dev profile, no configured cloud model\n' "$GITHUB_SHA" "$(sha256sum "$apk" | cut -d ' ' -f 1)" >"$MOBILE_ARTIFACT_DIR/environment.txt"
-timeout 12m npm run test:plan --prefix tools/mobile-testing
+node --test tools/mobile-testing/native-ui.test.mjs
+timeout 15m npm run test:plan --prefix tools/mobile-testing
 jq -e '(.checks | length) == 5 and all(.checks[]; .status == "passed")' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
 printf '### Android emulator acceptance\nFive native UI/API checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const decode = s => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, entity) => {
+  if (entity.startsWith('#x')) return String.fromCodePoint(parseInt(entity.slice(2), 16));
+  if (entity.startsWith('#')) return String.fromCodePoint(Number(entity.slice(1)));
+  return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })[entity] ?? '';
+});
+
+// UI Automator serializes the active Android accessibility window as XML.
+// Read only node attributes; no selectors, screen coordinates or input from external pages.
+export function parseUiDump(xml) {
+  const nodes = [];
+  for (const match of xml.matchAll(/<node\s+([^>]+)>/g)) {
+    const a = Object.fromEntries([...match[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, decode(value)]));
+    const bounds = /^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/.exec(a.bounds || '');
+    if (!bounds || a.package !== 'com.skatingcoach.android') continue;
+    const [x, y, right, bottom] = bounds.slice(1).map(Number);
+    if (right <= x || bottom <= y) continue;
+    nodes.push({ text: a.text || '', label: a['content-desc'] || '', type: a.class || '',
+      enabled: a.enabled === 'true', clickable: a.clickable === 'true', coordinates: { x, y, width: right-x, height: bottom-y } });
+  }
+  return nodes;
+}
+export async function nativeUi({ artifactDir, sdk, serial, device }) {
+  const adbPath = path.join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
+  const adb = (...args) => execFileSync(adbPath, ['-s', serial, ...args], { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
+  assert.equal(serial.startsWith('emulator-') ? adb('emu', 'avd', 'name').split(/\r?\n/)[0].trim() : serial, device);
+  await mkdir(artifactDir, { recursive: true });
+  const center = ({ x, y, width, height }) => [Math.round(x + width/2), Math.round(y + height/2)];
+  const matches = (n, label) => n.text === label || n.label === label;
+  async function read() {
+    const file = '/data/local/tmp/skating-ui.xml';
+    adb('shell', 'rm', '-f', file);
+    adb('shell', 'uiautomator', 'dump', file);
+    const xml = adb('shell', 'cat', file);
+    assert(xml.includes('<hierarchy'), 'Missing actual Android UI tree');
+    return parseUiDump(xml);
+  }
+  async function until(predicate, label, ms = 45000) {
+    let lastError;
+    const end = Date.now()+ms;
+    do {
+      try {
+        const current = await read();
+        const found = predicate(current);
+        if (found) return found;
+        lastError = undefined;
+      } catch (e) { lastError = e.message; }
+      await sleep(350);
+    } while (Date.now()<end);
+    throw new Error(`UI not ready: ${label}${lastError ? ': '+lastError : ''}`);
+  }
+  async function tapElement(node) {
+    assert(node.enabled, 'Target disabled');
+    adb('shell','input','tap', ...center(node.coordinates).map(String));
+    await sleep(350);
+  }
+  async function find(label, { last = false, enabled = false } = {}) {
+    return until(nodes => {
+      const found = nodes.filter(n => matches(n,label) && (!enabled || n.enabled));
+      return last ? found.at(-1) : found[0];
+    }, label);
+  }
+  async function hideKeyboard() {
+    if (/mInputShown=true/.test(adb('shell','dumpsys','input_method'))) {
+      adb('shell','input','keyevent','4');
+      await sleep(450);
+    }
+  }
+  return {
+    adb, read, find,
+    waitFor: (label, timeout) => until(nodes => nodes.some(n => n.text.includes(label) || n.label.includes(label)) && nodes, label, timeout),
+    async tap(label, opts) { await tapElement(await find(label, { ...opts, enabled: true })); },
+    async fill(index, count, value) {
+      assert(/^[A-Za-z0-9+._:-]+$/.test(value), 'Synthetic ASCII test input only');
+      const fields = await until(nodes => {
+        const f = nodes.filter(n => n.type.endsWith('EditText') && n.enabled).sort((a,b)=>a.coordinates.y-b.coordinates.y);
+        return f.length === count && f;
+      }, `expected ${count} editable field(s)`);
+      await tapElement(fields[index]);
+      adb('shell','input','keycombination','113','29');
+      adb('shell','input','text',value);
+      await hideKeyboard();
+      await until(nodes => nodes.some(n => n.type.endsWith('EditText') && n.text === value), `typed ${value}`);
+    },
+    async scrollTo(label, direction='up') {
+      for (let i=0;i<12;i++) {
+        const found = (await read()).find(n => matches(n,label));
+        if (found) return found;
+        const size = /(?:Override|Physical) size: (\d+)x(\d+)/g;
+        const dimensions=[...adb('shell','wm','size').matchAll(size)].at(-1);
+        assert(dimensions,'Screen size not found');
+        const [w,h]=dimensions.slice(1).map(Number);
+        adb('shell','input','swipe',String(Math.round(w/2)),String(Math.round(h*(direction==='up'?0.72:0.25))),String(Math.round(w/2)),String(Math.round(h*(direction==='up'?0.25:0.72))),'400');
+        await sleep(350);
+      }
+      throw new Error('Cannot scroll to '+label);
+    },
+    async drag(from, to) {
+      const a = center((await find(from)).coordinates);
+      const b = center((await find(to)).coordinates);
+      adb('shell','input','swipe',...a.map(String),...b.map(String),'1000');
+      await sleep(700);
+    },
+    async capture(name) {
+      assert(/^[a-z0-9_-]+$/i.test(name));
+      await writeFile(path.join(artifactDir,name+'.png'),execFileSync(adbPath,['-s',serial,'exec-out','screencap','-p'],{timeout:20000,maxBuffer:16*1024*1024,windowsHide:true}));
+      await writeFile(path.join(artifactDir,name+'.json'),JSON.stringify(await read(),null,2));
+    },
+  };
+}
