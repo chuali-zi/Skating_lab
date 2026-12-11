@@ -62,3 +62,61 @@ jobs:
             review-build/BUILD_INFO.txt
           if-no-files-found: error
           retention-days: 7
+  emulator:
+    needs: [android]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    concurrency:
+      group: skating-device-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tools/mobile-testing/package-lock.json
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools emulator'
+      - name: Enable hardware acceleration on disposable runner
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Install API 36 image and pinned UI harness
+        run: |
+          sdkmanager --install 'system-images;android-36;default;x86_64'
+          npm ci --prefix tools/mobile-testing --ignore-scripts
+      - name: Package synthetic backend
+        working-directory: server
+        run: bash mvnw --batch-mode -DskipTests package
+      - uses: actions/download-artifact@v4
+        with:
+          name: skating-lab-debug-${{ github.sha }}
+          path: review-build
+      - name: Check APK and run native acceptance
+        run: |
+          (cd review-build && sha256sum -c SHA256SUMS.txt)
+          bash scripts/ci-android-acceptance.sh review-build/skating-lab-debug.apk
+      - name: Preserve synthetic acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skating-device-${{ github.sha }}
+          path: |
+            tmp/ci-device/environment.txt
+            tmp/ci-device/smoke-report.json
+            tmp/ci-device/reorder-restored.png
+            tmp/ci-device/recovery-reopened.png
+            tmp/ci-device/failure.png
+          if-no-files-found: ignore
+          retention-days: 3

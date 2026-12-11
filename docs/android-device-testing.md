@@ -85,3 +85,7 @@ npm.cmd run test:upload --prefix tools/mobile-testing
 设备流程合计 16 项通过，详细结果在 `tmp/mobile-testing/` 的四份 `*-report.json` 中；每项保存实际 passed / failed 状态。后续修改后应重跑受影响流程，不能只依赖历史通过记录。完整屏幕截图包括 `recovery-reopened.png`、`uploaded-document.png`、`uploaded-video.png`、`offline-draft.png`、`landscape.png`、`small-keyboard.png`。
 
 本轮不包含真实云端教练盲评、训练视频动作识别、实体手机、多厂商 ROM、低 Android 版本或发布签名验收。服务未配置 LLM/Embedding，设备流程核对的是明确的未配置状态；视频验证的是上传和诚实的待分析状态，不是能力判断正确率。原有 15 条 lint 警告仍保留，不用 baseline 隐藏。
+
+## 维护分支 Linux 自动验收（2026-12-11）
+
+维护分支 CI 新增独立设备验收作业，使用同一提交中 Android 作业已构建且校验过 SHA256 的 Debug APK。仅在维护分支 push / 手动运行时执行，不在 PR、真实设备或生产环境执行。标准 Ubuntu runner 上检查 KVM，启动独立 API 36 Pixel 7 AVD，创建一次性 PostgreSQL/pgvector 数据库与开发配置服务，确认健康且未配置云端模型后安装 APK、通过 adb reverse 连接服务，运行已有 `test:plan` 五项原生 UI / API 流程。脚本明确拒绝非 Actions Linux 环境，执行结束清除本次容器与数据库卷；结合唯一项目名避免误删其他实例。失败不降级为声称通过，保留合成 UI 截图与报告三天。此作业不替代真机、正式账号或模型效果验收。首次实际 Linux 运行结果以 Actions 作业为准，不引用历史 Windows 结果作为通过证据。

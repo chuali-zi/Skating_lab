@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Disposable GitHub-hosted runner only: synthetic data, no live model.
+set -Eeuo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux ]] || { echo "This harness requires a disposable Linux Actions runner"; exit 2; }
+cd "$(dirname "$0")/.."
+export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+apk="${1:?Pass the downloaded debug APK path}"
+[[ -f "$apk" ]]
+export MOBILE_ARTIFACT_DIR="$PWD/tmp/ci-device"
+mkdir -p "$MOBILE_ARTIFACT_DIR"
+scratch="$(mktemp -d)"
+export COMPOSE_PROJECT_NAME="skating-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)" DB_PASSWORD="$(openssl rand -hex 24)" DB_MIGRATION_PASSWORD="$(openssl rand -hex 24)"
+for secret in "$POSTGRES_PASSWORD" "$DB_PASSWORD" "$DB_MIGRATION_PASSWORD"; do
+  printf '::add-mask::%s\n' "$secret"
+done
+export SPRING_PROFILES_ACTIVE=dev SERVER_ADDRESS=127.0.0.1 SERVER_PORT=8080
+export DB_URL=jdbc:postgresql://127.0.0.1:15432/skating_coach DB_USERNAME=skating_app DB_MIGRATION_USERNAME=skating_migrator
+export LLM_ENDPOINT= LLM_API_KEY= LLM_MODEL= SKATING_RUN_LIVE_LUNA=false SKATING_API_TOKEN= 
+export MOBILE_DEVICE=skating_api36 ADB_SERIAL=emulator-5554
+server_pid= emulator_pid= db_started=false
+cleanup() {
+  rc=$?
+  trap - EXIT
+  if (( rc != 0 )); then
+    echo "::group::Synthetic test diagnostics"
+    tail -n 80 "$scratch/server.log" 2>/dev/null || true
+    tail -n 60 "$scratch/emulator.log" 2>/dev/null || true
+    timeout 10s adb -s "$ADB_SERIAL" logcat -b crash -d 2>/dev/null | tail -n 80 || true
+    echo "::endgroup::"
+  fi
+  if [[ -n "$emulator_pid" ]]; then
+    timeout 10s adb -s "$ADB_SERIAL" emu kill || true
+    kill "$emulator_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi
+  if [[ "$db_started" == true ]]; then docker compose down --volumes --remove-orphans || true; fi
+  rm -rf "$scratch"
+  exit "$rc"
+}
+trap cleanup EXIT
+echo "Preflight KVM and API 36"
+test -r /dev/kvm && test -w /dev/kvm
+emulator -accel-check
+printf 'no\n' | avdmanager create avd --name "$MOBILE_DEVICE" --package 'system-images;android-36;default;x86_64' --device pixel_7
+adb start-server
+emulator -avd "$MOBILE_DEVICE" -port 5554 -no-window -no-audio -no-snapshot -wipe-data -gpu software -memory 2048 -no-boot-anim -camera-back none -camera-front none >"$scratch/emulator.log" 2>&1 &
+emulator_pid=$!
+db_started=true
+docker compose up -d --wait --wait-timeout 120 db
+java -jar server/target/skating-coach-server-0.1.0-SNAPSHOT.jar >"$scratch/server.log" 2>&1 &
+server_pid=$!
+healthy=false
+for _ in {1..90}; do
+  kill -0 "$server_pid"
+  if health="$(curl -fsS --max-time 3 http://127.0.0.1:8080/api/v1/health 2>/dev/null)" &&
+     jq -e '.status == "UP" and .modelConfigured == false' <<<"$health" >/dev/null; then
+    healthy=true
+    break
+  fi
+  sleep 2
+done
+[[ "$healthy" == true ]] || { echo "Synthetic server not ready or model unexpectedly configured"; exit 1; }
+booted=false
+for _ in {1..150}; do
+  kill -0 "$emulator_pid"
+  if [[ "$(timeout 5s adb -s "$ADB_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]] &&
+     timeout 5s adb -s "$ADB_SERIAL" shell pm list packages >/dev/null 2>&1; then
+    booted=true
+    break
+  fi
+  sleep 2
+done
+[[ "$booted" == true ]] || { echo "Emulator boot timeout"; exit 1; }
+[[ "$(adb -s "$ADB_SERIAL" emu avd name | head -n 1 | tr -d '\r')" == "$MOBILE_DEVICE" ]]
+[[ "$(adb -s "$ADB_SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')" == 36 ]]
+adb -s "$ADB_SERIAL" shell input keyevent 82
+adb -s "$ADB_SERIAL" shell wm size 1080x2400
+adb -s "$ADB_SERIAL" shell wm density 420
+adb -s "$ADB_SERIAL" shell settings put system font_scale 1.0
+adb -s "$ADB_SERIAL" reverse tcp:8080 tcp:8080
+adb -s "$ADB_SERIAL" install -r "$apk"
+adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android/.MainActivity
+printf 'Commit: %s\nDevice: API 36, x86_64, isolated emulator\nAPK SHA256: %s\nBackend: fresh PostgreSQL, dev profile, no configured cloud model\n' "$GITHUB_SHA" "$(sha256sum "$apk" | cut -d ' ' -f 1)" >"$MOBILE_ARTIFACT_DIR/environment.txt"
+timeout 12m npm run test:plan --prefix tools/mobile-testing
+jq -e '(.checks | length) == 5 and all(.checks[]; .status == "passed")' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
+printf '### Android emulator acceptance\nFive native UI/API checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
