@@ -5,6 +5,7 @@ import com.skatingcoach.android.ui.CoachUiState
 import com.skatingcoach.android.ui.EvaluationRequests
 import com.skatingcoach.android.ui.recoveryDeltaForDisplay
 import com.skatingcoach.android.ui.savedRecoveryDelta
+import com.skatingcoach.android.ui.stackRecoveryMetrics
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -35,6 +36,12 @@ class RecoveryEditingTest {
         val thirdState = secondState.copy(plans = listOf(first, first.copy(id = "second", title = second)))
         assertNotEquals(base, thirdState.nextRecoveryTitle())
         assertNotEquals(second, thirdState.nextRecoveryTitle())
+    }
+
+    @Test fun narrowOrLargeTextRecoveryComparisonStacks() {
+        assertTrue(stackRecoveryMetrics(280f, 1f))
+        assertTrue(stackRecoveryMetrics(360f, 1.5f))
+        assertFalse(stackRecoveryMetrics(360f, 1f))
     }
 
     @Test fun olderEvaluationCannotPublishOrClearNewerPaneRequest() {

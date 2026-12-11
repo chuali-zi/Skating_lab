@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -724,37 +725,48 @@ private fun RecoveryTelemetryBar(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            // 3-number BV comparison strip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val baseline = recoveryBody?.recoveryBaseline
-                MetricCol(if (baseline?.continuation == true) "失误前方案" else "原计划", (baseline?.originalBv ?: solved?.originalBv)?.let(profile::formatBv) ?: "--", MaterialTheme.colorScheme.onSurfaceVariant)
-                Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                MetricCol("失误照旧", (baseline?.unchangedFailureBv ?: solved?.unchangedFailureBv)?.let(profile::formatBv) ?: "--", ext.amber)
-                Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                val currentEvaluation = evaluation ?: solved?.evaluation
-                val recovered = if (currentEvaluation?.scoreComplete == true) currentEvaluation.evaluatedTotal else null
-                val delta = if (baseline != null) savedRecoveryDelta(baseline, currentEvaluation) else recoveryDeltaForDisplay(solved, evaluation)
-                Column(horizontalAlignment = Alignment.Start) {
-                    Text("预案补救", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            recovered?.let(profile::formatBv) ?: "--",
-                            style = MaterialTheme.typography.titleLarge.merge(TabularNumStyle),
-                            fontWeight = FontWeight.Bold,
-                            color = ext.iceAccent,
+            // Preserve all labels and values on narrower devices and with large accessibility text.
+            val baseline = recoveryBody?.recoveryBaseline
+            val currentEvaluation = evaluation ?: solved?.evaluation
+            val recovered = if (currentEvaluation?.scoreComplete == true) currentEvaluation.evaluatedTotal else null
+            val delta = if (baseline != null) savedRecoveryDelta(baseline, currentEvaluation) else recoveryDeltaForDisplay(solved, evaluation)
+            val originalLabel = if (baseline?.continuation == true) "失误前方案" else "原计划"
+            val originalValue = (baseline?.originalBv ?: solved?.originalBv)?.let(profile::formatBv) ?: "--"
+            val unchangedValue = (baseline?.unchangedFailureBv ?: solved?.unchangedFailureBv)?.let(profile::formatBv) ?: "--"
+            val recoveredValue = recovered?.let(profile::formatBv) ?: "--"
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (stackRecoveryMetrics(maxWidth.value, fontScale)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RecoveryMetricRow(originalLabel, originalValue, MaterialTheme.colorScheme.onSurfaceVariant)
+                        RecoveryMetricRow("失误照旧", unchangedValue, ext.amber)
+                        HorizontalDivider()
+                        RecoveryMetricRow("预案补救", recoveredValue, ext.iceAccent)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MetricCol(originalLabel, originalValue, MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        MetricCol("失误照旧", unchangedValue, ext.amber)
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        MetricCol("预案补救", recoveredValue, ext.iceAccent)
+                    }
+                }
+            }
+            if (delta != null) {
+                when {
+                    kotlin.math.abs(delta) <= 0.005 -> Text("补救收益：无明显 BV 变化", style = MaterialTheme.typography.bodySmall)
+                    else -> {
+                        val improved = delta > 0
+                        StatusPill(
+                            text = "补救收益 " + profile.formatDeltaBv(delta),
+                            containerColor = if (improved) ext.validGreenSoft else ext.roseSoft,
+                            contentColor = if (improved) ext.validGreen else ext.rose,
                         )
-                        if (delta != null && kotlin.math.abs(delta) > 0.005) {
-                            val improved = delta > 0
-                            StatusPill(
-                                text = profile.formatDeltaBv(delta),
-                                containerColor = if (improved) ext.validGreenSoft else ext.roseSoft,
-                                contentColor = if (improved) ext.validGreen else ext.rose,
-                            )
-                        }
                     }
                 }
             }
@@ -809,6 +821,19 @@ private fun RecoveryTelemetryBar(
                 }
             }
         }
+    }
+}
+
+internal fun stackRecoveryMetrics(widthDp: Float, fontScale: Float): Boolean =
+    widthDp / fontScale.coerceAtLeast(1f) < 300f
+
+@Composable
+private fun RecoveryMetricRow(label: String, value: String, color: Color) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(value, style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle),
+            fontWeight = FontWeight.Bold, color = color)
     }
 }
 
