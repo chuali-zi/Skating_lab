@@ -19,6 +19,9 @@ export async function connectMobile() {
     env: {
       ANDROID_HOME: sdk,
       ANDROID_SDK_ROOT: sdk,
+      ...(process.env.ANDROID_AVD_HOME ? { ANDROID_AVD_HOME: process.env.ANDROID_AVD_HOME } : {}),
+      ...(process.env.ANDROID_USER_HOME ? { ANDROID_USER_HOME: process.env.ANDROID_USER_HOME } : {}),
+      ...(process.env.ANDROID_EMULATOR_HOME ? { ANDROID_EMULATOR_HOME: process.env.ANDROID_EMULATOR_HOME } : {}),
       MOBILEMCP_DISABLE_TELEMETRY: '1',
       MOBILECLI_HOME: path.join(workspace, '.tools/mobilecli'),
       ...(process.env.LOCALAPPDATA ? { LOCALAPPDATA: process.env.LOCALAPPDATA } : {}),

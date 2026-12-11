@@ -42,7 +42,15 @@ trap cleanup EXIT
 echo "Preflight KVM and API 36"
 test -r /dev/kvm && test -w /dev/kvm
 emulator -accel-check
-printf 'no\n' | avdmanager create avd --name "$MOBILE_DEVICE" --package 'system-images;android-36;default;x86_64' --device pixel_7
+export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/.android/avd" ANDROID_EMULATOR_HOME="$HOME/.android"
+unset ANDROID_SDK_HOME
+mkdir -p "$ANDROID_AVD_HOME"
+printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name "$MOBILE_DEVICE" --package 'system-images;android-36;default;x86_64' --device pixel_7 --path "$ANDROID_AVD_HOME/$MOBILE_DEVICE.avd"
+# Some command line tool versions silently exit after partial creation. Check both sides before boot.
+"$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list avd
+emulator -list-avds
+[[ -s "$ANDROID_AVD_HOME/$MOBILE_DEVICE.ini" && -s "$ANDROID_AVD_HOME/$MOBILE_DEVICE.avd/config.ini" ]]
+emulator -list-avds | grep -Fx "$MOBILE_DEVICE"
 adb start-server
 emulator -avd "$MOBILE_DEVICE" -port 5554 -no-window -no-audio -no-snapshot -wipe-data -gpu software -memory 2048 -no-boot-anim -camera-back none -camera-front none >"$scratch/emulator.log" 2>&1 &
 emulator_pid=$!

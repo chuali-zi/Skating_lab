@@ -24,7 +24,14 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - working-directory: server
-        run: bash mvnw --batch-mode test
+        run: |
+          # Retry only the pinned wrapper download, not failed tests.
+          for attempt in 1 2 3; do
+            if bash mvnw --version; then break; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
+          bash mvnw --batch-mode test
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -94,11 +101,17 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -accel-check
       - name: Install API 36 image and pinned UI harness
         run: |
-          sdkmanager --install 'system-images;android-36;default;x86_64'
+          sdkmanager --install 'cmdline-tools;latest' 'system-images;android-36;default;x86_64'
           npm ci --prefix tools/mobile-testing --ignore-scripts
       - name: Package synthetic backend
         working-directory: server
-        run: bash mvnw --batch-mode -DskipTests package
+        run: |
+          for attempt in 1 2 3; do
+            if bash mvnw --version; then break; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
+          bash mvnw --batch-mode -DskipTests package
       - uses: actions/download-artifact@v4
         with:
           name: skating-lab-debug-${{ github.sha }}
