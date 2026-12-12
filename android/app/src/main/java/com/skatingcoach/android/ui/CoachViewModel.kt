@@ -931,6 +931,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 put("failureDescription", planBody.failureDescription.orEmpty())
                 if (planBody.notes.isNotEmpty()) put("notes", planBody.notes)
                 planBody.recoveryBaseline?.let { put("recoveryBaseline", json.encodeToJsonElement(it)) }
+                planBody.recoveryMergeBase?.let { put("recoveryMergeBase", json.encodeToJsonElement(it)) }
                 planBody.videoReview?.let { put("videoReview", json.encodeToJsonElement(it)) }
             }
             submitWrite(path, request.toString()) { id ->
@@ -948,7 +949,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 current.copy(recoverySaved = saved,
                     recoveryBody = current.recoveryBody?.copy(sourcePlanId = saved.body.sourcePlanId,
                         sourcePlanRevision = saved.body.sourcePlanRevision,
-                        recoveryBaseline = saved.body.recoveryBaseline))
+                        recoveryBaseline = saved.body.recoveryBaseline,
+                        recoveryMergeBase = saved.body.recoveryMergeBase))
             }
         } else {
             val savedDraft = acknowledgeMainSave(snapshot.draft, state.value.draft, saved)
@@ -1317,13 +1319,14 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 secondHalfStartIndex = solved.secondHalfStartIndex ?: split,
                 recoveryBaseline = solved.recordBaseline(continuation),
             )
+            val recordedBase = if (continuation) null else recBody.captureRecoveryMergeBase(solved, failureMode)
             localEditVersion++
             mutableState.update {
                 it.copy(
                     recoveryMode = true,
                     recoveryFailureMode = failureMode,
                     solvedRecovery = solved,
-                    recoveryBody = recBody,
+                    recoveryBody = recBody.copy(recoveryMergeBase = recordedBase),
                     recoveryManuallyEdited = continuation || videoReview != null,
                     recoveryReviewReasons = if (continuation) snapshot.recoveryReviewReasons else emptyList(),
                     recoveryFrozenCount = solved.completedPrefix.size,

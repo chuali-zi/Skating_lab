@@ -41,6 +41,25 @@ class PlanBodyProjectorTest {
                 .isInstanceOf(ApiException.class);
     }
 
+    @Test void storesOnlyBoundedTypedSolverSuffix() throws Exception {
+        var input = mapper.readTree("""
+                {"elements":[],"sourcePlanId":"00000000-0000-0000-0000-000000000001","sourcePlanRevision":3,
+                "completedPrefix":[{"id":"a","type":"SINGLE","jumps":["2T"]}],
+                "recoveryMergeBase":{"failureElementId":"a","failureMode":"MISSED_COMBO","secondHalfStartIndex":1,
+                "generatedSuffix":[{"id":"b","type":"SINGLE","jumps":["2A"],"privateEvidence":"discard"}],
+                "privateEvidence":"discard"}}
+                """);
+        var stored = projector.project(input).path("recoveryMergeBase");
+        assertThat(stored.path("generatedSuffix").get(0).path("id").asText()).isEqualTo("b");
+        assertThat(stored.path("generatedSuffix").get(0).has("privateEvidence")).isFalse();
+        assertThat(stored.has("privateEvidence")).isFalse();
+        var invalid = (com.fasterxml.jackson.databind.node.ObjectNode) input.path("recoveryMergeBase");
+        invalid.put("failureElementId", "unrelated");
+        assertThatThrownBy(() -> projector.project(input)).isInstanceOf(ApiException.class);
+        invalid.put("failureElementId", "a").put("secondHalfStartIndex", 99);
+        assertThatThrownBy(() -> projector.project(input)).isInstanceOf(ApiException.class);
+    }
+
     @Test void revokedPlanCannotEnterRecommendationOrRecoveryContext() {
         var plan = new PlanModels.PlanView(UUID.randomUUID(), "plan", PlanModels.Kind.MAIN, 2,
                 mapper.createObjectNode(), Instant.now(), Instant.now(), true);

@@ -104,6 +104,16 @@ data class PlanBody(
     val ruleProfileId: String? = null,
     val secondHalfStartIndex: Int? = null,
     val recoveryBaseline: RecoveryBaseline? = null,
+    val recoveryMergeBase: RecoveryMergeBase? = null,
+)
+
+/** Solver suffix before any manual edits. This is not historical scoring evidence. */
+@Serializable
+data class RecoveryMergeBase(
+    val failureElementId: String,
+    val failureMode: String,
+    val generatedSuffix: List<PlanElement>,
+    val secondHalfStartIndex: Int? = null,
 )
 
 /** Historical solver result; never substituted for a fresh evaluation of the current plan. */

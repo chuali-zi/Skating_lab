@@ -2,6 +2,8 @@ package com.skatingcoach.android.ui
 
 import com.skatingcoach.android.data.PlanBody
 import com.skatingcoach.android.data.PlanElement
+import com.skatingcoach.android.data.RecoveryMergeBase
+import com.skatingcoach.android.data.SolvedRecovery
 
 internal enum class RecoveryMergeIssue {
     MISSING_BASE, SOURCE, SCENARIO, PERFORMED_PREFIX, RULES_OR_SELECTION, ROW_ALIGNMENT,
@@ -87,4 +89,27 @@ internal fun previewRecoveryMerge(
         refreshed.secondHalfStartIndex, RecoveryMergeIssue.BONUS_SPLIT)
     if (split != null && split !in 0..manual.elements.size) return blocked(RecoveryMergeIssue.BONUS_SPLIT)
     return RecoveryMergePreview(prefix + suffix, split, conflicts)
+}
+
+internal fun PlanBody.captureRecoveryMergeBase(solved: SolvedRecovery, mode: String): RecoveryMergeBase? {
+    val failureId = solved.scenario?.elementId ?: return null
+    val suffix = elements.drop(completedPrefix.size)
+    if (sourcePlanId == null || (sourcePlanRevision ?: 0L) < 1 || failureId.isBlank() || failureId.length > 128 ||
+        failureId != completedPrefix.lastOrNull()?.id || elements != solved.proposedElements ||
+        elements.take(completedPrefix.size) != completedPrefix ||
+        elements.size > 24 || elements.map(PlanElement::id).distinct().size != elements.size ||
+        elements.any { it.id.isBlank() } ||
+        suffix.any { row ->
+            row.id.length > 128 || row.type !in setOf("SINGLE", "COMBINATION", "SEQUENCE") ||
+                row.jumps.size > 8 || row.jumps.any { it.length > 32 } ||
+                (row.plannedStartSeconds?.let { !it.isFinite() || it < 0 } == true)
+        } ||
+        (secondHalfStartIndex?.let { it !in 0..elements.size } == true) ||
+        mode !in setOf("MISSED_COMBO", "POPPED_TO_SINGLE", "FALL_NO_COMBO")
+    ) return null
+    return RecoveryMergeBase(failureId, mode, suffix, secondHalfStartIndex)
+}
+
+internal fun PlanBody.generatedRecoveryBody(): PlanBody? = recoveryMergeBase?.let {
+    copy(elements = completedPrefix + it.generatedSuffix, secondHalfStartIndex = it.secondHalfStartIndex)
 }

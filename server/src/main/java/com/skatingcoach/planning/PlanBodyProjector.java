@@ -53,9 +53,48 @@ public class PlanBodyProjector {
                 if (baseline.path("continuation").isBoolean()) snapshot.put("continuation", baseline.path("continuation").asBoolean());
                 clean.set("recoveryBaseline", snapshot);
             }
+            if (proposed.hasNonNull("recoveryMergeBase")) {
+                clean.set("recoveryMergeBase", recoveryMergeBase(proposed.get("recoveryMergeBase"), clean));
+            }
             if (proposed.hasNonNull("videoReview")) clean.set("videoReview",mapper.valueToTree(mapper.convertValue(proposed.get("videoReview"),com.skatingcoach.video.VideoJobs.ReviewRef.class)));
             return clean;
         } catch (IllegalArgumentException error) { throw invalid(); }
+    }
+
+    private ObjectNode recoveryMergeBase(JsonNode input, ObjectNode body) {
+        if (!input.isObject()) throw invalid();
+        JsonNode prefix = body.path("completedPrefix"), suffix = input.path("generatedSuffix");
+        JsonNode id = input.path("failureElementId"), mode = input.path("failureMode");
+        if (!body.path("sourcePlanId").isTextual() || body.path("sourcePlanRevision").asLong(0) < 1
+                || !prefix.isArray() || prefix.isEmpty() || !suffix.isArray() || prefix.size() + suffix.size() > 24
+                || !id.isTextual() || id.asText().isBlank() || id.asText().length() > 128
+                || !id.equals(prefix.get(prefix.size() - 1).path("id"))
+                || !mode.isTextual() || !List.of("MISSED_COMBO", "POPPED_TO_SINGLE", "FALL_NO_COMBO").contains(mode.asText())) throw invalid();
+        var ids = new java.util.HashSet<String>();
+        for (JsonNode row : prefix) {
+            if (!row.path("id").isTextual() || row.path("id").asText().isBlank() || !ids.add(row.path("id").asText())) throw invalid();
+        }
+        for (JsonNode row : suffix) {
+            JsonNode rowId = row.path("id"), jumps = row.path("jumps"), start = row.path("plannedStartSeconds");
+            String type = row.path("type").asText();
+            if (!row.isObject() || !rowId.isTextual() || rowId.asText().isBlank() || rowId.asText().length() > 128
+                    || !ids.add(rowId.asText()) || !List.of("SINGLE", "COMBINATION", "SEQUENCE").contains(type)
+                    || !jumps.isArray() || jumps.size() > 8
+                    || (!start.isMissingNode() && !start.isNull()
+                        && (!start.isNumber() || !Double.isFinite(start.asDouble()) || start.asDouble() < 0))) throw invalid();
+            for (JsonNode jump : jumps) if (!jump.isTextual() || jump.asText().length() > 32) throw invalid();
+        }
+        var clean = mapper.createObjectNode();
+        clean.set("failureElementId", id);
+        clean.set("failureMode", mode);
+        clean.set("generatedSuffix", mapper.valueToTree(elements(suffix)));
+        if (input.hasNonNull("secondHalfStartIndex")) {
+            JsonNode split = input.get("secondHalfStartIndex");
+            if (!split.isIntegralNumber() || !split.canConvertToInt() || split.asInt() < 0
+                    || split.asInt() > prefix.size() + suffix.size()) throw invalid();
+            clean.set("secondHalfStartIndex", split);
+        }
+        return clean;
     }
 
     private List<ScoringModels.Element> elements(JsonNode value) {

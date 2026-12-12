@@ -102,6 +102,9 @@ public class PlanService {
                 JsonNode baseline = savedBody.get("recoveryBaseline");
                 if (baseline == null) body.remove("recoveryBaseline");
                 else body.set("recoveryBaseline", baseline);
+                JsonNode mergeBase = savedBody.get("recoveryMergeBase");
+                if (mergeBase == null) body.remove("recoveryMergeBase");
+                else body.set("recoveryMergeBase", mergeBase);
                 JsonNode version = existing.body().get("sourcePlanRevision");
                 if (version == null) body.remove("sourcePlanRevision");
                 else body.set("sourcePlanRevision", version);
@@ -162,6 +165,7 @@ public class PlanService {
             body.put("failureDescription", input.failureDescription() == null ? "" : input.failureDescription());
             if (input.notes() != null) body.put("notes", input.notes());
             if (input.recoveryBaseline() != null) body.set("recoveryBaseline", input.recoveryBaseline());
+            if (input.recoveryMergeBase() != null) body.set("recoveryMergeBase", input.recoveryMergeBase());
             String title = input.title() == null || input.title().isBlank() ? original.title() + " · 失误预案" : input.title();
             PlanView saved = insert(actor, new PlanInput(title, Kind.RECOVERY, body, null, input.requestId()));
             return new RecoveryView(saved, recovery.evaluation().withScoreMode(resolved.scoreMode()));
@@ -172,7 +176,10 @@ public class PlanService {
         ObjectNode body = projector.project(proposed);
         restoreCustomProfileId(body);
         if(body.has("videoReview")) videos.reviewedEvidence(actor,mapper.convertValue(body.get("videoReview"),VideoJobs.ReviewRef.class));
-        if (kind == Kind.MAIN) body.remove("recoveryBaseline");
+        if (kind == Kind.MAIN) {
+            body.remove("recoveryBaseline");
+            body.remove("recoveryMergeBase");
+        }
         if (kind == Kind.RECOVERY) {
             if (!body.has("completedPrefix") && body.has("actualPrefix")) body.set("completedPrefix", body.get("actualPrefix"));
             if (!body.path("completedPrefix").isArray() || !body.path("elements").isArray() || !body.path("sourcePlanId").isTextual()) {

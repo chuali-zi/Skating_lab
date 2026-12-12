@@ -2,6 +2,10 @@ package com.skatingcoach.android
 
 import com.skatingcoach.android.data.PlanBody
 import com.skatingcoach.android.data.PlanElement
+import com.skatingcoach.android.data.RecoveryMergeBase
+import com.skatingcoach.android.ui.generatedRecoveryBody
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import com.skatingcoach.android.ui.RecoveryMergeConflict
 import com.skatingcoach.android.ui.RecoveryMergeIssue
 import com.skatingcoach.android.ui.previewRecoveryMerge
@@ -67,6 +71,14 @@ class RecoveryMergeTest {
             assertEquals(RecoveryMergeIssue.ROW_ALIGNMENT, preview.conflicts.single().issue)
             assertEquals(manual.elements, preview.elements)
         }
+    }
+
+    @Test fun savedBaseRoundTripsSeparatelyFromEditedPlan() {
+        val saved = manual.copy(recoveryMergeBase = RecoveryMergeBase("a", "MISSED_COMBO", listOf(b, c), 2))
+        val reopened = Json.decodeFromString<PlanBody>(Json.encodeToString(saved))
+        assertEquals(manual.elements, reopened.elements)
+        assertEquals(base.elements, reopened.generatedRecoveryBody()?.elements)
+        assertEquals(null, Json.decodeFromString<PlanBody>(Json.encodeToString(manual)).generatedRecoveryBody())
     }
 
     @Test fun bonusSplitIsMergedOnlyWhenNonConflicting() {
