@@ -72,6 +72,71 @@ class RuleProfileAndIsuScoringTest {
         assertThat(eval.checks().stream().filter(c -> c.status() == CheckStatus.UNKNOWN)).isEmpty();
     }
 
+    private static final String WOMEN_FREE = "isu-2026-27-senior-women-fs";
+
+    private static Element timed(String id, int seconds, String... jumps) {
+        return new Element(id, jumps.length > 1 ? ElementType.COMBINATION : ElementType.SINGLE,
+                List.of(jumps), BigDecimal.valueOf(seconds));
+    }
+
+    @Test
+    void dividerDoesNotReclassifyExplicitlyTimedJumpsOrChangeRecoveryDelta() {
+        var combined = timed("first", 20, "3S", "2T");
+        var second = timed("second", 150, "2A");
+        var performed = timed("first", 20, "3S");
+        var replacement = timed("second", 150, "2A", "2T");
+        for (int divider : List.of(0, 1, 2)) {
+            var main = controller.evaluate(new EvaluationRequest(List.of(combined, second), null, null, WOMEN_FREE, divider));
+            assertThat(main.evaluatedTotal()).isEqualByComparingTo("9.23");
+            assertThat(main.elements().get(0).bonusApplied()).isFalse();
+            assertThat(main.effectiveSecondHalfStartIndex()).isEqualTo(1);
+            var unchanged = controller.recovery(new RecoveryRequest(List.of(performed),
+                    List.of(performed, second), null, null, WOMEN_FREE, divider)).evaluation();
+            var proposed = controller.recovery(new RecoveryRequest(List.of(performed),
+                    List.of(performed, replacement), null, null, WOMEN_FREE, divider));
+            assertThat(proposed.prefixPreserved()).isTrue();
+            assertThat(proposed.evaluation().elements().get(0).evaluatedValue()).isEqualByComparingTo("4.30");
+            assertThat(unchanged.evaluatedTotal()).isEqualByComparingTo("7.93");
+            assertThat(proposed.evaluation().evaluatedTotal()).isEqualByComparingTo("9.36");
+            assertThat(proposed.evaluation().evaluatedTotal().subtract(unchanged.evaluatedTotal()))
+                    .isEqualByComparingTo("1.43");
+        }
+    }
+
+    @Test
+    void changingFutureJumpsCanChangeOnlyTheProjectedLateBonus() {
+        var performed = timed("performed", 130, "3T");
+        var s = timed("s", 145, "3S");
+        var lo = timed("lo", 158, "3Lo");
+        var axel = timed("ax", 177, "2A");
+        for (int divider : List.of(0, 4)) {
+            var full = controller.recovery(new RecoveryRequest(List.of(performed),
+                    List.of(performed, s, lo, axel), null, null, WOMEN_FREE, divider));
+            var shorter = controller.recovery(new RecoveryRequest(List.of(performed),
+                    List.of(performed, s, lo), null, null, WOMEN_FREE, divider));
+            assertThat(full.prefixPreserved() && shorter.prefixPreserved()).isTrue();
+            var former = full.evaluation().elements().get(0);
+            var latter = shorter.evaluation().elements().get(0);
+            assertThat(former.baseValue()).isEqualByComparingTo(latter.baseValue());
+            assertThat(former.plannedStartSeconds()).isEqualByComparingTo(latter.plannedStartSeconds());
+            assertThat(former.evaluatedValue()).isEqualByComparingTo("4.20");
+            assertThat(latter.evaluatedValue()).isEqualByComparingTo("4.62");
+        }
+    }
+
+    @Test
+    void partialTimingDoesNotTurnAnUnknownJumpIntoAConfirmedBonus() {
+        var unknown = new Element("unknown", ElementType.SINGLE, List.of("3S"));
+        var known = timed("known", 150, "2A");
+        var mixed = controller.evaluate(new EvaluationRequest(List.of(unknown, known), null, null, WOMEN_FREE, 0));
+        assertThat(mixed.elements().get(0).bonusApplied()).isNull();
+        assertThat(mixed.elements().get(0).bonusStatus()).isEqualTo("TIMING_UNRESOLVED");
+        assertThat(mixed.evaluatedTotal()).isNull();
+        assertThat(mixed.checks()).anyMatch(c -> c.code().equals("BACK_HALF_BONUS") && c.status() == CheckStatus.UNKNOWN);
+        var draft = controller.evaluate(new EvaluationRequest(List.of(unknown), null, null, WOMEN_FREE, 0));
+        assertThat(draft.checks()).anyMatch(c -> c.code().equals("DRAFT_LAYOUT_BONUS"));
+    }
+
     @Test
     void dividerLineControlsBonusAndRespectsLastThreeCap() {
         List<Element> elements = List.of(

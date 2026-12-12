@@ -51,6 +51,10 @@ public class PlanBodyProjector {
                     if (baseline.path(field).isTextual()) snapshot.put(field, baseline.path(field).asText());
                 }
                 if (baseline.path("continuation").isBoolean()) snapshot.put("continuation", baseline.path("continuation").asBoolean());
+                if (baseline.path("timingBasis").isTextual()) {
+                    String timing = baseline.path("timingBasis").asText();
+                    if (timing.equals("TIMED_V1") || timing.matches("DRAFT_[0-9]{1,3}")) snapshot.put("timingBasis", timing);
+                }
                 clean.set("recoveryBaseline", snapshot);
             }
             if (proposed.hasNonNull("recoveryMergeBase")) {

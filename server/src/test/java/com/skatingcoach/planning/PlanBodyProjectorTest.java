@@ -31,11 +31,12 @@ class PlanBodyProjectorTest {
     @Test void projectsOnlyTypedHistoricalBaselineFields() throws Exception {
         var projected = projector.project(mapper.readTree("""
                 {"elements":[],"recoveryBaseline":{"originalBv":12.0,"unchangedFailureBv":10.0,
-                "ruleSetId":"r","ruleVersion":"1","continuation":true,"privateEvidence":"discard"}}
+                "ruleSetId":"r","ruleVersion":"1","continuation":true,"timingBasis":"TIMED_V1","privateEvidence":"discard"}}
                 """));
         var baseline = projected.path("recoveryBaseline");
         assertThat(baseline.path("originalBv").asDouble()).isEqualTo(12.0);
         assertThat(baseline.path("continuation").asBoolean()).isTrue();
+        assertThat(baseline.path("timingBasis").asText()).isEqualTo("TIMED_V1");
         assertThat(baseline.has("privateEvidence")).isFalse();
         assertThatThrownBy(() -> projector.project(mapper.readTree("{\"elements\":[],\"recoveryBaseline\":{\"originalBv\":-1}}")))
                 .isInstanceOf(ApiException.class);

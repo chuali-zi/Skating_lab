@@ -73,6 +73,19 @@ class RecoveryEditingTest {
         assertNull(Json.decodeFromString<PlanBody>("{}").recoveryBaseline)
     }
 
+    @Test fun historicalDeltaOnlyComparesTheSameTimingBasis() {
+        val timed = Evaluation(ruleSetId = "rules", ruleVersion = "v1", evaluatedTotal = 9.36,
+            scoreComplete = true, checks = listOf(RuleCheck("TIMED_BONUS_V1", "SATISFIED", message = "")))
+        val legacy = RecoveryBaseline(9.79, 8.36, "rules", "v1")
+        assertNull(savedRecoveryDelta(legacy, timed))
+        val fixed = legacy.copy(unchangedFailureBv = 7.93, timingBasis = "TIMED_V1")
+        assertEquals(1.43, savedRecoveryDelta(fixed, timed)!!, 0.001)
+        val draft = timed.copy(effectiveSecondHalfStartIndex = 2,
+            checks = listOf(RuleCheck("DRAFT_LAYOUT_BONUS", "SATISFIED", message = "")))
+        assertNull(savedRecoveryDelta(fixed, draft))
+        assertNull(savedRecoveryDelta(fixed.copy(timingBasis = "DRAFT_1"), draft))
+    }
+
     @Test fun recoveryDeltaReflectsCurrentCompleteScoreIncludingLosses() {
         val solved = SolvedRecovery(unchangedFailureBv = 10.0, recoveryDeltaBv = 2.0,
             evaluation = Evaluation(evaluatedTotal = 12.0, scoreComplete = true))

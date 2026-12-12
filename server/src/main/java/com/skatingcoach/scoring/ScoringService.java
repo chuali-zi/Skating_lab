@@ -18,7 +18,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Deterministic arithmetic, physical divider-line 1.1x bonus, and ISU Zayak accounting. */
+/** Deterministic scoring: known start times take precedence over a draft divider. */
 public final class ScoringService {
     private static final Pattern STANDARD_CODE = Pattern.compile("(?i)^(\\d+)(T|S|LO|F|LZ|A|EU)$");
     private static final Pattern MARKED_CODE = Pattern.compile("(?i)^(\\d+)(T|S|LO|F|LZ|A|EU)(.*)$");
@@ -540,7 +540,9 @@ public final class ScoringService {
             List<BigDecimal> jumpBvList = jumpScores.stream()
                     .map(JumpScore::baseValue).filter(Objects::nonNull).toList();
             String bonusStatus;
-            if (Boolean.TRUE.equals(awarded)) {
+            if (awarded == null) {
+                bonusStatus = "TIMING_UNRESOLVED";
+            } else if (Boolean.TRUE.equals(awarded)) {
                 bonusStatus = "SECOND_HALF_BONUS";
             } else if (bonusComp.effectiveStartIndex() != null && i >= bonusComp.effectiveStartIndex()
                     && rules != null && rules.bonus() != null && rules.bonus().enabled()) {
@@ -660,10 +662,11 @@ public final class ScoringService {
             return new BonusComputation(result, null);
         }
 
+        // Divider is a planning estimate only. Never let it overwrite a supplied time.
         boolean anyExplicitTime = elements.stream().anyMatch(e -> timeOf(e) != null);
-        boolean useDividerLine = requestedSecondHalfStartIndex != null || !anyExplicitTime;
-
-        if (useDividerLine) {
+        if (!anyExplicitTime) {
+            if (!elements.isEmpty()) add(checks, "DRAFT_LAYOUT_BONUS", CheckStatus.SATISFIED, null,
+                    "未填写动作开始时间；后半加成为位置试算。", ref);
             int cap = rule.maximumAwards() != null ? rule.maximumAwards()
                     : (rule.lastElementsWindow() != null ? rule.lastElementsWindow() : 3);
             int effectiveStart = requestedSecondHalfStartIndex != null
@@ -708,7 +711,8 @@ public final class ScoringService {
             return new BonusComputation(result, effectiveStart);
         }
 
-        // Legacy explicit-time bonus computation (preserves exact behavior for ScoringServiceTest)
+        add(checks, "TIMED_BONUS_V1", CheckStatus.SATISFIED, null,
+                "后半加成按动作开始时间和比赛阈值计算。", ref);
         if (rule.startsAtSeconds() == null || rule.startsAtSeconds().signum() < 0) {
             add(checks, "BONUS_RULE_INCOMPLETE", CheckStatus.UNKNOWN, null,
                     "后半程阈值、倍率、适用类型或奖励顺序不完整。", ref);
@@ -751,9 +755,9 @@ public final class ScoringService {
                 maximumUsed = Math.min(cap, maximumUsed + 1);
             }
         }
-        if (!isuZayakActive) {
-            for (int i = 0; i < result.size(); i++) {
-                Boolean awarded = result.get(i);
+        for (int i = 0; i < result.size(); i++) {
+            Boolean awarded = result.get(i);
+            if (awarded == null || !isuZayakActive) {
                 add(checks, "BACK_HALF_BONUS", awarded == null ? CheckStatus.UNKNOWN : CheckStatus.SATISFIED,
                         idOf(elements.get(i), i), awarded == null ? "时间、资格或奖励名额尚不能确定，未认定加成。" :
                                 awarded ? "按当前时间、资格和名额适用后半程系数。" : "按当前规则不适用后半程系数。", ref);

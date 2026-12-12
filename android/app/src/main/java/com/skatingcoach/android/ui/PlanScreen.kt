@@ -546,7 +546,7 @@ private fun MainTelemetryBar(
     val ext = SkatingThemeTokens.colors
     // Compute authoritative BV (or instant local preview when offline / mid-drag)
     val localEstimatedBv = remember(rows, splitIndex, bonusLast, bonusMult, profile) {
-        if (rows.isEmpty() || profile.segment == "CUSTOM") null
+        if (rows.isEmpty() || profile.segment == "CUSTOM" || rows.any { it.plannedStartSeconds != null }) null
         else {
             val bonusStart = maxOf(splitIndex, rows.size - bonusLast)
             var sum = 0.0
@@ -558,11 +558,12 @@ private fun MainTelemetryBar(
         }
     }
     val displayBv = evaluation?.evaluatedTotal ?: localEstimatedBv
-    val isEstimated = evaluation?.evaluatedTotal == null && localEstimatedBv != null
+    val isEstimated = evaluation?.isPositionEstimate() == true ||
+        (evaluation?.evaluatedTotal == null && localEstimatedBv != null)
 
     val zayakText = evaluation?.zayakLedger?.summaryLine?.takeIf { it.isNotBlank() }
         ?: activeCandidate?.zayakSummary?.takeIf { it.isNotBlank() }
-        ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 拖过冰蓝线即切 ×$bonusMult"
+        ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 后半计分以开始时间为准"
 
     SkatingCard(
         cornerRadius = 14.dp,
@@ -611,7 +612,7 @@ private fun MainTelemetryBar(
                         )
                     }
                     Text(
-                        text = if (isEstimated && !connected) "估算 BV" else "BV",
+                        text = if (isEstimated) "试算 BV" else "BV",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(bottom = 3.dp),
@@ -765,6 +766,10 @@ private fun RecoveryTelemetryBar(
                     }
                 }
             }
+            if (currentEvaluation?.isPositionEstimate() == true) {
+                Text("后半按位置试算；填写开始时间后可按比赛阈值核对。",
+                    style = MaterialTheme.typography.bodySmall, color = ext.amber)
+            }
             if (delta != null) {
                 when {
                     kotlin.math.abs(delta) <= 0.005 -> Text("补救收益：无明显 BV 变化", style = MaterialTheme.typography.bodySmall)
@@ -792,7 +797,7 @@ private fun RecoveryTelemetryBar(
             if (recoveryBody?.recoveryBaseline != null) {
                 val baseline = recoveryBody.recoveryBaseline
                 val current = evaluation ?: solved?.evaluation
-                Text(if (current != null && !baseline.matches(current)) "历史基线与当前规则版本未能核对，不比较收益。" else "基线来自本次失误情景的历史求解；补救分以当前计算为准。",
+                Text(if (current != null && !baseline.matches(current)) "历史基线与当前计分口径不同，不比较收益。" else "基线来自本次失误情景的历史求解；补救分以当前计算为准。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else if (recoveryBody != null && solved == null) {
                 Text("未保存可核对的历史基线，仅展示当前补救分值。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -124,11 +124,21 @@ data class RecoveryBaseline(
     val ruleSetId: String? = null,
     val ruleVersion: String? = null,
     val continuation: Boolean = false,
+    val timingBasis: String? = null,
 ) {
     fun matches(evaluation: Evaluation?): Boolean = evaluation != null &&
         ruleSetId != null && ruleVersion != null &&
-        ruleSetId == evaluation.ruleSetId && ruleVersion == evaluation.ruleVersion
+        ruleSetId == evaluation.ruleSetId && ruleVersion == evaluation.ruleVersion &&
+        timingBasis == evaluation.timingBasis()
 }
+
+internal fun Evaluation.timingBasis(): String? = when {
+    checks.any { it.code == "TIMED_BONUS_V1" } -> "TIMED_V1"
+    checks.any { it.code == "DRAFT_LAYOUT_BONUS" } -> effectiveSecondHalfStartIndex?.let { "DRAFT_$it" }
+    else -> null
+}
+
+internal fun Evaluation.isPositionEstimate(): Boolean = checks.any { it.code == "DRAFT_LAYOUT_BONUS" }
 
 internal fun SolvedRecovery.recordBaseline(continuation: Boolean = false) = RecoveryBaseline(
     originalBv = originalBv?.takeIf { it.isFinite() && it >= 0 },
@@ -136,6 +146,7 @@ internal fun SolvedRecovery.recordBaseline(continuation: Boolean = false) = Reco
     ruleSetId = evaluation?.ruleSetId,
     ruleVersion = evaluation?.ruleVersion,
     continuation = continuation,
+    timingBasis = evaluation?.timingBasis(),
 )
 
 @Serializable
