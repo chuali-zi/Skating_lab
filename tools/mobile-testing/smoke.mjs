@@ -74,6 +74,12 @@ try {
     assert.deepEqual(mainPlan.body.elements.map(e=>e.jumps),[['3S','2T'],['2A']]);
     assert.deepEqual(mainPlan.body.elements.map(e=>e.plannedStartSeconds),[20,150]);
     assert.notEqual(mainPlan.body.elements[0].id,mainPlan.body.elements[1].id);
+    const timedScore = await fetch(apiBase+'/scoring/evaluate', {
+      method:'POST', headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({elements:mainPlan.body.elements, ruleProfileId:'isu-2026-27-senior-women-fs', secondHalfStartIndex:0}),
+    });
+    assert(timedScore.ok);
+    assert.equal((await timedScore.json()).evaluatedTotal,9.23, 'Explicit 20s/150s override the draft divider');
   });
   await check('reorder and undo preserve persisted row identity and times',async()=>{
     const original=actionRows(mainPlan);
@@ -112,6 +118,35 @@ try {
     await ui.waitFor('预案补救');
     assert(!(await ui.read()).some(n=>n.label==='拖动调整第1跳顺序'),'Frozen row has no drag handle');
     await ui.capture('recovery-reopened');
+  });
+  await check('preview and save a new recovery without overwriting manual edits or the old plan',async()=>{
+    assert(recoveryPlan.body.recoveryMergeBase, 'Saved recovery retains original solver suffix');
+    const oldPrefix = recoveryPlan.body.completedPrefix;
+    const oldRows = actionRows(recoveryPlan);
+    await editRow('02','2A',150);
+    await ui.tap('保存预案');
+    const manual = await awaitPlan(p=>p.id===recoveryPlan.id && p.revision>recoveryPlan.revision);
+    assert.deepEqual(manual.body.elements[1].jumps,['2A']);
+    assert.deepEqual(manual.body.recoveryMergeBase,recoveryPlan.body.recoveryMergeBase);
+    await ui.tap('主编排');
+    await editRow('02','2A',160);
+    await ui.tap('保存方案');
+    mainPlan = await awaitPlan(p=>p.id===mainPlan.id && p.revision>mainPlan.revision);
+    await ui.tap('失误预案');
+    await ui.tap('预览与最新主编排合并');
+    await ui.waitFor('预案合并预览');
+    await ui.tap('生成新预案');
+    await ui.waitFor('已生成待保存的新预案');
+    await ui.tap('保存预案');
+    const merged = await awaitPlan(p=>p.kind==='RECOVERY' && p.id!==manual.id && p.body.sourcePlanRevision===mainPlan.revision);
+    assert.deepEqual(merged.body.completedPrefix,oldPrefix);
+    assert.deepEqual(merged.body.elements[1].jumps,['2A']);
+    assert.equal(merged.body.elements[1].plannedStartSeconds,160);
+    assert.equal(merged.body.elements[1].id,oldRows[1].id);
+    const stillSaved = await api('/plans/'+manual.id);
+    assert.equal(stillSaved.revision,manual.revision);
+    assert.equal(stillSaved.body.elements[1].plannedStartSeconds,150);
+    await ui.capture('recovery-merged');
   });
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {

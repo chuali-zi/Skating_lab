@@ -55,6 +55,8 @@ internal fun PlanScreen(
     val ext = SkatingThemeTokens.colors
     val haptic = LocalHapticFeedback.current
     val recovery = state.recoveryMode
+    val recoveryMerge by vm.recoveryMerge.collectAsState()
+    if (recovery) recoveryMerge?.let { RecoveryMergeDialog(it, vm::dismissRecoveryMerge, vm::applyRecoveryUpdate) }
     val profile = if (recovery) state.recoveryBody?.let(state::profileForBody) ?: state.activeRuleProfile else state.activeRuleProfile
     val bonusLast = profile.bonusLastElements.coerceAtLeast(0)
     val bonusMult = profile.bonusMultiplier
@@ -115,6 +117,14 @@ internal fun PlanScreen(
             if (recovery) state.recoverySourceWarning()?.let {
                 InlineAlertStrip(it, ext.amber, ext.amberSoft)
             }
+            if (recovery && state.connected && state.recoveryBody?.let {
+                    it.recoveryMergeBase != null && it.sourcePlanId == state.draft.planId &&
+                        (state.draft.planRevision ?: 0L) > (it.sourcePlanRevision ?: Long.MAX_VALUE)
+                } == true) {
+                TextButton(onClick = { vm.previewRecoveryUpdate() }, enabled = state.busy == null) {
+                    Text("预览与最新主编排合并")
+                }
+            }
             if ((!recovery && state.draft.contextInvalidated) || (recovery && state.recoverySaved?.contextInvalidated == true)) {
                 InlineAlertStrip(
                     text = "关联资料已变更，点此刷新最新方案",
@@ -156,7 +166,6 @@ internal fun PlanScreen(
                     profile = profile,
                     evaluation = evaluation,
                     evaluating = state.evaluating,
-                    connected = state.connected,
                     rows = rows,
                     splitIndex = splitIndex,
                     bonusLast = bonusLast,
@@ -533,7 +542,6 @@ private fun MainTelemetryBar(
     profile: RuleProfile,
     evaluation: Evaluation?,
     evaluating: Boolean,
-    connected: Boolean,
     rows: List<PlanElement>,
     splitIndex: Int,
     bonusLast: Int,
@@ -664,6 +672,66 @@ private fun MainTelemetryBar(
             }
         }
     }
+}
+
+@Composable
+private fun RecoveryMergeDialog(current: PendingRecoveryMerge, dismiss: () -> Unit, apply: () -> Unit) {
+    val original = current.original
+    val base = original.generatedRecoveryBody()
+    val preview = current.result
+    fun rowText(row: PlanElement?) = row?.let {
+        it.jumps.joinToString("+").ifBlank { "未填动作" } +
+            (it.plannedStartSeconds?.let { seconds -> " · ${seconds} 秒" } ?: " · 时间未填")
+    } ?: "无对应动作"
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("预案合并预览") },
+        text = {
+            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("主编排 v${original.sourcePlanRevision} → v${current.source.revision}；前 ${original.completedPrefix.size} 项实绩保留。")
+                if (preview.canApply) {
+                    val changed = preview.elements.filterIndexed { i, row -> original.elements.getOrNull(i) != row }
+                    if (changed.isEmpty() && preview.secondHalfStartIndex == original.secondHalfStartIndex) {
+                        Text("后续编排没有需要改动的字段。")
+                    }
+                    changed.forEach { row ->
+                        val index = preview.elements.indexOf(row) + 1
+                        Text("第 ${index} 跳：${rowText(original.elements.firstOrNull { it.id == row.id })} → ${rowText(row)}")
+                    }
+                    if (preview.secondHalfStartIndex != original.secondHalfStartIndex) Text("后半试排分界将随新版更新。")
+                    Text("继续会生成新的待保存预案，不覆盖旧版。")
+                } else {
+                    Text("发现冲突，旧预案未被修改。")
+                    preview.conflicts.forEach { conflict ->
+                        val what = when (conflict.issue) {
+                            RecoveryMergeIssue.MISSING_BASE -> "旧预案缺少原始求解"
+                            RecoveryMergeIssue.SOURCE -> "主编排来源或版本不一致"
+                            RecoveryMergeIssue.SCENARIO -> "原失误情景无法可靠复现"
+                            RecoveryMergeIssue.PERFORMED_PREFIX -> "新解会改变已完成动作"
+                            RecoveryMergeIssue.RULES_OR_SELECTION -> "规则或可用动作清单已改变"
+                            RecoveryMergeIssue.ROW_ALIGNMENT -> "后续动作有新增、删除或调序"
+                            RecoveryMergeIssue.JUMP_CONTENT -> "双方都修改了跳法"
+                            RecoveryMergeIssue.START_TIME -> "双方都修改了时间"
+                            RecoveryMergeIssue.BONUS_SPLIT -> "后半分界存在冲突"
+                        }
+                        val id = conflict.rowId
+                        val index = original.elements.indexOfFirst { it.id == id }
+                        Text(if (index < 0) what else "第 ${index + 1} 跳：$what")
+                        if (id != null) {
+                            Text("原解 ${rowText(base?.elements?.firstOrNull { it.id == id })}\n手改 ${rowText(original.elements.firstOrNull { it.id == id })}\n新解 ${rowText(current.refreshed.elements.firstOrNull { it.id == id })}",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (preview.canApply) TextButton(onClick = apply) { Text("生成新预案") }
+            else TextButton(onClick = dismiss) { Text("保留旧预案") }
+        },
+        dismissButton = { if (preview.canApply) TextButton(onClick = dismiss) { Text("取消") } },
+    )
 }
 
 internal fun recoveryDeltaForDisplay(solved: SolvedRecovery?, evaluation: Evaluation?): Double? {

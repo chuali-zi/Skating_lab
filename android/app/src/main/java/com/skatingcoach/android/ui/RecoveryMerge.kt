@@ -107,7 +107,8 @@ internal fun PlanBody.captureRecoveryMergeBase(solved: SolvedRecovery, mode: Str
         (secondHalfStartIndex?.let { it !in 0..elements.size } == true) ||
         mode !in setOf("MISSED_COMBO", "POPPED_TO_SINGLE", "FALL_NO_COMBO")
     ) return null
-    return RecoveryMergeBase(failureId, mode, suffix, secondHalfStartIndex)
+    val trigger = solved.scenario?.plannedElementKey?.takeIf { it.isNotBlank() && it.length <= 128 } ?: return null
+    return RecoveryMergeBase(failureId, mode, suffix, secondHalfStartIndex, trigger)
 }
 
 internal fun PlanBody.generatedRecoveryBody(): PlanBody? = recoveryMergeBase?.let {

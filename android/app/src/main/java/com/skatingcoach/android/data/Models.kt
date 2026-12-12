@@ -114,6 +114,7 @@ data class RecoveryMergeBase(
     val failureMode: String,
     val generatedSuffix: List<PlanElement>,
     val secondHalfStartIndex: Int? = null,
+    val failurePlannedKey: String? = null,
 )
 
 /** Historical solver result; never substituted for a fresh evaluation of the current plan. */

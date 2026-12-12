@@ -276,6 +276,15 @@ internal fun safeUndoDraft(current: LocalDraft, undo: LocalDraft?): LocalDraft? 
     undo?.takeIf { it.planId == current.planId && it.planRevision == current.planRevision &&
         !it.contextInvalidated && !current.contextInvalidated }
 
+internal data class PendingRecoveryMerge(
+    val editVersion: Long,
+    val original: PlanBody,
+    val originalSaved: PlanView?,
+    val source: PlanView,
+    val refreshed: PlanBody,
+    val result: RecoveryMergePreview,
+)
+
 class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("local_draft", 0)
     private val writes = PendingWrites({ key -> prefs.getString(key, null) }, { key, id ->
@@ -301,6 +310,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private var conversationId: String? = null
     private var localEditVersion = 0L
     private val evaluationRequests = EvaluationRequests()
+    private val pendingRecoveryMerge = MutableStateFlow<PendingRecoveryMerge?>(null)
+    internal val recoveryMerge = pendingRecoveryMerge.asStateFlow()
     private var undoDraft: LocalDraft? = null
     private var privacyEpoch: Long? = null
     private var suggestJob: Job? = null
@@ -1241,6 +1252,89 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 evaluate(false)
             }
         }
+    }
+
+    fun dismissRecoveryMerge() { pendingRecoveryMerge.value = null }
+
+    internal fun previewRecoveryUpdate() = operation("正在核对预案与最新主编排") {
+        val client = requireApi()
+        val snapshot = state.value
+        val manual = snapshot.recoveryBody ?: error("请先打开要核对的预案。")
+        val key = manual.recoveryMergeBase ?: error("该预案未记录原始求解，请保留旧案并新建方案。")
+        val base = manual.generatedRecoveryBody() ?: error("找不到原始求解。")
+        val sourceId = manual.sourcePlanId ?: error("预案未关联已保存主编排。")
+        check(snapshot.draft.planId == sourceId) { "请先打开该预案关联的主编排。" }
+        val version = localEditVersion
+        val source = client.get<PlanView>("/api/v1/plans/$sourceId")
+        check(source.kind == "MAIN" && !source.contextInvalidated) { "主编排或关联资料需要先核对。" }
+        check(source.revision == snapshot.draft.planRevision && source.body.elements == snapshot.draft.elements &&
+            (source.body.ruleProfileId == null || source.body.ruleProfileId == snapshot.draft.ruleProfileId) &&
+            (source.body.secondHalfStartIndex == null || source.body.secondHalfStartIndex == snapshot.effectiveSplitIndex(false)) &&
+            (source.body.ruleSet == null || source.body.ruleSet == (snapshot.draft.ruleSet ?: snapshot.activeRuleProfile.ruleSet))
+        ) { "请先同步或保存主编排，再比较预案。" }
+        check(source.revision > (manual.sourcePlanRevision ?: Long.MAX_VALUE)) { "没有更新的主编排版本需要合并。" }
+        check(source.body.elements.any { it.id == key.failureElementId }) { "原失误动作已不存在，保留旧预案。" }
+
+        val solved = client.post<SolvedRecovery>("/api/v1/scoring/solve-recovery", buildJsonObject {
+            put("elements", json.encodeToJsonElement(source.body.elements))
+            put("ruleProfileId", source.body.ruleProfileId ?: snapshot.draft.ruleProfileId)
+            source.body.ruleSet?.let { put("ruleSet", it) }
+            source.body.secondHalfStartIndex?.let { put("secondHalfStartIndex", it) }
+            source.body.selection?.let { put("selection", json.encodeToJsonElement(it)) }
+            put("failureElementId", key.failureElementId)
+            put("failureMode", key.failureMode)
+        })
+        check(api === client && version == localEditVersion && state.value.recoveryBody == manual) {
+            "方案在核对期间有修改，请重新预览。"
+        }
+        var refreshed = manual.copy(
+            elements = solved.proposedElements,
+            completedPrefix = solved.completedPrefix,
+            sourcePlanRevision = source.revision,
+            ruleProfileId = source.body.ruleProfileId ?: snapshot.draft.ruleProfileId,
+            ruleSet = source.body.ruleSet,
+            selection = source.body.selection,
+            secondHalfStartIndex = solved.secondHalfStartIndex ?: source.body.secondHalfStartIndex,
+            recoveryBaseline = solved.recordBaseline(),
+            recoveryMergeBase = null,
+        )
+        refreshed = refreshed.copy(recoveryMergeBase = refreshed.captureRecoveryMergeBase(solved, key.failureMode))
+        val result = previewRecoveryMerge(base, manual, refreshed,
+            solved.scenario?.elementId == key.failureElementId && refreshed.recoveryMergeBase != null &&
+                key.failurePlannedKey != null && solved.scenario?.plannedElementKey == key.failurePlannedKey)
+        pendingRecoveryMerge.value = PendingRecoveryMerge(version, manual, snapshot.recoverySaved, source, refreshed, result)
+    }
+
+    internal fun applyRecoveryUpdate() = operation("正在确认预案来源") {
+        val ticket = pendingRecoveryMerge.value ?: return@operation
+        val client = requireApi()
+        check(ticket.result.canApply) { "存在待核对的改动，旧预案未被修改。" }
+        val sourceId = ticket.source.id
+        val latestSource = client.get<PlanView>("/api/v1/plans/$sourceId")
+        val prior = ticket.originalSaved
+        val latestPrior = prior?.let { client.get<PlanView>("/api/v1/plans/${it.id}") }
+        val st = state.value
+        if (api !== client || pendingRecoveryMerge.value != ticket || localEditVersion != ticket.editVersion ||
+            st.recoveryBody != ticket.original || st.recoverySaved != prior || st.draft.planId != sourceId ||
+            latestSource.revision != ticket.source.revision || latestSource.contextInvalidated ||
+            (prior != null && (latestPrior?.revision != prior.revision || latestPrior?.contextInvalidated != false))
+        ) {
+            pendingRecoveryMerge.value = null
+            error("主编排或原预案已变更，请重新预览。")
+        }
+        val merged = ticket.refreshed.copy(
+            elements = ticket.result.elements, secondHalfStartIndex = ticket.result.secondHalfStartIndex,
+        )
+        localEditVersion++
+        pendingRecoveryMerge.value = null
+        mutableState.update {
+            it.copy(
+                recoveryBody = merged, recoverySaved = null, solvedRecovery = null,
+                recoveryManuallyEdited = true, recoveryEvaluation = null,
+                recoveryReviewReasons = emptyList(), notice = "已生成待保存的新预案，原预案保留。",
+            )
+        }
+        evaluate(true)
     }
 
     fun solveRecovery(failureElementId: String? = null, failureMode: String = state.value.recoveryFailureMode, continuation: Boolean = false) =

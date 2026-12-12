@@ -91,6 +91,11 @@ public class PlanBodyProjector {
         var clean = mapper.createObjectNode();
         clean.set("failureElementId", id);
         clean.set("failureMode", mode);
+        if (input.hasNonNull("failurePlannedKey")) {
+            JsonNode key = input.get("failurePlannedKey");
+            if (!key.isTextual() || key.asText().isBlank() || key.asText().length() > 128) throw invalid();
+            clean.set("failurePlannedKey", key);
+        }
         clean.set("generatedSuffix", mapper.valueToTree(elements(suffix)));
         if (input.hasNonNull("secondHalfStartIndex")) {
             JsonNode split = input.get("secondHalfStartIndex");

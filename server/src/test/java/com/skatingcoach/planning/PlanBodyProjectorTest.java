@@ -46,12 +46,13 @@ class PlanBodyProjectorTest {
         var input = mapper.readTree("""
                 {"elements":[],"sourcePlanId":"00000000-0000-0000-0000-000000000001","sourcePlanRevision":3,
                 "completedPrefix":[{"id":"a","type":"SINGLE","jumps":["2T"]}],
-                "recoveryMergeBase":{"failureElementId":"a","failureMode":"MISSED_COMBO","secondHalfStartIndex":1,
+                "recoveryMergeBase":{"failureElementId":"a","failureMode":"MISSED_COMBO","failurePlannedKey":"3S+2T","secondHalfStartIndex":1,
                 "generatedSuffix":[{"id":"b","type":"SINGLE","jumps":["2A"],"privateEvidence":"discard"}],
                 "privateEvidence":"discard"}}
                 """);
         var stored = projector.project(input).path("recoveryMergeBase");
         assertThat(stored.path("generatedSuffix").get(0).path("id").asText()).isEqualTo("b");
+        assertThat(stored.path("failurePlannedKey").asText()).isEqualTo("3S+2T");
         assertThat(stored.path("generatedSuffix").get(0).has("privateEvidence")).isFalse();
         assertThat(stored.has("privateEvidence")).isFalse();
         var invalid = (com.fasterxml.jackson.databind.node.ObjectNode) input.path("recoveryMergeBase");

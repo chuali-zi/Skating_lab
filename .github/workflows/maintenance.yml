@@ -140,9 +140,11 @@ jobs:
             tmp/ci-device/smoke-report.json
             tmp/ci-device/reorder-restored.png
             tmp/ci-device/recovery-reopened.png
+            tmp/ci-device/recovery-merged.png
             tmp/ci-device/failure.png
             tmp/ci-device/failure.json
             tmp/ci-device/recovery-reopened.json
+            tmp/ci-device/recovery-merged.json
             tmp/ci-device/reorder-restored.json
           if-no-files-found: ignore
           retention-days: 3
