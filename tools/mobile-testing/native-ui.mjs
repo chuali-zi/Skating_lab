@@ -21,7 +21,7 @@ export function parseUiDump(xml) {
     const [x, y, right, bottom] = bounds.slice(1).map(Number);
     if (right <= x || bottom <= y) continue;
     nodes.push({ text: a.text || '', label: a['content-desc'] || '', type: a.class || '',
-      enabled: a.enabled === 'true', clickable: a.clickable === 'true', coordinates: { x, y, width: right-x, height: bottom-y } });
+      enabled: a.enabled === 'true', clickable: a.clickable === 'true', focused: a.focused === 'true', coordinates: { x, y, width: right-x, height: bottom-y } });
   }
   return nodes;
 }
@@ -77,15 +77,31 @@ export async function nativeUi({ artifactDir, sdk, serial, device }) {
     async tap(label, opts) { await tapElement(await find(label, { ...opts, enabled: true })); },
     async fill(index, count, value) {
       assert(/^[A-Za-z0-9+._:-]+$/.test(value), 'Synthetic ASCII test input only');
-      const fields = await until(nodes => {
+      const fieldAt = nodes => {
         const f = nodes.filter(n => n.type.endsWith('EditText') && n.enabled).sort((a,b)=>a.coordinates.y-b.coordinates.y);
-        return f.length === count && f;
-      }, `expected ${count} editable field(s)`);
-      await tapElement(fields[index]);
-      adb('shell','input','keycombination','113','29');
+        return f.length === count ? f[index] : undefined;
+      };
+      const field = await until(fieldAt, `expected ${count} editable field(s)`);
+      await tapElement(field);
+      const focused = await until(nodes => {
+        const target = fieldAt(nodes);
+        return target?.focused && target;
+      }, `focus editable field ${index + 1}`, 15000);
+      if (focused.text !== '') {
+        // Ctrl+A can be dropped while the soft keyboard is appearing, which appends to the old value.
+        // Move to the end and remove the visible value; send the replacement only after empty is observed.
+        const count = [...focused.text].length;
+        assert(count <= 128, 'Refusing to clear an unexpected long value in a synthetic test');
+        adb('shell','input','keyevent','KEYCODE_MOVE_END', ...Array(count).fill('KEYCODE_DEL'));
+        await until(nodes => {
+          const target = fieldAt(nodes);
+          return target?.focused && target.text === '';
+        }, `clear editable field ${index + 1}`, 15000);
+      }
       adb('shell','input','text',value);
+      await until(nodes => fieldAt(nodes)?.text === value, `typed ${value}`);
       await hideKeyboard();
-      await until(nodes => nodes.some(n => n.type.endsWith('EditText') && n.text === value), `typed ${value}`);
+      await until(nodes => fieldAt(nodes)?.text === value, `retained ${value}`);
     },
     async scrollTo(label, direction='up') {
       for (let i=0;i<12;i++) {

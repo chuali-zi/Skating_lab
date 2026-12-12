@@ -31,7 +31,22 @@ jobs:
             if [[ "$attempt" == 3 ]]; then exit 1; fi
             sleep "$((attempt * 15))"
           done
-          bash mvnw --batch-mode test
+          bash mvnw --batch-mode verify
+      - name: Package the tested server for the emulator
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+        working-directory: server/target
+        run: sha256sum skating-coach-server-0.1.0-SNAPSHOT.jar > SHA256SUMS.txt
+      - name: Upload tested server package
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+        uses: actions/upload-artifact@v4
+        with:
+          name: skating-lab-server-${{ github.sha }}
+          overwrite: true
+          path: |
+            server/target/skating-coach-server-0.1.0-SNAPSHOT.jar
+            server/target/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -70,7 +85,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   emulator:
-    needs: [android]
+    needs: [server, android]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -85,7 +100,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -103,21 +117,17 @@ jobs:
         run: |
           sdkmanager --install 'cmdline-tools;latest' 'system-images;android-36;default;x86_64'
           npm ci --prefix tools/mobile-testing --ignore-scripts
-      - name: Package synthetic backend
-        working-directory: server
-        run: |
-          for attempt in 1 2 3; do
-            if bash mvnw --version; then break; fi
-            if [[ "$attempt" == 3 ]]; then exit 1; fi
-            sleep "$((attempt * 15))"
-          done
-          bash mvnw --batch-mode -DskipTests package
+      - uses: actions/download-artifact@v4
+        with:
+          name: skating-lab-server-${{ github.sha }}
+          path: server/target
       - uses: actions/download-artifact@v4
         with:
           name: skating-lab-debug-${{ github.sha }}
           path: review-build
-      - name: Check APK and run native acceptance
+      - name: Check server and APK, then run native acceptance
         run: |
+          (cd server/target && sha256sum -c SHA256SUMS.txt)
           (cd review-build && sha256sum -c SHA256SUMS.txt)
           bash scripts/ci-android-acceptance.sh review-build/skating-lab-debug.apk
       - name: Preserve synthetic acceptance evidence
