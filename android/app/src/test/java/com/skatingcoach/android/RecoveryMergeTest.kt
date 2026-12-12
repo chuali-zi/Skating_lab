@@ -1,0 +1,79 @@
+package com.skatingcoach.android
+
+import com.skatingcoach.android.data.PlanBody
+import com.skatingcoach.android.data.PlanElement
+import com.skatingcoach.android.ui.RecoveryMergeConflict
+import com.skatingcoach.android.ui.RecoveryMergeIssue
+import com.skatingcoach.android.ui.previewRecoveryMerge
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RecoveryMergeTest {
+    private val a = PlanElement("a", jumps = listOf("2T"), plannedStartSeconds = 45.0)
+    private val b = PlanElement("b", jumps = listOf("2A"), plannedStartSeconds = 100.0)
+    private val c = PlanElement("c", jumps = listOf("3S"), plannedStartSeconds = 150.0)
+    private val bManual = b.copy(jumps = listOf("1A"))
+    private val base = PlanBody(
+        elements = listOf(a, b, c), completedPrefix = listOf(a),
+        sourcePlanId = "plan", sourcePlanRevision = 3, ruleProfileId = "rules", secondHalfStartIndex = 2,
+    )
+    private val manual = base.copy(elements = listOf(a, bManual, c))
+    private val refreshed = base.copy(
+        sourcePlanRevision = 4, elements = listOf(a, b.copy(plannedStartSeconds = 105.0), c.copy(jumps = listOf("2S"))),
+    )
+
+    @Test fun combinesDisjointFieldsWithoutTouchingPerformedRows() {
+        val preview = previewRecoveryMerge(base, manual, refreshed, sameScenario = true)
+        assertTrue(preview.canApply)
+        assertEquals(listOf(a, bManual.copy(plannedStartSeconds = 105.0), c.copy(jumps = listOf("2S"))), preview.elements)
+        assertEquals(3L, manual.sourcePlanRevision!!)
+    }
+
+    @Test fun differentChangesToSameFieldPreserveManualAndNameRow() {
+        val n = refreshed.copy(elements = listOf(a, b.copy(jumps = listOf("3A")), c))
+        val preview = previewRecoveryMerge(base, manual, n, sameScenario = true)
+        assertFalse(preview.canApply)
+        assertEquals(manual.elements, preview.elements)
+        assertEquals(listOf(RecoveryMergeConflict(RecoveryMergeIssue.JUMP_CONTENT, "b")), preview.conflicts)
+    }
+
+    @Test fun matchingChangesAreNotConflictsAndUndoRemovesManualIntent() {
+        val n = refreshed.copy(elements = listOf(a, bManual, c))
+        assertTrue(previewRecoveryMerge(base, manual, n, true).canApply)
+        assertEquals(refreshed.elements, previewRecoveryMerge(base, base, refreshed, true).elements)
+    }
+
+    @Test fun oldOrUnrelatedSourcesAndUnverifiedScenarioAreReviewOnly() {
+        assertEquals(RecoveryMergeIssue.MISSING_BASE, previewRecoveryMerge(null, manual, refreshed, true).conflicts.single().issue)
+        assertEquals(RecoveryMergeIssue.SOURCE, previewRecoveryMerge(base, manual, base, true).conflicts.single().issue)
+        assertEquals(RecoveryMergeIssue.SOURCE, previewRecoveryMerge(base, manual, refreshed.copy(sourcePlanId = "other"), true).conflicts.single().issue)
+        assertEquals(RecoveryMergeIssue.SCENARIO, previewRecoveryMerge(base, manual, refreshed, false).conflicts.single().issue)
+    }
+
+    @Test fun refusesChangedOrMisplacedActualPrefix() {
+        val changed = a.copy(plannedStartSeconds = 46.0)
+        val n = refreshed.copy(completedPrefix = listOf(changed), elements = listOf(changed, b, c))
+        assertEquals(RecoveryMergeIssue.PERFORMED_PREFIX, previewRecoveryMerge(base, manual, n, true).conflicts.single().issue)
+        assertEquals(RecoveryMergeIssue.PERFORMED_PREFIX, previewRecoveryMerge(base, manual, refreshed.copy(elements = listOf(b, a, c)), true).conflicts.single().issue)
+    }
+
+    @Test fun noGuessingForRuleChangesOrStructuralEdits() {
+        assertEquals(RecoveryMergeIssue.RULES_OR_SELECTION,
+            previewRecoveryMerge(base, manual, refreshed.copy(ruleProfileId = "new"), true).conflicts.single().issue)
+        for (rows in listOf(listOf(a, c, b), listOf(a, b), listOf(a, b, b), listOf(a, b, c, c.copy(id = "d")))) {
+            val preview = previewRecoveryMerge(base, manual, refreshed.copy(elements = rows), true)
+            assertEquals(RecoveryMergeIssue.ROW_ALIGNMENT, preview.conflicts.single().issue)
+            assertEquals(manual.elements, preview.elements)
+        }
+    }
+
+    @Test fun bonusSplitIsMergedOnlyWhenNonConflicting() {
+        val n = refreshed.copy(secondHalfStartIndex = 1)
+        assertEquals(1, previewRecoveryMerge(base, manual, n, true).secondHalfStartIndex)
+        val preview = previewRecoveryMerge(base, manual.copy(secondHalfStartIndex = 3), n, true)
+        assertEquals(3, preview.secondHalfStartIndex)
+        assertEquals(RecoveryMergeIssue.BONUS_SPLIT, preview.conflicts.single().issue)
+    }
+}
