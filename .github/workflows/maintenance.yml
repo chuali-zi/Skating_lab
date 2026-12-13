@@ -148,6 +148,9 @@ jobs:
             tmp/ci-device/blank.json
             tmp/ci-device/history.png
             tmp/ci-device/history.json
+            tmp/ci-device/reorder-before-gesture.png
+            tmp/ci-device/reorder-before-save.png
+            tmp/ci-device/reorder-undo-before-save.png
             tmp/ci-device/reorder-restored.png
             tmp/ci-device/jump-clock.png
             tmp/ci-device/jump-clock.json
@@ -171,6 +174,9 @@ jobs:
             tmp/ci-device/season-2627.json
             tmp/ci-device/season-2526.json
             tmp/ci-device/season-historical.json
+            tmp/ci-device/reorder-before-gesture.json
+            tmp/ci-device/reorder-before-save.json
+            tmp/ci-device/reorder-undo-before-save.json
             tmp/ci-device/reorder-restored.json
           if-no-files-found: ignore
           retention-days: 3

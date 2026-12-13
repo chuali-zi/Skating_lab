@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { artifactDir, workspace } from './mobile.mjs';
-import { nativeUi } from './native-ui.mjs';
+import { nativeUi, visibleRowOrder } from './native-ui.mjs';
 
 const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
@@ -18,6 +18,17 @@ async function api(endpoint) {
 async function check(name, action) {
   try { await action(); report.checks.push({name,status:'passed'}); console.log('PASS '+name); }
   catch(error) { report.checks.push({name,status:'failed',error:error.message}); await ui.capture('failure').catch(()=>{}); throw error; }
+}
+async function awaitRenderedOrder(expected, phase) {
+  let actual;
+  // Poll only for rendering. The swipe is emitted exactly once by the caller.
+  const deadline=Date.now()+7000;
+  do {
+    actual=visibleRowOrder(await ui.read(),expected);
+    if(actual?.every((code,i)=>code===expected[i])) return;
+    await sleep(200);
+  } while(Date.now()<deadline);
+  assert.deepEqual(actual,expected,phase+' before saving');
 }
 async function awaitPlan(predicate) {
   for(let i=0;i<25;i++) {
@@ -95,11 +106,18 @@ try {
   });
   await check('reorder and undo preserve persisted row identity and times',async()=>{
     const original=actionRows(mainPlan);
+    const fixture=['3S+2T','2A'];
+    await awaitRenderedOrder(fixture,'Initial row order');
+    await ui.capture('reorder-before-gesture');
     await ui.drag('拖动调整第1跳顺序','拖动调整第2跳顺序');
+    await awaitRenderedOrder([...fixture].reverse(),'Single drag did not reorder visible rows');
+    await ui.capture('reorder-before-save');
     await ui.tap('保存方案');
     const reordered=await awaitPlan(p=>p.id===mainPlan.id && p.revision>mainPlan.revision);
-    assert.deepEqual(actionRows(reordered),[original[1],original[0]]);
+    assert.deepEqual(actionRows(reordered),[original[1],original[0]],'Visible reorder reached save, but server stored a different row sequence');
     await ui.tap('撤销');
+    await awaitRenderedOrder(fixture,'Undo did not restore visible rows');
+    await ui.capture('reorder-undo-before-save');
     await ui.tap('保存方案');
     mainPlan=await awaitPlan(p=>p.id===mainPlan.id && p.revision>reordered.revision);
     assert.deepEqual(actionRows(mainPlan),original);

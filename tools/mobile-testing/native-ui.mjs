@@ -129,3 +129,16 @@ export async function nativeUi({ artifactDir, sdk, serial, device }) {
     },
   };
 }
+
+// Return null rather than guessing when one target is missing or ambiguous.
+export function visibleRowOrder(nodes, codes) {
+  const rows = [];
+  for (const code of codes) {
+    const matches = nodes.filter(n => n.text === code && n.coordinates.width > 0 && n.coordinates.height > 0);
+    if (matches.length !== 1) return null;
+    const {y,height} = matches[0].coordinates;
+    rows.push({code,y:y+height/2});
+  }
+  if (new Set(rows.map(row => row.y)).size !== rows.length) return null;
+  return rows.sort((a,b) => a.y-b.y).map(row => row.code);
+}

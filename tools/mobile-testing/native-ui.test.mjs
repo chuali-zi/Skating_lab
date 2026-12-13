@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseUiDump } from './native-ui.mjs';
+import { parseUiDump, visibleRowOrder } from './native-ui.mjs';
 test('parses active app accessibility nodes and escaped text, excluding non-app/empty bounds',()=>{
   const xml='<hierarchy><node text="A&amp;B" content-desc="编辑&#x32;" class="android.widget.EditText" enabled="true" clickable="true" focused="true" package="com.skatingcoach.android" bounds="[10,20][110,120]"/><node text="system" package="com.android.systemui" bounds="[0,0][100,100]"/><node text="hidden" package="com.skatingcoach.android" bounds="[0,0][0,0]"/></hierarchy>';
   assert.deepEqual(parseUiDump(xml),[{text:'A&B',label:'编辑2',type:'android.widget.EditText',enabled:true,clickable:true,focused:true,coordinates:{x:10,y:20,width:100,height:100}}]);
+});
+
+test('identifies one visual order, rejecting ambiguous and zero-size evidence',()=>{
+  const n=(text,y,width=20)=>({text,coordinates:{x:0,y,width,height:15}});
+  const codes=['3S+2T','2A'];
+  assert.deepEqual(visibleRowOrder([n('3S+2T',55),n('2A',10),n('2A',5,0)],codes),['2A','3S+2T']);
+  assert.equal(visibleRowOrder([n('3S+2T',55)],codes),null);
+  assert.equal(visibleRowOrder([n('3S+2T',55),n('2A',10),n('2A',30)],codes),null);
+  assert.equal(visibleRowOrder([n('3S+2T',55),n('2A',55)],codes),null);
 });
