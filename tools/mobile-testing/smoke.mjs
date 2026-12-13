@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { artifactDir, workspace } from './mobile.mjs';
@@ -10,6 +11,28 @@ const testName = 'MCP-'+Date.now();
 const report = { startedAt: new Date().toISOString(), testName, checks: [] };
 let token, mainPlan, recoveryPlan, mergedPlan;
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
+let currentTake;
+async function startFilm(name) {
+  if(currentTake) await stopFilm();
+  const serial=process.env.ADB_SERIAL || 'emulator-5554';
+  const remote='/data/local/tmp/skating-film-'+name+'.mp4';
+  const proc=spawn('adb',['-s',serial,'shell','screenrecord','--size','720x1600','--bit-rate','3500000','--time-limit','110',remote],{stdio:'ignore'});
+  const done=new Promise(resolve=>{proc.once('exit',resolve);proc.once('error',resolve);});
+  currentTake={name,remote,done};
+  await sleep(800);
+}
+async function stopFilm() {
+  if(!currentTake)return;
+  const {name,remote,done}=currentTake;
+  currentTake=undefined;
+  await sleep(1600);
+  const pid=ui.adb('shell','sh','-c',"'pidof screenrecord || true'").trim();
+  if(/^\d+$/.test(pid)) ui.adb('shell','kill','-2',pid);
+  await Promise.race([done,sleep(7000)]);
+  ui.adb('pull',remote,path.join(artifactDir,'film-'+name+'.mp4'));
+  ui.adb('shell','rm','-f',remote);
+  console.log('SELF RECORDED '+name);
+}
 async function api(endpoint) {
   const response = await fetch(apiBase+endpoint,{headers:{Authorization:'Bearer '+token}});
   assert(response.ok,`${endpoint}: HTTP ${response.status}`);
@@ -17,7 +40,7 @@ async function api(endpoint) {
 }
 async function check(name, action) {
   try { await action(); report.checks.push({name,status:'passed'}); console.log('PASS '+name); }
-  catch(error) { report.checks.push({name,status:'failed',error:error.message}); await ui.capture('failure').catch(()=>{}); throw error; }
+  catch(error) { await stopFilm().catch(()=>{}); report.checks.push({name,status:'failed',error:error.message}); await ui.capture('failure').catch(()=>{}); throw error; }
 }
 async function awaitPlan(predicate) {
   for(let i=0;i<25;i++) {
@@ -69,10 +92,13 @@ try {
     await ui.tap('确定');
     await ui.tap('添跳');
     await editRow('01','3S+2T',20);
+    await startFilm('01-program');
     await ui.tap('添跳');
     await editRow('02','2A',150);
     await ui.tap('保存方案');
     mainPlan=await awaitPlan(p=>p.title===testName);
+    await ui.waitFor('9.23');
+    await stopFilm();
     assert.deepEqual(mainPlan.body.elements.map(e=>e.type),['COMBINATION','SINGLE']);
     assert.deepEqual(mainPlan.body.elements.map(e=>e.jumps),[['3S','2T'],['2A']]);
     assert.deepEqual(mainPlan.body.elements.map(e=>e.plannedStartSeconds),[20,150]);
@@ -111,6 +137,7 @@ try {
   await check('create a recovery, preserve actual frozen prefix, save to backend',async()=>{
     // Both the segmented control and the bottom action have the same label;
     // choose the bottom shortcut in the current main plan.
+    await startFilm('02-recovery');
     await ui.tap('失误预案',{last:true});
     await ui.waitFor('已完成锁定',60000);
     await ui.waitFor('保存预案');
@@ -121,6 +148,7 @@ try {
     assert.equal(recoveryPlan.body.completedPrefix[0].type,'SINGLE');
     assert.deepEqual(recoveryPlan.body.elements.slice(0,recoveryPlan.body.completedPrefix.length), recoveryPlan.body.completedPrefix);
     assert(recoveryPlan.body.recoveryBaseline,'Expected historical solver comparison baseline');
+    await stopFilm();
   });
   await check('reopen saved recovery with lock and historical BV labels',async()=>{
     await ui.tap('准备');
@@ -149,10 +177,12 @@ try {
     await ui.tap('保存方案');
     mainPlan = await awaitPlan(p=>p.id===mainPlan.id && p.revision>mainPlan.revision);
     await ui.tap('失误预案');
+    await startFilm('03-merge');
     await ui.tap('预览与最新主编排合并');
     await ui.waitFor('预案合并预览');
     await ui.tap('生成新预案');
     await ui.waitFor('已生成待保存的新预案');
+    await stopFilm();
     await ui.tap('保存预案');
     const merged = await awaitPlan(p=>p.kind==='RECOVERY' && p.id!==manual.id && p.body.sourcePlanRevision===mainPlan.revision);
     assert.deepEqual(merged.body.completedPrefix,oldPrefix);
@@ -220,8 +250,10 @@ try {
       await ui.waitFor('已完成锁定');
       await editRow('02','2A',162);
       await ui.waitFor(pending);
+      await startFilm('04-offline');
       await openApp();
       await verifyOffline();
+      await stopFilm();
       const untouched=await api('/plans/'+mergedPlan.id);
       assert.equal(untouched.revision,mergedPlan.revision);
       assert.equal(untouched.body.elements[1].plannedStartSeconds,160);

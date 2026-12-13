@@ -1,0 +1,64 @@
+name: Skating Coach film capture
+on:
+  push:
+    branches: [codex/skating-film-capture]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tools/mobile-testing/package-lock.json
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools emulator'
+      - name: Enable hardware acceleration on disposable runner
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Install API 36 image and pinned UI harness
+        run: |
+          sdkmanager --install 'cmdline-tools;latest' 'system-images;android-36;default;x86_64'
+          npm ci --prefix tools/mobile-testing --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: skating-lab-server-848da7982e6e25b304a9221922e744e1ab85fe74
+          github-token: ${{ github.token }}
+          run-id: 49062877404
+          path: server/target
+      - uses: actions/download-artifact@v4
+        with:
+          name: skating-lab-debug-848da7982e6e25b304a9221922e744e1ab85fe74
+          github-token: ${{ github.token }}
+          run-id: 49062877404
+          path: review-build
+      - name: Check server and APK, then run native acceptance
+        run: |
+          (cd server/target && sha256sum -c SHA256SUMS.txt)
+          (cd review-build && sha256sum -c SHA256SUMS.txt)
+          bash scripts/ci-android-acceptance.sh review-build/skating-lab-debug.apk
+      - name: Preserve self-recorded App clips
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skating-app-self-recorded-clips
+          path: |
+            tmp/ci-device/film-*.mp4
+            tmp/ci-device/smoke-report.json
+            tmp/ci-device/environment.txt
+          if-no-files-found: error
+          retention-days: 3
