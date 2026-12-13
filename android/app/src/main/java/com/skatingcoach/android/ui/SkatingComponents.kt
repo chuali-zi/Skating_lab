@@ -6,13 +6,18 @@
 package com.skatingcoach.android.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -23,7 +28,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -32,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.skatingcoach.android.BuildConfig
 import com.skatingcoach.android.data.*
 
@@ -93,10 +98,6 @@ internal fun SkatingCard(
     }
 }
 
-/**
- * Custom lightweight segmented pill switcher with clean frost track and elevated white thumb
- * — eliminates raw Material 3 SegmentedButton checkmark clutter.
- */
 @Composable
 internal fun IcePillSwitch(
     options: List<String>,
@@ -105,45 +106,30 @@ internal fun IcePillSwitch(
     modifier: Modifier = Modifier,
 ) {
     val ext = SkatingThemeTokens.colors
-    Surface(
-        modifier = modifier.height(38.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, ext.cardBorder),
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            options.forEachIndexed { idx, label ->
-                val selected = idx == selectedIndex
-                val bg by animateColorAsState(
-                    if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                    label = "pillBg",
-                )
-                val fg by animateColorAsState(
-                    if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    label = "pillFg",
-                )
-                Surface(
-                    onClick = { onSelect(idx) },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    shape = RoundedCornerShape(9.dp),
-                    color = bg,
-                    shadowElevation = if (selected) 1.dp else 0.dp,
+    BoxWithConstraints(modifier.fillMaxWidth().selectableGroup()) {
+        val width = maxWidth / options.size
+        val start by animateDpAsState(width * selectedIndex, tween(150), label = "selection")
+        Row(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, label ->
+                val selected = index == selectedIndex
+                Box(
+                    Modifier.weight(1f).heightIn(min = 48.dp)
+                        .selectable(selected, role = Role.Tab) { onSelect(index) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = fg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        label, style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
+        Box(
+            Modifier.align(Alignment.BottomStart).offset(x = start).width(width).padding(horizontal = 10.dp)
+                .height(3.dp).background(ext.iceAccent, RoundedCornerShape(4.dp)),
+        )
     }
 }
 
@@ -170,44 +156,35 @@ internal fun StatusPill(
     }
 }
 
+internal fun jumpNotation(element: PlanElement): String = if (element.jumps.isEmpty()) {
+    "点此选择跳跃"
+} else {
+    val joined = element.jumps.joinToString("+")
+    if (element.type.equals("SEQUENCE", ignoreCase = true) && !joined.endsWith("+SEQ")) "$joined+SEQ" else joined
+}
+
 @Composable
 internal fun JumpCodeDisplay(
     element: PlanElement,
     modifier: Modifier = Modifier,
     muted: Boolean = false,
 ) {
-    val rev = leadRevolution(element.jumps)
-    val dotColor = if (muted) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f) else revolutionColor(rev)
-    val label = if (element.jumps.isEmpty()) {
-        "点此选择跳跃"
-    } else {
-        val joined = element.jumps.joinToString("+")
-        if (element.type.equals("SEQUENCE", ignoreCase = true) && !joined.endsWith("+SEQ")) "$joined+SEQ" else joined
-    }
-    Row(
+    val label = jumpNotation(element)
+    val accent = SkatingThemeTokens.colors.iceAccent
+    Text(
+        text = buildAnnotatedString {
+            append(label)
+            label.forEachIndexed { i, c ->
+                if (c == '+') addStyle(SpanStyle(color = accent), i, i + 1)
+            }
+        },
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle),
-            fontWeight = FontWeight.Bold,
-            color = when {
-                element.jumps.isEmpty() -> MaterialTheme.colorScheme.onSurfaceVariant
-                muted -> MaterialTheme.colorScheme.onSurfaceVariant
-                else -> MaterialTheme.colorScheme.onSurface
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+        style = if (element.jumps.isEmpty()) MaterialTheme.typography.bodyMedium
+            else MaterialTheme.typography.headlineMedium.merge(TabularNumStyle),
+        fontWeight = FontWeight.Bold,
+        color = if (muted || element.jumps.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant
+            else MaterialTheme.colorScheme.onSurface,
+    )
 }
 
 /**
@@ -313,7 +290,7 @@ internal fun RuleProfilePickerSheet(
                 if (onGoToCustomRules != null) {
                     OutlinedButton(
                         onClick = { onDismiss(); onGoToCustomRules() },
-                        modifier = Modifier.weight(1f).height(46.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Text("上传自定义规则")
@@ -321,7 +298,7 @@ internal fun RuleProfilePickerSheet(
                 }
                 Button(
                     onClick = { onSelect(matched); onDismiss() },
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Text("应用此规则")
@@ -348,7 +325,7 @@ private fun DimensionRow(
                 val active = opt == selected
                 Surface(
                     onClick = { onSelect(opt) },
-                    modifier = Modifier.weight(1f).height(40.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(11.dp),
                     color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else ext.cardBorder),
@@ -673,53 +650,64 @@ internal fun ConnectionDialog(
 ) {
     var url by rememberSaveable { mutableStateOf(state.baseUrl) }
     var token by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("连接 Skating Lab 服务", style = MaterialTheme.typography.headlineSmall) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "连接后同步 ISU 规则库、精确计分求解、个人档案与资料。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("服务地址") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                )
-                OutlinedTextField(
-                    value = token,
-                    onValueChange = { token = it },
-                    label = { Text("访问凭据（调试版可留空）") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                )
-                if (BuildConfig.DEBUG) {
-                    Text(
-                        "本机调试可通过 adb reverse tcp:8080 tcp:8080 免凭据连接。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().background(Rink.board).padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "连接 Skating Lab 服务", Modifier.weight(1f),
+                            style = MaterialTheme.typography.headlineSmall, color = Rink.ink,
+                        )
+                        SpiralArt(Modifier.size(105.dp, 76.dp))
+                    }
+                    Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                        Text(
+                            "同步赛季规则、跳跃编排和个人档案，在线核对 BV 与失误预案。",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth(),
+                            label = { Text("服务地址") }, singleLine = true, shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        )
+                        OutlinedTextField(
+                            value = token, onValueChange = { token = it }, modifier = Modifier.fillMaxWidth(),
+                            label = { Text(if (BuildConfig.DEBUG) "访问凭据（调试版可留空）" else "访问凭据") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true, shape = RoundedCornerShape(12.dp),
+                        )
+                        if (BuildConfig.DEBUG) {
+                            Text(
+                                "本机调试可通过 adb reverse tcp:8080 tcp:8080 免凭据连接。",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") }
+                    Button(
+                        onClick = { onConnect(url, token) },
+                        enabled = url.isNotBlank() && state.busy == null,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("连接") }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConnect(url, token) },
-                enabled = url.isNotBlank() && state.busy == null,
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text("连接")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+        }
+    }
 }

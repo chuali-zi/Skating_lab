@@ -6,6 +6,13 @@
 package com.skatingcoach.android.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,13 +24,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -64,6 +71,7 @@ internal fun PlanScreen(
     val rows = if (recovery) state.recoveryBody?.elements.orEmpty() else state.draft.elements
     val evaluation = if (recovery) state.recoveryEvaluation else state.evaluation
     val timed = rows.any { it.plannedStartSeconds != null }
+    val ordered = remember(rows) { hasOrderedClock(rows) }
     val splitIndex = state.effectiveSplitIndex(recovery)
     val displayRows = remember(rows, splitIndex) {
         if (rows.isEmpty()) emptyList() else ProgramReorderHelper.buildRows(rows, splitIndex)
@@ -86,9 +94,23 @@ internal fun PlanScreen(
 
     val lazyListState = rememberLazyListState()
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        if (vm.reorderProgramRow(from.index, to.index, recovery)) {
+        val start = boardRowIndex(from.index, displayRows.size)
+        val end = boardRowIndex(to.index, displayRows.size)
+        if (start != null && end != null && vm.reorderProgramRow(start, end, recovery)) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
+    }
+    val moveRow = { from: Int, to: Int ->
+        if (!recovery) vm.beginDragUndoSnapshot()
+        vm.reorderProgramRow(from, to, recovery)
+    }
+    val frozenCount = if (recovery) state.recoveryFrozenCount else 0
+    val changedIds = state.solvedRecovery?.changedElementIds?.toSet().orEmpty()
+    val failedIdx = frozenCount - 1
+    var previousMode by remember { mutableStateOf(recovery) }
+    LaunchedEffect(recovery) {
+        if (previousMode != recovery) lazyListState.scrollToItem(0)
+        previousMode = recovery
     }
 
     val violations = remember(evaluation) {
@@ -99,102 +121,94 @@ internal fun PlanScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // 1. Compact Header Stack (Mode switcher + 3-tier Pareto switcher + Telemetry bar)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .padding(top = 6.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        IcePillSwitch(
+            options = listOf("主编排", "失误预案"),
+            selectedIndex = if (recovery) 1 else 0,
+            onSelect = { idx -> vm.showRecovery(idx == 1) },
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+        LazyColumn(
+            state = lazyListState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            // Mode switch: 主编排 | 失误预案
-            IcePillSwitch(
-                options = listOf("主编排", "失误预案"),
-                selectedIndex = if (recovery) 1 else 0,
-                onSelect = { idx -> vm.showRecovery(idx == 1) },
-            )
+            item(key = Int.MIN_VALUE) {
+                Column(
+                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // Context warnings (compact, only shown when truly needed)
+                    if (evaluation?.scoreMode == "HISTORICAL_RULES") {
+                        InlineAlertStrip(
+                            if (recovery) "历史计分版本 · 保留原预案规则和基准。"
+                            else "历史计分版本 · 如需按新规则试算，请在上方重选赛季。",
+                            ext.amber, ext.amberSoft,
+                        )
+                    }
+                    if (state.localRecoveries.isNotEmpty()) LocalRecoveryActions(state, vm)
+                    if (recovery) state.recoveryConflict()?.let {
+                        InlineAlertStrip(it, ext.amber, ext.amberSoft)
+                    }
+                    if (recovery && state.connected && state.recoveryBody?.let {
+                            it.recoveryMergeBase != null && it.sourcePlanId == state.draft.planId &&
+                                (state.draft.planRevision ?: 0L) > (it.sourcePlanRevision ?: Long.MAX_VALUE)
+                        } == true) {
+                        TextButton(onClick = { vm.previewRecoveryUpdate() }, enabled = state.busy == null) {
+                            Text("预览与最新主编排合并")
+                        }
+                    }
+                    if ((!recovery && state.draft.contextInvalidated) || (recovery && state.recoverySaved?.contextInvalidated == true)) {
+                        InlineAlertStrip(
+                            text = "关联资料已变更，点此刷新最新方案",
+                            accent = ext.rose,
+                            bg = ext.roseSoft,
+                            onClick = if (!recovery) vm::reloadPlan else null,
+                        )
+                    }
 
-            // Context warnings (compact, only shown when truly needed)
-            if (evaluation?.scoreMode == "HISTORICAL_RULES") {
-                InlineAlertStrip(
-                    if (recovery) "历史计分版本 · 保留原预案规则和基准。"
-                    else "历史计分版本 · 如需按新规则试算，请在上方重选赛季。",
-                    ext.amber, ext.amberSoft,
-                )
-            }
-            if (state.localRecoveries.isNotEmpty()) LocalRecoveryActions(state, vm)
-            if (recovery) state.recoveryConflict()?.let {
-                InlineAlertStrip(it, ext.amber, ext.amberSoft)
-            }
-            if (recovery && state.connected && state.recoveryBody?.let {
-                    it.recoveryMergeBase != null && it.sourcePlanId == state.draft.planId &&
-                        (state.draft.planRevision ?: 0L) > (it.sourcePlanRevision ?: Long.MAX_VALUE)
-                } == true) {
-                TextButton(onClick = { vm.previewRecoveryUpdate() }, enabled = state.busy == null) {
-                    Text("预览与最新主编排合并")
+                    if (!recovery && state.candidates.size > 1) {
+                        CandidateTierStrip(
+                            profile = profile,
+                            candidates = state.candidates,
+                            selectedId = state.selectedCandidateId,
+                            onSelect = { cand ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                vm.useCandidate(cand)
+                            },
+                        )
+                    }
+
+                    if (recovery) {
+                        RecoveryTelemetryBar(
+                            profile = profile,
+                            solved = state.solvedRecovery,
+                            evaluation = evaluation,
+                            description = state.recoveryDescription,
+                            recoveryBody = state.recoveryBody,
+                            reviewReasons = state.recoveryReviewReasons,
+                            evaluating = state.evaluating,
+                            hasMainPlan = state.draft.elements.isNotEmpty(),
+                            onSwitchScenario = { continuationScenario = false; showScenarioSheet = true },
+                        )
+                    } else {
+                        MainTelemetryBar(
+                            title = state.draft.title,
+                            profile = profile,
+                            evaluation = evaluation,
+                            evaluating = state.evaluating,
+                            rows = rows,
+                            splitIndex = splitIndex,
+                            bonusLast = bonusLast,
+                            bonusMult = bonusMult,
+                            activeCandidate = state.selectedCandidate,
+                            violationsCount = violations.size,
+                            onRename = { showRenameDialog = true },
+                            onShowChecks = { if (nonSatisfiedChecks.isNotEmpty()) showChecksDialog = true },
+                        )
+                    }
                 }
             }
-            if ((!recovery && state.draft.contextInvalidated) || (recovery && state.recoverySaved?.contextInvalidated == true)) {
-                InlineAlertStrip(
-                    text = "关联资料已变更，点此刷新最新方案",
-                    accent = ext.rose,
-                    bg = ext.roseSoft,
-                    onClick = if (!recovery) vm::reloadPlan else null,
-                )
-            }
-
-            // 3-Tier Pareto Candidate Horizontal Switcher (zero prose wall, zero RAG spam!)
-            if (!recovery && state.candidates.size > 1) {
-                CandidateTierStrip(
-                    profile = profile,
-                    candidates = state.candidates,
-                    selectedId = state.selectedCandidateId,
-                    onSelect = { cand ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        vm.useCandidate(cand)
-                    },
-                )
-            }
-
-            // Compact Telemetry Bar (BV + Zayak health in Main mode; 3-number comparison + instruction in Recovery mode)
-            if (recovery) {
-                RecoveryTelemetryBar(
-                    profile = profile,
-                    solved = state.solvedRecovery,
-                    evaluation = evaluation,
-                    description = state.recoveryDescription,
-                    recoveryBody = state.recoveryBody,
-                    reviewReasons = state.recoveryReviewReasons,
-                    evaluating = state.evaluating,
-                    hasMainPlan = state.draft.elements.isNotEmpty(),
-                    onSwitchScenario = { continuationScenario = false; showScenarioSheet = true },
-                )
-            } else {
-                MainTelemetryBar(
-                    title = state.draft.title,
-                    profile = profile,
-                    evaluation = evaluation,
-                    evaluating = state.evaluating,
-                    rows = rows,
-                    splitIndex = splitIndex,
-                    bonusLast = bonusLast,
-                    bonusMult = bonusMult,
-                    activeCandidate = state.selectedCandidate,
-                    violationsCount = violations.size,
-                    onRename = { showRenameDialog = true },
-                    onShowChecks = { if (nonSatisfiedChecks.isNotEmpty()) showChecksDialog = true },
-                )
-            }
-        }
-
-        // 2. Single-Screen Reorderable PPC List (ONLY jump rows + draggable physical 1.1x line!)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-        ) {
-            if (displayRows.isEmpty()) {
+            if (displayRows.isEmpty()) item {
                 EmptyProgramPanel(
                     recovery = recovery,
                     hasMainPlan = state.draft.elements.isNotEmpty(),
@@ -204,105 +218,99 @@ internal fun PlanScreen(
                         if (state.connected) vm.solveRecovery() else showScenarioSheet = true
                     },
                 )
-            } else {
-                val changedIds = state.solvedRecovery?.changedElementIds?.toSet().orEmpty()
-                val failedIdx = if (recovery && state.recoveryFrozenCount > 0) state.recoveryFrozenCount - 1 else -1
+            }
+            itemsIndexed(displayRows, key = { _, row -> row.stableKey }) { position, row ->
+                ReorderableItem(
+                    state = reorderableState,
+                    key = row.stableKey,
+                    enabled = when (row) {
+                        is ProgramListRow.BonusLineRow -> true
+                        is ProgramListRow.JumpRow -> !(recovery && row.jumpIndex < state.recoveryFrozenCount)
+                    },
+                ) { isDragging ->
+                    when (row) {
+                        is ProgramListRow.BonusLineRow -> {
+                            PhysicalBonusDividerRow(
+                                caption = bonusDividerCaption(
+                                    timed, evaluation, rows.size, splitIndex, bonusLast, bonusMult,
+                                ),
+                                isDragging = isDragging,
+                                modifier = Modifier
+                                    .moveActions(displayRows, position, frozenCount, moveRow)
+                                    .fillMaxWidth()
+                                    .draggableHandle(
+                                        onDragStarted = {
+                                            if (!recovery) vm.beginDragUndoSnapshot()
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                    ),
+                            )
+                        }
 
-                LazyColumn(
-                    state = lazyListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    items(displayRows, key = { it.stableKey }) { row ->
-                        ReorderableItem(
-                            state = reorderableState,
-                            key = row.stableKey,
-                            enabled = when (row) {
-                                is ProgramListRow.BonusLineRow -> true
-                                is ProgramListRow.JumpRow -> !(recovery && row.jumpIndex < state.recoveryFrozenCount)
-                            },
-                        ) { isDragging ->
-                            when (row) {
-                                is ProgramListRow.BonusLineRow -> {
-                                    PhysicalBonusDividerRow(
-                                        caption = bonusDividerCaption(
-                                            timed, evaluation, rows.size, splitIndex, bonusLast, bonusMult,
-                                        ),
-                                        isDragging = isDragging,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .draggableHandle(
-                                                onDragStarted = {
-                                                    if (!recovery) vm.beginDragUndoSnapshot()
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                },
-                                            ),
-                                    )
-                                }
+                        is ProgramListRow.JumpRow -> {
+                            val frozen = recovery && row.jumpIndex < state.recoveryFrozenCount
+                            val isFailedRow = recovery && row.jumpIndex == failedIdx
+                            val isChangedRow = recovery && row.element.id in changedIds
+                            val score = evaluation?.elements?.firstOrNull { it.elementId == row.element.id }
+                            val rowHasViolation = violations.any { it.elementId == row.element.id }
 
-                                is ProgramListRow.JumpRow -> {
-                                    val frozen = recovery && row.jumpIndex < state.recoveryFrozenCount
-                                    val isFailedRow = recovery && row.jumpIndex == failedIdx
-                                    val isChangedRow = recovery && row.element.id in changedIds
-                                    val score = evaluation?.elements?.firstOrNull { it.elementId == row.element.id }
-                                    val rowHasViolation = violations.any { it.elementId == row.element.id }
-
-                                    // A timed action cannot acquire a bonus from a contradictory draft divider.
-                                    val inSecondHalfByLine = row.jumpIndex >= splitIndex
-                                    val bonusWindowStart = maxOf(splitIndex, rows.size - bonusLast)
-                                    val optimisticBonus = inSecondHalfByLine && row.jumpIndex >= bonusWindowStart
-                                    val showBonus = when {
-                                        timed -> score?.bonusApplied == true
-                                        state.evaluating || score?.bonusApplied == null -> optimisticBonus
-                                        else -> score.bonusApplied
-                                    }
-                                    val overBonusCap = if (timed) score?.bonusStatus == "SECOND_HALF_OVER_CAP"
-                                        else inSecondHalfByLine && row.jumpIndex < bonusWindowStart && !showBonus
-
-                                    CompactJumpRow(
-                                        element = row.element,
-                                        index = row.jumpIndex,
-                                        profile = profile,
-                                        score = score,
-                                        timed = timed,
-                                        showBonus = showBonus,
-                                        overBonusCap = overBonusCap,
-                                        bonusMult = bonusMult,
-                                        frozen = frozen,
-                                        isFailedRow = isFailedRow,
-                                        isChangedRow = isChangedRow,
-                                        hasViolation = rowHasViolation,
-                                        isDragging = isDragging,
-                                        onClick = if (frozen) null else { { editingElement = row.jumpIndex to row.element } },
-                                        dragHandleModifier = if (frozen) Modifier else Modifier.draggableHandle(
-                                            onDragStarted = {
-                                                if (!recovery) vm.beginDragUndoSnapshot()
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                        ),
-                                    )
-                                }
+                            // A timed action cannot acquire a bonus from a contradictory draft divider.
+                            val inSecondHalfByLine = row.jumpIndex >= splitIndex
+                            val bonusWindowStart = maxOf(splitIndex, rows.size - bonusLast)
+                            val optimisticBonus = inSecondHalfByLine && row.jumpIndex >= bonusWindowStart
+                            val showBonus = when {
+                                timed -> score?.bonusApplied == true
+                                state.evaluating || score?.bonusApplied == null -> optimisticBonus
+                                else -> score.bonusApplied
                             }
+                            val overBonusCap = if (timed) score?.bonusStatus == "SECOND_HALF_OVER_CAP"
+                                else inSecondHalfByLine && row.jumpIndex < bonusWindowStart && !showBonus
+
+                            CompactJumpRow(
+                                element = row.element,
+                                index = row.jumpIndex,
+                                last = row.jumpIndex == rows.lastIndex,
+                                phase = if (profile.segment == "CUSTOM") null else
+                                    jumpPhase(timed, ordered, score),
+                                profile = profile,
+                                score = score,
+                                timed = timed,
+                                showBonus = showBonus,
+                                overBonusCap = overBonusCap,
+                                bonusMult = bonusMult,
+                                frozen = frozen,
+                                isFailedRow = isFailedRow,
+                                isChangedRow = isChangedRow,
+                                hasViolation = rowHasViolation,
+                                isDragging = isDragging,
+                                onClick = if (frozen) null else { { editingElement = row.jumpIndex to row.element } },
+                                dragHandleModifier = if (frozen) Modifier else Modifier
+                                    .moveActions(displayRows, position, frozenCount, moveRow)
+                                    .draggableHandle(
+                                        onDragStarted = {
+                                            if (!recovery) vm.beginDragUndoSnapshot()
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                    ),
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 3. Pinned Compact Action Dock (always visible without scrolling!)
+        // Keep editing, undo and save reachable even when large text pushes the score offscreen.
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, ext.cardBorder),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Add Jump button
+                val narrow = LocalDensity.current.fontScale > 1.15f
                 FilledTonalButton(
                     onClick = {
                         if (recovery) {
@@ -315,11 +323,13 @@ internal fun PlanScreen(
                     },
                     enabled = !recovery || state.recoveryBody != null,
                     shape = RoundedCornerShape(11.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(42.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Icon(Icons.Outlined.Add, "添加跳跃", Modifier.size(17.dp))
-                    Spacer(Modifier.width(3.dp))
+                    if (!narrow) {
+                        Icon(Icons.Outlined.Add, "添加跳跃", Modifier.size(18.dp))
+                        Spacer(Modifier.width(3.dp))
+                    }
                     Text("添跳", style = MaterialTheme.typography.labelLarge)
                 }
 
@@ -327,7 +337,7 @@ internal fun PlanScreen(
                     // Undo icon button
                     OutlinedIconButton(
                         onClick = vm::undo,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                         shape = RoundedCornerShape(11.dp),
                         border = BorderStroke(1.dp, ext.cardBorder),
                     ) {
@@ -342,8 +352,8 @@ internal fun PlanScreen(
                         },
                         enabled = rows.isNotEmpty() && state.busy == null,
                         shape = RoundedCornerShape(11.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(42.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text("失误预案", style = MaterialTheme.typography.labelLarge)
                     }
@@ -352,8 +362,8 @@ internal fun PlanScreen(
                         onClick = { continuationScenario = true; showScenarioSheet = true },
                         enabled = rows.size > state.recoveryFrozenCount && state.busy == null,
                         shape = RoundedCornerShape(11.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(42.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text("再次失误", style = MaterialTheme.typography.labelLarge)
                     }
@@ -365,10 +375,14 @@ internal fun PlanScreen(
                     enabled = state.busy == null && rows.isNotEmpty() && state.connected &&
                         (!recovery || state.recoveryConflict() == null),
                     shape = RoundedCornerShape(11.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.weight(1f).height(42.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
-                    Text(if (recovery) "保存预案" else "保存方案", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (recovery) "保存预案" else "保存方案",
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
         }
@@ -563,7 +577,6 @@ private fun MainTelemetryBar(
     onRename: () -> Unit,
     onShowChecks: () -> Unit,
 ) {
-    val ext = SkatingThemeTokens.colors
     // Compute authoritative BV (or instant local preview when offline / mid-drag)
     val localEstimatedBv = remember(rows, splitIndex, bonusLast, bonusMult, profile) {
         if (rows.isEmpty() || profile.segment == "CUSTOM" || rows.any { it.plannedStartSeconds != null }) null
@@ -585,102 +598,81 @@ private fun MainTelemetryBar(
         ?: activeCandidate?.zayakSummary?.takeIf { it.isNotBlank() }
         ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 后半计分以开始时间为准"
 
-    SkatingCard(
-        cornerRadius = 14.dp,
-        containerColor = MaterialTheme.colorScheme.surface,
-        borderColor = if (violationsCount > 0) ext.rose.copy(alpha = 0.4f) else ext.cardBorder,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+    RinkBoard {
+        val compact = LocalDensity.current.fontScale > 1.15f
+        val artWidth = if (compact) 96.dp else 144.dp
+        SpiralArt(Modifier.align(Alignment.TopEnd).size(artWidth, 88.dp).padding(end = 4.dp))
+        Column {
+            Column(Modifier.padding(start = 16.dp, end = artWidth - 8.dp, bottom = 9.dp)) {
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onRename),
+                    Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "重命名", onClick = onRename),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = title.ifBlank { "我的编排" },
+                        modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Icon(
-                        Icons.Outlined.Edit,
-                        contentDescription = "重命名",
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Icon(Icons.Outlined.Edit, "重命名", Modifier.size(15.dp), tint = Rink.ice)
                 }
-
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    if (evaluating) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp).padding(bottom = 3.dp),
-                            strokeWidth = 1.8.dp,
-                            color = ext.iceAccent,
-                        )
-                    }
-                    Text(
-                        text = if (isEstimated) "试算 BV" else "BV",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 3.dp),
-                    )
                     AnimatedContent(
                         targetState = displayBv?.let(profile::formatBv) ?: "--.--",
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        transitionSpec = {
+                            val up = (targetState.toDoubleOrNull() ?: 0.0) > (initialState.toDoubleOrNull() ?: 0.0)
+                            val sign = if (up) 1 else -1
+                            (fadeIn(tween(130)) + slideInVertically(tween(130)) { it * sign / 3 }) togetherWith
+                                (fadeOut(tween(90)) + slideOutVertically(tween(100)) { -it * sign / 3 })
+                        },
                         label = "totalBvAnim",
-                    ) { scoreStr ->
-                        Text(
-                            text = scoreStr,
-                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, lineHeight = 28.sp),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                    ) { score ->
+                        Text(score, style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp, lineHeight = 36.sp))
                     }
+                    Text(
+                        if (isEstimated) "试算 BV" else "BV",
+                        Modifier.align(Alignment.CenterVertically),
+                        style = MaterialTheme.typography.labelLarge, color = Rink.ice,
+                    )
+                    if (evaluating) CircularProgressIndicator(
+                        Modifier.align(Alignment.CenterVertically).size(14.dp),
+                        strokeWidth = 2.dp, color = Rink.ice,
+                    )
                 }
             }
-
-            // Compact 1-line Zayak ledger / violation indicator
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = violationsCount > 0, onClick = onShowChecks),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val ok = violationsCount == 0 && rows.isNotEmpty()
-                Icon(
-                    imageVector = when {
-                        violationsCount > 0 -> Icons.Outlined.ErrorOutline
-                        ok -> Icons.Outlined.CheckCircle
-                        else -> Icons.Outlined.DragIndicator
-                    },
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = when {
-                        violationsCount > 0 -> ext.rose
-                        ok -> ext.validGreen
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                Text(
-                    text = if (violationsCount > 0) "发现 $violationsCount 处规则待调整（点此查看）· $zayakText" else zayakText,
-                    style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                    color = if (violationsCount > 0) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (rows.isNotEmpty()) {
+                val problem = violationsCount > 0
+                val checked = evaluation?.checksComplete == true && evaluation.scoreComplete && !evaluating
+                Row(
+                    Modifier.fillMaxWidth().background(Rink.inset)
+                        .then(if (problem) Modifier.heightIn(min = 48.dp).clickable(onClick = onShowChecks) else Modifier)
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        when {
+                            problem -> Icons.Outlined.ErrorOutline
+                            checked -> Icons.Outlined.CheckCircle
+                            else -> Icons.Outlined.Info
+                        }, null, Modifier.size(16.dp),
+                        tint = when {
+                            problem -> Rink.rose
+                            checked -> Rink.mint
+                            else -> Rink.ice
+                        },
+                    )
+                    Text(
+                        if (problem) "查看 $violationsCount 处待调整 · $zayakText" else zayakText,
+                        style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                        color = if (problem) Rink.rose else Rink.secondary,
+                    )
+                }
             }
         }
     }
@@ -806,111 +798,112 @@ private fun RecoveryTelemetryBar(
             confirmButton = { TextButton(onClick = { showHistory = false }) { Text("关闭") } },
         )
     }
-    SkatingCard(
-        cornerRadius = 14.dp,
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            // Preserve all labels and values on narrower devices and with large accessibility text.
-            val baseline = recoveryBody?.recoveryBaseline
-            val currentEvaluation = evaluation ?: solved?.evaluation
-            val recovered = if (currentEvaluation?.scoreComplete == true) currentEvaluation.evaluatedTotal else null
-            val delta = if (baseline != null) savedRecoveryDelta(baseline, currentEvaluation) else recoveryDeltaForDisplay(solved, evaluation)
-            val originalLabel = if (baseline?.continuation == true) "失误前方案" else "原计划"
-            val originalValue = (baseline?.originalBv ?: solved?.originalBv)?.let(profile::formatBv) ?: "--"
-            val unchangedValue = (baseline?.unchangedFailureBv ?: solved?.unchangedFailureBv)?.let(profile::formatBv) ?: "--"
-            val recoveredValue = recovered?.let(profile::formatBv) ?: "--"
-            val fontScale = LocalDensity.current.fontScale
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                if (stackRecoveryMetrics(maxWidth.value, fontScale)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        RecoveryMetricRow(originalLabel, originalValue, MaterialTheme.colorScheme.onSurfaceVariant)
-                        RecoveryMetricRow("失误照旧", unchangedValue, ext.amber)
-                        HorizontalDivider()
-                        RecoveryMetricRow("预案补救", recoveredValue, ext.iceAccent)
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MetricCol(originalLabel, originalValue, MaterialTheme.colorScheme.onSurfaceVariant)
-                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        MetricCol("失误照旧", unchangedValue, ext.amber)
-                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        MetricCol("预案补救", recoveredValue, ext.iceAccent)
-                    }
-                }
-            }
-            if (currentEvaluation?.isPositionEstimate() == true) {
-                Text("后半按位置试算；填写开始时间后可按比赛阈值核对。",
-                    style = MaterialTheme.typography.bodySmall, color = ext.amber)
-            }
-            if (delta != null) {
-                when {
-                    kotlin.math.abs(delta) <= 0.005 -> Text("补救收益：无明显 BV 变化", style = MaterialTheme.typography.bodySmall)
-                    else -> {
-                        val improved = delta > 0
-                        StatusPill(
-                            text = "补救收益 " + profile.formatDeltaBv(delta),
-                            containerColor = if (improved) ext.validGreenSoft else ext.roseSoft,
-                            contentColor = if (improved) ext.validGreen else ext.rose,
-                        )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        RinkBoard {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                val baseline = recoveryBody?.recoveryBaseline
+                val currentEvaluation = evaluation ?: solved?.evaluation
+                val recovered = if (currentEvaluation?.scoreComplete == true) currentEvaluation.evaluatedTotal else null
+                val delta = if (baseline != null) savedRecoveryDelta(baseline, currentEvaluation) else recoveryDeltaForDisplay(solved, evaluation)
+                val originalLabel = if (baseline?.continuation == true) "失误前方案" else "原计划"
+                val originalValue = (baseline?.originalBv ?: solved?.originalBv)?.let(profile::formatBv) ?: "--"
+                val unchangedValue = (baseline?.unchangedFailureBv ?: solved?.unchangedFailureBv)?.let(profile::formatBv) ?: "--"
+                val recoveredValue = recovered?.let(profile::formatBv) ?: "--"
+                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val flat = delta != null && kotlin.math.abs(delta) <= 0.005
+                    Text(
+                        text = when {
+                            delta == null -> "补救对照 · BV"
+                            flat -> "补救收益：无明显 BV 变化"
+                            else -> "补救收益 " + profile.formatDeltaBv(delta)
+                        },
+                        style = MaterialTheme.typography.titleLarge.merge(TabularNumStyle),
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            delta == null || flat -> Rink.ink
+                            delta > 0 -> Rink.mint
+                            else -> Rink.rose
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (recoveryBody != null) {
+                        TextButton(
+                            onClick = { showHistory = true },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(2.dp),
+                        ) {
+                            Text(
+                                "已完成 ${recoveryBody.completedPrefix.size} 项 · 查看情景记录",
+                                style = MaterialTheme.typography.labelMedium, color = Rink.ice,
+                            )
+                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = Rink.ice)
+                        }
                     }
                 }
-            }
-
-            if (evaluating) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp)
-                    Text("正在更新预案分值…", style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider(color = Rink.secondary.copy(alpha = .3f))
+                val fontScale = LocalDensity.current.fontScale
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    if (stackRecoveryMetrics(maxWidth.value, fontScale)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            RecoveryMetricRow(originalLabel, originalValue, Rink.ink)
+                            RecoveryMetricRow("失误照旧", unchangedValue, Rink.amber)
+                            RecoveryMetricRow("预案补救", recoveredValue, Rink.ice)
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MetricCol(originalLabel, originalValue, Rink.ink)
+                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(16.dp), tint = Rink.secondary)
+                            MetricCol("失误照旧", unchangedValue, Rink.amber)
+                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(16.dp), tint = Rink.secondary)
+                            MetricCol("预案补救", recoveredValue, Rink.ice)
+                        }
+                    }
+                }
+                if (currentEvaluation?.isPositionEstimate() == true) {
+                    Text("后半按位置试算，填写开始时间可核对加成。", style = MaterialTheme.typography.bodySmall, color = Rink.amber)
+                }
+                if (evaluating) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp, color = Rink.ice)
+                        Text("正在更新预案分值…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (currentEvaluation?.scoreComplete == false) {
+                    Text("分值尚不完整，不显示补救收益。", style = MaterialTheme.typography.bodySmall, color = Rink.amber)
+                }
+                if (baseline != null) {
+                    Text(
+                        if (currentEvaluation != null && !baseline.matches(currentEvaluation))
+                            "历史基线与当前计分口径不同，不比较收益。"
+                        else "前两项为历史基线，补救分按当前编排计算。",
+                        style = MaterialTheme.typography.bodySmall, color = Rink.secondary,
+                    )
+                } else if (recoveryBody != null && solved == null) {
+                    Text("未保存可核对的历史基线，仅展示当前补救分值。",
+                        style = MaterialTheme.typography.bodySmall, color = Rink.secondary)
                 }
             }
-            if (evaluation?.scoreComplete == false || (evaluation == null && solved?.evaluation?.scoreComplete == false)) {
-                Text("分值尚不完整，不显示补救收益。", style = MaterialTheme.typography.bodySmall, color = ext.amber)
-            }
+        }
 
-            if (recoveryBody?.recoveryBaseline != null) {
-                val baseline = recoveryBody.recoveryBaseline
-                val current = evaluation ?: solved?.evaluation
-                Text(if (current != null && !baseline.matches(current)) "历史基线与当前计分口径不同，不比较收益。" else "基线来自本次失误情景的历史求解；补救分以当前计算为准。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (recoveryBody != null && solved == null) {
-                Text("未保存可核对的历史基线，仅展示当前补救分值。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (recoveryBody != null) {
-                TextButton(onClick = { showHistory = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                    Text("已完成 ${recoveryBody.completedPrefix.size} 项 · 查看情景记录", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-
-            // One-line actionable instruction strip
-            if (description.isNotBlank() || hasMainPlan) {
-                Surface(
-                    onClick = onSwitchScenario,
-                    shape = RoundedCornerShape(10.dp),
-                    color = ext.iceAccentSoft,
+        if (description.isNotBlank() || hasMainPlan) {
+            Surface(onClick = onSwitchScenario, shape = RoundedCornerShape(12.dp), color = ext.iceAccentSoft) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Outlined.Bolt, null, Modifier.size(15.dp), tint = ext.iceAccent)
-                        Text(
-                            text = description.ifBlank { "点击选择失误位置，自动计算最优补救方案" },
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Icon(Icons.AutoMirrored.Outlined.AltRoute, null, Modifier.size(20.dp), tint = ext.iceAccent)
+                    Text(
+                        text = description.ifBlank { "选择失误位置，计算补救方案" },
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(Icons.Outlined.ChevronRight, "选择失误情景", Modifier.size(18.dp), tint = ext.iceAccent)
                 }
             }
         }
@@ -933,8 +926,8 @@ private fun RecoveryMetricRow(label: String, value: String, color: Color) {
 @Composable
 private fun MetricCol(label: String, value: String, color: Color) {
     Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle), fontWeight = FontWeight.SemiBold, color = color)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Rink.secondary)
+        Text(value, style = MaterialTheme.typography.headlineMedium.merge(TabularNumStyle), fontWeight = FontWeight.Bold, color = color)
     }
 }
 
@@ -964,71 +957,35 @@ private fun PhysicalBonusDividerRow(
     modifier: Modifier = Modifier,
 ) {
     val ext = SkatingThemeTokens.colors
-    val elevation by animateDpAsState(if (isDragging) 6.dp else 0.dp, label = "lineElev")
-    val scale by animateFloatAsState(if (isDragging) 1.02f else 1f, label = "lineScale")
-
-    Row(
-        modifier = modifier
-            .height(34.dp)
-            .scale(scale)
+    val elevation by animateDpAsState(if (isDragging) 5.dp else 0.dp, tween(120), label = "lineLift")
+    Surface(
+        modifier = modifier.heightIn(min = 48.dp)
             .semantics { contentDescription = "$caption，按住可上下拖动" },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        color = ext.iceAccentSoft,
+        shadowElevation = elevation,
     ) {
-        Box(
-            Modifier
-                .weight(1f)
-                .height(if (isDragging) 2.5.dp else 1.5.dp)
-                .background(ext.iceDivider.copy(alpha = if (isDragging) 1f else 0.65f), RoundedCornerShape(999.dp))
-        )
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = if (isDragging) ext.iceAccent else ext.iceAccentSoft,
-            border = BorderStroke(1.dp, ext.iceDivider.copy(alpha = 0.55f)),
-            shadowElevation = elevation,
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    Icons.Outlined.AcUnit,
-                    contentDescription = null,
-                    modifier = Modifier.size(13.dp),
-                    tint = if (isDragging) Color.White else ext.iceAccent,
-                )
-                Text(
-                    text = caption,
-                    style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isDragging) Color.White else ext.iceAccent,
-                )
-                Icon(
-                    Icons.Outlined.UnfoldMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(13.dp),
-                    tint = if (isDragging) Color.White.copy(alpha = 0.9f) else ext.iceAccent.copy(alpha = 0.8f),
-                )
-            }
+            Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp), tint = ext.iceAccent)
+            Text(
+                text = caption, modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
+                color = ext.iceAccent,
+            )
+            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(20.dp), tint = ext.iceAccent)
         }
-        Box(
-            Modifier
-                .weight(1f)
-                .height(if (isDragging) 2.5.dp else 1.5.dp)
-                .background(ext.iceDivider.copy(alpha = if (isDragging) 1f else 0.65f), RoundedCornerShape(999.dp))
-        )
     }
 }
 
-/**
- * Ultra-compact single-line PPC jump card (~54dp tall, 44dp when frozen in recovery) so
- * all 6-7 jumps + the 1.1x divider fit cleanly on ONE phone screen with silky drag-and-drop!
- */
 @Composable
 private fun CompactJumpRow(
     element: PlanElement,
     index: Int,
+    last: Boolean,
+    phase: String?,
     profile: RuleProfile,
     score: ElementScore?,
     timed: Boolean,
@@ -1044,25 +1001,23 @@ private fun CompactJumpRow(
     dragHandleModifier: Modifier,
 ) {
     val ext = SkatingThemeTokens.colors
-    val elevation by animateDpAsState(if (isDragging) 8.dp else 0.dp, label = "rowElev")
-    val scale by animateFloatAsState(if (isDragging) 1.015f else 1f, label = "rowScale")
+    val elevation by animateDpAsState(if (isDragging) 6.dp else 0.dp, tween(110), label = "rowElev")
+    val scale by animateFloatAsState(if (isDragging) 1.012f else 1f, tween(110), label = "rowScale")
 
     val bgColor = when {
         isDragging -> MaterialTheme.colorScheme.surface
-        frozen && isFailedRow -> ext.amberSoft.copy(alpha = 0.65f)
+        frozen && isFailedRow -> ext.amberSoft
         frozen -> ext.frozenBg
-        isChangedRow -> ext.iceAccentSoft.copy(alpha = 0.5f)
+        isChangedRow -> ext.iceAccentSoft
         else -> MaterialTheme.colorScheme.surface
     }
-    val borderColor = when {
-        isDragging -> ext.iceAccent
+    val railColor = when {
         hasViolation -> ext.rose
         isFailedRow -> ext.amber
-        isChangedRow -> ext.iceAccent.copy(alpha = 0.7f)
-        frozen -> ext.frozenBorder
-        showBonus -> ext.iceAccent.copy(alpha = 0.32f)
-        else -> ext.cardBorder
+        frozen -> ext.validGreen
+        else -> ext.iceAccent
     }
+    val timeWidth = 49.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
 
     // Compute row BV (authoritative or optimistic while dragging)
     val baseBv = score?.baseValue ?: profile.previewBv(element.jumps)
@@ -1083,93 +1038,85 @@ private fun CompactJumpRow(
     }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .scale(scale)
-            .heightIn(min = if (frozen) 44.dp else 54.dp)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().scale(scale),
+        shape = RoundedCornerShape(
+            topStart = if (index == 0) 14.dp else 0.dp,
+            topEnd = if (index == 0) 14.dp else 0.dp,
+            bottomStart = if (last) 14.dp else 0.dp,
+            bottomEnd = if (last) 14.dp else 0.dp,
+        ),
         color = bgColor,
-        border = BorderStroke(if (isDragging || isChangedRow || isFailedRow) 1.4.dp else 1.dp, borderColor),
+        border = if (isDragging) BorderStroke(2.dp, ext.iceAccent) else null,
         shadowElevation = elevation,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().heightIn(min = 58.dp)
+                .bladeEdge(timeWidth, railColor, bgColor, element.jumps.size > 1, frozen, index == 0, last)
+                .then(if (onClick != null) Modifier.clickable(onClickLabel = "编辑跳跃", onClick = onClick) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Left index badge
-            Text(
-                text = String.format(java.util.Locale.ROOT, "%02d", index + 1),
-                modifier = Modifier.width(22.dp),
-                style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
-                color = when {
-                    isFailedRow -> ext.amber
-                    showBonus -> ext.iceAccent
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-
-            // Jump code + micro tags
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
+            Column(Modifier.width(timeWidth), horizontalAlignment = Alignment.End) {
                 Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    JumpCodeDisplay(element = element, muted = frozen && !isFailedRow)
-                    if (showBonus) {
-                        StatusPill(
-                            text = "×$bonusMult",
-                            containerColor = ext.iceAccentSoft,
-                            contentColor = ext.iceAccent,
-                        )
-                    } else if (overBonusCap) {
-                        StatusPill(
-                            text = "超上限",
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (score?.repPenaltyApplied == true) {
-                        StatusPill(
-                            text = "+REP",
-                            containerColor = ext.amberSoft,
-                            contentColor = ext.amber,
-                        )
-                    }
-                    if (isFailedRow) {
-                        StatusPill(
-                            text = "失误点",
-                            containerColor = ext.amberSoft,
-                            contentColor = ext.amber,
-                        )
-                    } else if (isChangedRow) {
-                        StatusPill(
-                            text = "补救",
-                            containerColor = ext.iceAccentSoft,
-                            contentColor = ext.iceAccent,
-                        )
-                    }
-                }
-                if (breakdownText != null && !frozen) {
                     Text(
-                        text = breakdownText,
+                        String.format(java.util.Locale.ROOT, "%02d", index + 1),
                         style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                    )
+                    if (phase != null) Text(
+                        phase, style = MaterialTheme.typography.labelSmall,
+                        color = if (showBonus) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Text(
+                    planClock(element.plannedStartSeconds),
+                    style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.End,
+                )
             }
-
-            // Right-aligned BV value
+            Spacer(Modifier.width(31.dp))
+            Column(Modifier.weight(1f).padding(top = 5.dp, bottom = 5.dp, end = 3.dp)) {
+                JumpCodeDisplay(element = element, muted = frozen && !isFailedRow)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (isFailedRow) {
+                        StatusPill("失误点", ext.amberSoft, ext.amber)
+                    } else if (isChangedRow) {
+                        StatusPill("补救", ext.iceAccentSoft, ext.iceAccent)
+                    }
+                    if (frozen) Text("已完成", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (hasViolation) StatusPill("待调整", ext.roseSoft, ext.rose)
+                    if (score?.repPenaltyApplied == true) StatusPill("+REP", ext.amberSoft, ext.amber)
+                    if (showBonus) {
+                        StatusPill("×$bonusMult", ext.iceAccentSoft, ext.iceAccent)
+                    } else if (overBonusCap) {
+                        StatusPill("超上限", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!frozen && element.jumps.size > 1) {
+                        Text(
+                            if (element.type.equals("SEQUENCE", ignoreCase = true)) "连续跳" else "连跳",
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            style = MaterialTheme.typography.labelMedium, color = ext.iceAccent,
+                        )
+                    }
+                    if (breakdownText != null && !frozen) {
+                        Text(
+                            text = breakdownText, modifier = Modifier.align(Alignment.CenterVertically),
+                            style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             Text(
                 text = evaluatedBv?.let(profile::formatBv) ?: "--",
-                style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle),
+                style = MaterialTheme.typography.titleLarge.merge(TabularNumStyle),
                 fontWeight = FontWeight.Bold,
                 color = when {
                     hasViolation -> ext.rose
@@ -1179,28 +1126,18 @@ private fun CompactJumpRow(
                 },
                 textDecoration = if (hasViolation && evaluatedBv == 0.0) TextDecoration.LineThrough else TextDecoration.None,
             )
-
-            // Drag handle OR Lock indicator (44dp instant drag hitbox, strictly isolated from click!)
             if (frozen) {
-                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Outlined.Lock,
-                        contentDescription = "已完成锁定",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                    )
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Lock, "已完成锁定", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 Box(
-                    modifier = dragHandleModifier
-                        .size(44.dp)
+                    modifier = dragHandleModifier.size(48.dp)
                         .semantics { contentDescription = "拖动调整第${index + 1}跳顺序" },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.Outlined.DragHandle,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
+                        Icons.Outlined.DragIndicator, null, Modifier.size(22.dp),
                         tint = if (isDragging) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -1242,27 +1179,15 @@ private fun EmptyProgramPanel(
     onAddJump: () -> Unit,
     onSolveRecovery: () -> Unit,
 ) {
-    val ext = SkatingThemeTokens.colors
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = ext.iceAccentSoft,
-            modifier = Modifier.size(56.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    if (recovery) Icons.Outlined.HealthAndSafety else Icons.Outlined.ViewAgenda,
-                    null,
-                    Modifier.size(28.dp),
-                    tint = ext.iceAccent,
-                )
-            }
+        if (recovery) {
+            RinkBoard { SpiralArt(Modifier.align(Alignment.Center).size(165.dp, 96.dp)) }
+            Spacer(Modifier.height(14.dp))
         }
-        Spacer(Modifier.height(14.dp))
         Text(
             text = if (recovery) "尚未生成失误预案" else "还没有编排内容",
             style = MaterialTheme.typography.titleLarge,
@@ -1279,16 +1204,19 @@ private fun EmptyProgramPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             if (recovery && hasMainPlan) {
                 Button(onClick = onSolveRecovery, shape = RoundedCornerShape(12.dp)) {
                     Text("自动计算默认预案")
                 }
             } else {
-                Button(onClick = onGoPrepare, shape = RoundedCornerShape(12.dp)) {
+                Button(onClick = onGoPrepare, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp), shape = RoundedCornerShape(12.dp)) {
                     Text("去准备生成")
                 }
-                OutlinedButton(onClick = onAddJump, shape = RoundedCornerShape(12.dp)) {
+                OutlinedButton(onClick = onAddJump, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp), shape = RoundedCornerShape(12.dp)) {
                     Text("手动添加第一跳")
                 }
             }
@@ -1442,10 +1370,17 @@ private fun LocalRecoveryActions(state: CoachUiState, vm: CoachViewModel) {
     var show by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<RecoveryDraft?>(null) }
     val active = state.recoveryMode && state.recoveryDraftId != null
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { show = true }, modifier = Modifier.weight(1f),
+    val ext = SkatingThemeTokens.colors
+    val noticeColor = if (active) ext.amber else ext.iceAccent
+    Row(
+        Modifier.fillMaxWidth().background(if (active) ext.amberSoft else ext.iceAccentSoft, RoundedCornerShape(10.dp))
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = { show = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            colors = ButtonDefaults.textButtonColors(contentColor = noticeColor),
             contentPadding = PaddingValues(0.dp), enabled = state.busy == null) {
-            Icon(Icons.Outlined.Save, null, Modifier.size(16.dp))
+            Icon(if (active) Icons.Outlined.CloudOff else Icons.Outlined.History, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(if (active) "本机预案草稿 · 待同步" else "本机预案草稿 · ${state.localRecoveries.size} 份")
         }

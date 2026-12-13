@@ -57,6 +57,7 @@ try {
       await ui.tap('连接',{last:true});
     }
     await ui.waitFor('切换规则',60000);
+    await ui.waitFor('花滑编排台');
     await ui.waitFor('可用单跳');
     assert((await api('/catalog/jumps')).length>=20);
   });
@@ -93,6 +94,10 @@ try {
     await ui.tap('保存方案');
     mainPlan=await awaitPlan(p=>p.id===mainPlan.id && p.revision>reordered.revision);
     assert.deepEqual(actionRows(mainPlan),original);
+    const board=await ui.waitFor('9.23');
+    for(const expected of ['3S+2T','2A','0:20','2:30','前半','后半','×1.1','9.23']) {
+      assert(board.some(n=>n.text===expected),'Missing restored timeline label '+expected);
+    }
     await ui.capture('reorder-restored');
   });
   await check('create a recovery, preserve actual frozen prefix, save to backend',async()=>{
@@ -111,6 +116,7 @@ try {
   });
   await check('reopen saved recovery with lock and historical BV labels',async()=>{
     await ui.tap('准备');
+    await ui.tap('查看已保存方案');
     await ui.scrollTo(recoveryPlan.title);
     await ui.tap(recoveryPlan.title);
     await ui.waitFor('已完成锁定');
@@ -175,6 +181,7 @@ try {
       const nodes = await ui.waitFor(pending);
       assert(nodes.some(n=>n.label==='已完成锁定'));
       assert(!nodes.some(n=>n.label==='拖动调整第1跳顺序'));
+      assert(nodes.some(n=>n.text==='2:42'),'Restored timeline must show the edited 162s');
       assert(nodes.some(n=>n.text==='原计划'));
       assert(nodes.some(n=>n.text==='失误照旧'));
       for(const value of [mergedPlan.body.recoveryBaseline.originalBv,mergedPlan.body.recoveryBaseline.unchangedFailureBv]) {
