@@ -62,6 +62,8 @@ jobs:
           packages: 'platforms;android-36 build-tools;36.0.0'
       - run: sdkmanager --list_installed
       - working-directory: android
+        env:
+          SKATING_CI_CENTRAL_MIRROR: '1'
         run: bash gradlew --no-daemon testDebugUnitTest assembleDebug
       - name: Prepare debug review bundle
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
