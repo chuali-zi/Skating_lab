@@ -32,9 +32,9 @@ async function editRow(label,code,time) {
   await ui.tap(label);
   await ui.waitFor('编辑第');
   await ui.fill(0,1,code);
-  await ui.scrollTo('高级 · 合乐时间点（可选）');
-  await ui.tap('高级 · 合乐时间点（可选）');
-  // The advanced field may initially be just below the visible scroll area.
+  await ui.scrollTo('起跳时间');
+  await ui.tap('起跳时间');
+  // The seconds field may initially be just below the visible scroll area.
   await ui.scrollTo('合乐参考秒数').catch(()=>{});
   await ui.fill(1,2,String(time));
   await ui.tap('确认更新');
@@ -48,13 +48,19 @@ try {
   await check('native login and live backend catalogue',async()=>{
     // A clean Actions install must actually reach the login button. A splash screen
     // or system window with zero app nodes is never evidence of an authenticated app.
-    const initial=process.env.GITHUB_ACTIONS==='true' ? await ui.waitFor('连接服务',60000) : await ui.read();
-    if(initial.some(n=>n.text==='连接服务')) {
-      await ui.tap('连接服务');
+    const initial=process.env.GITHUB_ACTIONS==='true' ? await ui.waitFor('登录并开始',60000) : await ui.read();
+    const welcome=initial.some(n=>n.text==='登录并开始');
+    if(welcome || initial.some(n=>n.text==='连接服务')) {
+      if(welcome) await ui.capture('welcome');
+      await ui.tap(welcome ? '登录并开始' : '连接服务');
       // The test emulator uses the displayed default localhost address, and no credential.
-      await ui.waitFor('连接 Skating Lab 服务');
+      await ui.waitFor('登录编排台');
+      await ui.waitFor('本机练习账号');
+      await ui.capture('login');
+      await ui.tap('连接设置');
       await ui.waitFor('http://127.0.0.1:8080');
-      await ui.tap('连接',{last:true});
+      await ui.tap('连接设置');
+      await ui.tap('登录',{last:true});
     }
     await ui.waitFor('切换规则',60000);
     await ui.waitFor('花滑编排台');
@@ -63,6 +69,8 @@ try {
   });
   await check('edit and persist two timed jump rows with identities',async()=>{
     await ui.tap('空白编写');
+    await ui.waitFor('新的编排');
+    await ui.capture('blank');
     await ui.tap('新的编排');
     await ui.waitFor('修改方案名称');
     await ui.fill(0,1,testName);
@@ -131,9 +139,8 @@ try {
     assert.deepEqual(actionRows(await api('/plans/'+mainPlan.id)),actionRows(mainPlan));
   });
   await check('create a recovery, preserve actual frozen prefix, save to backend',async()=>{
-    // Both the segmented control and the bottom action have the same label;
-    // choose the bottom shortcut in the current main plan.
-    await ui.tap('失误预案',{last:true});
+    // Trigger a new missed-combination exercise from the current main plan.
+    await ui.tap('演练失误');
     await ui.waitFor('已完成锁定',60000);
     await ui.waitFor('保存预案');
     await ui.tap('保存预案');
@@ -148,6 +155,7 @@ try {
     await ui.tap('准备');
     await ui.tap('查看已保存方案');
     await ui.scrollTo(recoveryPlan.title);
+    await ui.capture('history');
     await ui.tap(recoveryPlan.title);
     await ui.waitFor('已完成锁定');
     await ui.waitFor('保存预案');
@@ -190,20 +198,20 @@ try {
   await check('offline recovery survives process death, logout and exact save acknowledgement',async()=>{
     const app='com.skatingcoach.android';
     const pending='本机预案草稿 · 待同步';
-    const openApp = async () => {
+    const openApp = async (entry = '连接服务') => {
       const pid = ui.adb('shell','pidof',app).trim();
       assert.match(pid,/^\d+$/);
       ui.adb('shell','am','force-stop',app);
       ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
-      await ui.waitFor('连接服务');
+      await ui.waitFor(entry);
       const next = ui.adb('shell','pidof',app).trim();
       assert.match(next,/^\d+$/);
       assert.notEqual(next,pid,'A new process must start');
     };
     const connect = async () => {
       await ui.tap('连接服务');
-      await ui.waitFor('连接 Skating Lab 服务');
-      await ui.tap('连接',{last:true});
+      await ui.waitFor('登录编排台');
+      await ui.tap('登录',{last:true});
       await ui.waitFor('切换规则');
       await ui.waitFor(pending);
     };
@@ -230,8 +238,8 @@ try {
       assert(resumed.some(n=>n.text==='2:42') && resumed.some(n=>n.label==='已完成锁定'));
       await ui.tap('02');
       await ui.waitFor('编辑第');
-      await ui.scrollTo('高级 · 合乐时间点（可选）');
-      await ui.tap('高级 · 合乐时间点（可选）');
+      await ui.scrollTo('起跳时间');
+      await ui.tap('起跳时间');
       await ui.scrollTo('合乐参考秒数');
       const fields=(await ui.read()).filter(n=>n.type.endsWith('EditText'));
       assert(fields.some(n=>n.text==='162'),'Expected actual 162s field after restart');
@@ -258,8 +266,14 @@ try {
       assert.equal(untouched.body.elements[1].plannedStartSeconds,160);
       await ui.tap('档案');
       await ui.tap('退出账号');
+      await ui.waitFor('登录并开始');
+      await ui.waitFor('离线编辑');
+      await ui.tap('离线编辑');
       await ui.waitFor('可用单跳');
-      await openApp();
+      await openApp('登录并开始');
+      const welcome=await ui.waitFor('离线编辑');
+      assert(!welcome.some(n=>n.text.includes(testName) || n.text.includes('本机预案草稿')));
+      await ui.tap('离线编辑');
       const loggedOut=await ui.waitFor('可用单跳');
       assert(!loggedOut.some(n=>n.text.includes(testName) || n.text.includes('本机预案草稿')));
       await ui.tap('编排');
@@ -313,11 +327,12 @@ try {
       s.plan=await response.json();
     }
     await ui.tap('连接服务');
-    await ui.waitFor('连接 Skating Lab 服务');
-    await ui.tap('连接',{last:true});
+    await ui.waitFor('登录编排台');
+    await ui.tap('登录',{last:true});
     await ui.waitFor('切换规则');
     for(const s of scenarios) {
       await ui.tap('准备');
+      await ui.tap('查看已保存方案');
       await ui.scrollTo(s.plan.title);
       await ui.tap(s.plan.title);
       await ui.waitFor('+REP');

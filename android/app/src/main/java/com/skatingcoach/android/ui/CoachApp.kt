@@ -43,10 +43,12 @@ fun CoachApp(vm: CoachViewModel) {
 private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
     val ext = SkatingThemeTokens.colors
     var showConnection by rememberSaveable { mutableStateOf(false) }
+    var offlineStart by rememberSaveable { mutableStateOf(false) }
+    val welcome = !offlineStart && state.showWelcome()
     var showRulePicker by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
-    // Hide Bottom NavigationBar whenever IME (soft keyboard) is open -> ZERO occlusion bug!
+    // Hide navigation while the keyboard owns the bottom inset.
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
@@ -74,17 +76,17 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Surface(color = MaterialTheme.colorScheme.surface) {
+            if (!welcome) Surface(color = MaterialTheme.colorScheme.surface) {
                 Row(
                     Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp)
                         .heightIn(min = 50.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.IceSkating, null, Modifier.size(25.dp), tint = ext.iceAccent)
+                    BladeMark(Modifier.size(28.dp))
                     val compact = density.fontScale > 1.15f
                     Text(
-                        "Skating Lab", modifier = Modifier.weight(1f),
+                        "花滑编排台", modifier = Modifier.weight(1f),
                         style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
@@ -118,7 +120,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
         },
         bottomBar = {
             AnimatedVisibility(
-                visible = !imeVisible,
+                visible = !imeVisible && !welcome,
                 enter = slideInVertically { it } + fadeIn(),
                 exit = slideOutVertically { it } + fadeOut(),
             ) {
@@ -135,7 +137,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Box(
-                                    Modifier.width(34.dp).height(3.dp)
+                                    Modifier.width(22.dp).height(3.dp)
                                         .background(if (selected) color else ext.navBarBg, RoundedCornerShape(8.dp)),
                                 )
                                 Icon(
@@ -162,7 +164,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
         },
         snackbarHost = {
             // A previous edit's notice must not eat a second tap on undo, add or save.
-            val hasActionRow = state.destination == Destination.PLAN || state.destination == Destination.PREPARE
+            val hasActionRow = !welcome && (state.destination == Destination.PLAN || state.destination == Destination.PREPARE)
             SnackbarHost(snackbar, Modifier.padding(bottom = if (hasActionRow) 64.dp else 0.dp))
         },
     ) { padding ->
@@ -172,7 +174,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                 .padding(padding)
                 .imePadding(),
         ) {
-            // Compact clean loading strip
+            // Keep network activity out of the controls.
             if (state.busy != null) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.5.dp),
@@ -224,7 +226,13 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 DestinationFrame(state.destination) {
                     when (state.destination) {
-                        Destination.PREPARE -> PrepareScreen(
+                        Destination.PREPARE -> if (welcome) {
+                            WelcomePage(
+                                onConnect = { showConnection = true },
+                                onOffline = { offlineStart = true },
+                                enabled = state.busy == null,
+                            )
+                        } else PrepareScreen(
                             state = state,
                             vm = vm,
                             onConnect = { showConnection = true },

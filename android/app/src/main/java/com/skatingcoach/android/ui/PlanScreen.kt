@@ -202,7 +202,7 @@ internal fun PlanScreen(
                         )
                     }
 
-                    if (recovery) {
+                    if (recovery && rows.isNotEmpty()) {
                         RecoveryTelemetryBar(
                             profile = profile,
                             solved = state.solvedRecovery,
@@ -214,7 +214,7 @@ internal fun PlanScreen(
                             hasMainPlan = state.draft.elements.isNotEmpty(),
                             onSwitchScenario = { continuationScenario = false; showScenarioSheet = true },
                         )
-                    } else {
+                    } else if (!recovery) {
                         MainTelemetryBar(
                             title = state.draft.title,
                             profile = profile,
@@ -237,10 +237,12 @@ internal fun PlanScreen(
                     recovery = recovery,
                     hasMainPlan = state.draft.elements.isNotEmpty(),
                     onGoPrepare = { vm.destination(Destination.PREPARE) },
-                    onAddJump = { vm.addElement(listOf("3Lz", "3T"), "COMBINATION") },
+                    onAddJump = { vm.addElement(it) },
                     onSolveRecovery = {
                         if (state.connected) vm.solveRecovery() else showScenarioSheet = true
                     },
+                    onChooseScenario = { continuationScenario = false; showScenarioSheet = true },
+                    onMain = { vm.showRecovery(false) },
                 )
             }
             itemsIndexed(displayRows, key = { _, row -> row.stableKey }) { position, row ->
@@ -357,7 +359,7 @@ internal fun PlanScreen(
                     Text("添跳", style = MaterialTheme.typography.labelLarge)
                 }
 
-                if (!recovery) {
+                if (!recovery && rows.isNotEmpty()) {
                     // Undo icon button
                     OutlinedIconButton(
                         onClick = vm::undo,
@@ -379,9 +381,10 @@ internal fun PlanScreen(
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("失误预案", style = MaterialTheme.typography.labelLarge)
+                        Text(if (state.recoveryBody == null && state.localRecoveries.isEmpty()) "演练失误" else "查看预案",
+                            style = MaterialTheme.typography.labelLarge)
                     }
-                } else {
+                } else if (recovery && rows.isNotEmpty()) {
                     if (vm.canUndoRecoveryTime()) {
                         OutlinedIconButton(
                             onClick = vm::undoRecoveryTime, modifier = Modifier.size(48.dp),
@@ -429,7 +432,7 @@ internal fun PlanScreen(
         }
     }
 
-    // Tap-to-edit Jump BottomSheet (with collapsed "高级 · 合乐时间点")
+    // Exact entry remains available from both the sequence and clock.
     editingElement?.let { (idx, el) ->
         val frozen = recovery && idx < state.recoveryFrozenCount
         JumpEditBottomSheet(
@@ -639,26 +642,22 @@ private fun MainTelemetryBar(
         ?: activeCandidate?.zayakSummary?.takeIf { it.isNotBlank() }
         ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 后半计分以开始时间为准"
 
-    RinkBoard {
-        val compact = LocalDensity.current.fontScale > 1.15f
-        val artWidth = if (compact) 96.dp else 144.dp
-        SpiralArt(Modifier.align(Alignment.TopEnd).size(artWidth, 88.dp).padding(end = 4.dp))
-        Column {
-            Column(Modifier.padding(start = 16.dp, end = artWidth - 8.dp, bottom = 9.dp)) {
-                Row(
-                    Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "重命名", onClick = onRename),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = title.ifBlank { "我的编排" },
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(Icons.Outlined.Edit, "重命名", Modifier.size(15.dp), tint = Rink.ice)
-                }
+    Column(Modifier.fillMaxWidth()) {
+        ProgramCover {
+            Row(
+                Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "重命名", onClick = onRename),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(title.ifBlank { "我的编排" }, Modifier.weight(1f, fill = false),
+                    style = if (rows.isEmpty()) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Outlined.Edit, "重命名", Modifier.size(15.dp), tint = Rink.ice)
+            }
+            if (rows.isEmpty()) {
+                Text("点节目名修改", style = MaterialTheme.typography.bodySmall, color = Rink.secondary)
+                Spacer(Modifier.height(15.dp))
+            } else {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalArrangement = Arrangement.Center,
@@ -677,7 +676,6 @@ private fun MainTelemetryBar(
                     }
                     Text(
                         when {
-                            rows.isEmpty() -> "等待第一跳"
                             isEstimated -> "试算 BV"
                             displayBv == null -> "BV 待核"
                             else -> "BV"
@@ -690,35 +688,30 @@ private fun MainTelemetryBar(
                         strokeWidth = 2.dp, color = Rink.ice,
                     )
                 }
+                Spacer(Modifier.height(10.dp))
             }
-            if (rows.isNotEmpty()) {
-                val problem = violationsCount > 0
-                val checked = evaluation?.checksComplete == true && evaluation.scoreComplete && !evaluating
-                Row(
-                    Modifier.fillMaxWidth().background(Rink.inset)
-                        .then(if (problem) Modifier.heightIn(min = 48.dp).clickable(onClick = onShowChecks) else Modifier)
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        when {
-                            problem -> Icons.Outlined.ErrorOutline
-                            checked -> Icons.Outlined.CheckCircle
-                            else -> Icons.Outlined.Info
-                        }, null, Modifier.size(16.dp),
-                        tint = when {
-                            problem -> Rink.rose
-                            checked -> Rink.mint
-                            else -> Rink.ice
-                        },
-                    )
-                    Text(
-                        if (problem) "查看 $violationsCount 处待调整 · $zayakText" else zayakText,
-                        style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                        color = if (problem) Rink.rose else Rink.secondary,
-                    )
-                }
+        }
+        if (rows.isNotEmpty()) {
+            val ext = SkatingThemeTokens.colors
+            val problem = violationsCount > 0
+            val checked = evaluation?.checksComplete == true && evaluation.scoreComplete && !evaluating
+            Row(
+                Modifier.fillMaxWidth()
+                    .then(if (problem) Modifier.heightIn(min = 48.dp).clickable(onClick = onShowChecks) else Modifier)
+                    .padding(start = 4.dp, top = 9.dp, end = 3.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(when {
+                    problem -> Icons.Outlined.ErrorOutline
+                    checked -> Icons.Outlined.CheckCircle
+                    else -> Icons.Outlined.Info
+                }, null, Modifier.size(16.dp),
+                    tint = when { problem -> ext.rose; checked -> ext.validGreen; else -> ext.iceAccent })
+                Text(if (problem) "查看 $violationsCount 处待调整 · $zayakText" else zayakText,
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                    color = if (problem) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant)
+                if (problem) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(17.dp), tint = ext.rose)
             }
         }
     }
@@ -863,9 +856,10 @@ private fun RecoveryTelemetryBar(
                         text = when {
                             delta == null -> "补救对照 · BV"
                             flat -> "补救收益无明显变化"
-                            else -> "补救收益 " + profile.formatDeltaBv(delta)
+                            else -> "补救 " + profile.formatDeltaBv(delta)
                         },
-                        style = MaterialTheme.typography.titleLarge.merge(TabularNumStyle),
+                        style = (if (shortAction) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium)
+                            .merge(TabularNumStyle),
                         fontWeight = FontWeight.Bold,
                         color = when {
                             delta == null || flat -> Rink.ink
@@ -881,13 +875,12 @@ private fun RecoveryTelemetryBar(
                             contentPadding = PaddingValues(2.dp),
                         ) {
                             Text(
-                                if (shortAction) "已完成 ${recoveryBody.completedPrefix.size} 项"
-                                else "已完成 ${recoveryBody.completedPrefix.size} 项 · 查看情景记录",
+                                "已完成 ${recoveryBody.completedPrefix.size} 跳",
                                 style = MaterialTheme.typography.labelMedium, color = Rink.ice,
                             )
                             Icon(
                                 Icons.Outlined.ChevronRight,
-                                if (shortAction) "查看情景记录" else null,
+                                "查看情景记录",
                                 Modifier.size(16.dp), tint = Rink.ice,
                             )
                         }
@@ -932,7 +925,7 @@ private fun RecoveryTelemetryBar(
                         if (currentEvaluation != null && !baseline.matches(currentEvaluation))
                             "历史基线与当前计分口径不同，不比较收益。"
                         else if (currentEvaluation == null) "已保留历史基线，补救分待核。"
-                        else "前两项为历史基线，补救分为当前值。",
+                        else "原计划和照旧分已存档，补救分随编辑更新。",
                         style = MaterialTheme.typography.bodySmall, color = Rink.secondary,
                     )
                 } else if (recoveryBody != null && solved == null) {
@@ -943,7 +936,7 @@ private fun RecoveryTelemetryBar(
         }
 
         if (description.isNotBlank() || hasMainPlan) {
-            Surface(onClick = onSwitchScenario, shape = RoundedCornerShape(12.dp), color = ext.iceAccentSoft) {
+            Surface(onClick = onSwitchScenario, shape = RoundedCornerShape(12.dp), color = Color.Transparent) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -953,7 +946,7 @@ private fun RecoveryTelemetryBar(
                     Text(
                         text = description.ifBlank { "选择失误位置，计算补救方案" },
                         modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 3, overflow = TextOverflow.Ellipsis,
                     )
                     Icon(Icons.Outlined.ChevronRight, "选择失误情景", Modifier.size(18.dp), tint = ext.iceAccent)
@@ -1014,7 +1007,7 @@ private fun PhysicalBonusDividerRow(
     Surface(
         modifier = modifier.heightIn(min = 48.dp)
             .semantics { contentDescription = "$caption，按住可上下拖动" },
-        color = ext.iceAccentSoft,
+        color = if (isDragging) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceContainerLow,
         shadowElevation = elevation,
     ) {
         Row(
@@ -1022,7 +1015,7 @@ private fun PhysicalBonusDividerRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp), tint = ext.iceAccent)
+            Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp), tint = ext.iceAccent)
             Text(
                 text = caption, modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
@@ -1140,9 +1133,9 @@ private fun CompactJumpRow(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (isFailedRow) {
-                        StatusPill("失误点", ext.amberSoft, ext.amber)
+                        Text("失误点 · 已锁定", style = MaterialTheme.typography.labelMedium, color = ext.amber)
                     } else if (isChangedRow) {
-                        StatusPill("补救", ext.iceAccentSoft, ext.iceAccent)
+                        Text("补救", style = MaterialTheme.typography.labelMedium, color = ext.iceAccent)
                     }
                     if (frozen && !isFailedRow) {
                         Text("已完成", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1150,7 +1143,8 @@ private fun CompactJumpRow(
                     if (hasViolation) StatusPill("待调整", ext.roseSoft, ext.rose)
                     if (score?.repPenaltyApplied == true) StatusPill("+REP", ext.amberSoft, ext.amber)
                     if (showBonus) {
-                        StatusPill("×$bonusMult", ext.iceAccentSoft, ext.iceAccent)
+                        Text("×$bonusMult", style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
+                            color = ext.iceAccent, fontWeight = FontWeight.Bold)
                     } else if (overBonusCap) {
                         StatusPill("超上限", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -1232,50 +1226,53 @@ private fun EmptyProgramPanel(
     recovery: Boolean,
     hasMainPlan: Boolean,
     onGoPrepare: () -> Unit,
-    onAddJump: () -> Unit,
+    onAddJump: (List<String>) -> Unit,
     onSolveRecovery: () -> Unit,
+    onChooseScenario: () -> Unit,
+    onMain: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    val ext = SkatingThemeTokens.colors
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 8.dp)) {
         if (recovery) {
-            RinkBoard { SpiralArt(Modifier.align(Alignment.Center).size(165.dp, 96.dp)) }
+            Text(if (hasMainPlan) "如果连跳没接上" else "先排一组跳跃", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(if (hasMainPlan) "先演练分值最高的连跳漏接，或选一跳，记下实际完成的动作。"
+                else "回到主编排，添加跳跃后再来演练失误。", style = MaterialTheme.typography.bodyMedium, color = muted)
             Spacer(Modifier.height(14.dp))
-        }
-        Text(
-            text = if (recovery) "尚未生成失误预案" else "从第一跳开始",
-            style = MaterialTheme.typography.titleLarge,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (recovery) {
-                if (hasMainPlan) "自动针对最高 BV 连跳漏接计算最优补救，也可指定任意失误情景。"
-                else "先在主编排生成或添加跳跃，再一键演练失误补救。"
-            } else {
-                "去「准备」选出会做的跳跃，生成三档编排。也可以从一组 3Lz+3T 开始手动调整。"
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(16.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (recovery && hasMainPlan) {
-                Button(onClick = onSolveRecovery, shape = RoundedCornerShape(12.dp)) {
-                    Text("自动计算默认预案")
+            Button(onClick = if (hasMainPlan) onSolveRecovery else onMain, shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+                Text(if (hasMainPlan) "演练连跳漏接" else "回到主编排")
+            }
+            if (hasMainPlan) TextButton(onClick = onChooseScenario, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("自己选失误位置")
+            }
+        } else {
+            Text("第一跳怎么开场？", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(5.dp))
+            Text("选一组起跳，或点下方「添跳」自己输入。", style = MaterialTheme.typography.bodyMedium, color = muted)
+            Spacer(Modifier.height(12.dp))
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                Column {
+                    val examples = listOf(listOf("3Lz", "3T") to "勾手接后外点冰",
+                        listOf("2A") to "两周半", listOf("3S", "2T") to "后内结环接后外点冰")
+                    examples.forEachIndexed { i, (jumps, hint) ->
+                        if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 15.dp), color = ext.cardBorder)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp)
+                            .clickable(onClickLabel = "添加第一跳") { onAddJump(jumps) }.padding(horizontal = 15.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(jumps.joinToString("+"), style = MaterialTheme.typography.titleLarge.merge(TabularNumStyle),
+                                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(hint, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = muted)
+                            Icon(Icons.Outlined.Add, null, Modifier.size(21.dp), tint = ext.iceAccent)
+                        }
+                    }
                 }
-            } else {
-                Button(onClick = onGoPrepare, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp), shape = RoundedCornerShape(12.dp)) {
-                    Text("去准备生成")
-                }
-                OutlinedButton(onClick = onAddJump, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp), shape = RoundedCornerShape(12.dp)) {
-                    Text("手动添加第一跳")
-                }
+            }
+            TextButton(onClick = onGoPrepare, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(4.dp)) {
+                Text("按我的跳跃能力生成")
+                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp))
             }
         }
     }

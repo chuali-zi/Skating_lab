@@ -6,11 +6,24 @@ import com.skatingcoach.android.data.ElementScore
 import com.skatingcoach.android.data.PlanElement
 import com.skatingcoach.android.ui.*
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RinkPresentationTest {
+    @Test fun onlyAnEmptyGuestSessionShowsTheFirstRunScreen() {
+        val empty = CoachUiState()
+        assertTrue(empty.showWelcome())
+        assertFalse(empty.copy(connected = true).showWelcome())
+        assertFalse(empty.copy(accountScope = "synthetic-account").showWelcome())
+        assertFalse(empty.copy(destination = Destination.PLAN).showWelcome())
+        assertFalse(empty.copy(draft = empty.draft.copy(title = "月光")).showWelcome())
+        val first = PlanElement("jump", jumps = listOf("3Lz"), plannedStartSeconds = 12.0)
+        assertFalse(empty.copy(draft = empty.draft.copy(elements = listOf(first))).showWelcome())
+        assertFalse(empty.copy(recoveryBody = com.skatingcoach.android.data.PlanBody(elements = listOf(first))).showWelcome())
+    }
+
     @Test fun clockRetainsFractionsAndDoesNotInventTimes() {
         for (absent in listOf(null, Double.NaN, Double.POSITIVE_INFINITY, -1.0)) {
             assertEquals("待定", planClock(absent))
@@ -107,6 +120,9 @@ class RinkPresentationTest {
             contrast(scheme.outline, scheme.surface, 3f)
             listOf(ext.rev1, ext.rev2, ext.rev3, ext.rev4).forEach { contrast(it, scheme.surface) }
         }
+        // Grip marks stay visible in the opaque fallback and over the darkest rail.
+        contrast(Rink.board, Rink.ice)
+        contrast(Rink.board, Color(0xFF9DCFDA))
         for (background in listOf(Rink.board, Rink.inset)) {
             listOf(Rink.ink, Rink.secondary, Rink.ice, Rink.mint, Rink.amber, Rink.rose)
                 .forEach { contrast(it, background) }

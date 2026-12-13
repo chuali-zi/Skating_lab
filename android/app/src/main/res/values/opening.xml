@@ -1,0 +1,4 @@
+<resources>
+    <color name="opening_paper">#FFFFFF</color>
+    <bool name="light_system_bar">true</bool>
+</resources>

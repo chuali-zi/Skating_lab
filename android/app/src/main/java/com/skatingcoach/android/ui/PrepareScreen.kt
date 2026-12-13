@@ -15,10 +15,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -78,74 +78,49 @@ internal fun PrepareScreen(
     }
 
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
+    var history by rememberSaveable { mutableStateOf(false) }
+    if (history && state.plans.isNotEmpty()) {
+        androidx.activity.compose.BackHandler { history = false }
+        ProgramHistory(state.plans, onBack = { history = false }, onOpen = { plan ->
+            history = false
+            vm.openPlan(plan)
+        })
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            if (!state.connected) {
-                item(key = "offline-banner") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                            .background(ext.iceAccentSoft, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(Icons.Outlined.CloudOff, null, Modifier.size(20.dp), tint = ext.iceAccent)
-                        Column(Modifier.weight(1f)) {
-                            Text("离线草稿模式", style = MaterialTheme.typography.labelLarge, color = ext.iceAccent)
-                            Text("可先勾选动作，连接后核对分值。", style = MaterialTheme.typography.bodySmall)
-                        }
-                        TextButton(onClick = onConnect, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("连接", style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
-            }
             item(key = "rule-strip") {
-                RinkBoard(Modifier.padding(bottom = 10.dp)) {
-                    Column {
-                        Row(
-                            Modifier.fillMaxWidth().clickable(onClick = onOpenRulePicker)
-                                .padding(start = 16.dp, top = 10.dp, end = 6.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text("花滑编排台", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                                Text(
-                                    profile.displayName.ifBlank { profile.shortLabel },
-                                    style = MaterialTheme.typography.labelLarge, color = Rink.ice,
-                                )
-                                Text(
-                                    profile.summary.ifBlank { "${profile.maxElements} 跳 · 至多 ${profile.maxGroups} 连跳 · 后 ${profile.bonusLastElements} 跳 ×${profile.bonusMultiplier}" },
-                                    style = MaterialTheme.typography.bodySmall, color = Rink.secondary,
-                                )
-                            }
-                            SpiralArt(Modifier.size(115.dp, 80.dp))
-                        }
-                        if (state.plans.isNotEmpty()) {
-                            Row(
-                                Modifier.fillMaxWidth().background(Rink.inset)
-                                    .clickable {
-                                        // Saved header, plans, then the trailing inset.
-                                        val index = listState.layoutInfo.totalItemsCount - state.plans.size - 2
-                                        if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
-                                    }
-                                    .heightIn(min = 48.dp).padding(horizontal = 15.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Outlined.History, null, Modifier.size(19.dp), tint = Rink.ice)
-                                Text("查看已保存方案", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                                Text("${state.plans.size} 份", style = MaterialTheme.typography.labelMedium, color = Rink.secondary)
-                                Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp), tint = Rink.ice)
-                            }
-                        }
-                    }
+                ProgramCover(Modifier.clickable(onClickLabel = "查看节目规则", onClick = onOpenRulePicker)) {
+                    Spacer(Modifier.height(15.dp))
+                    Text(profile.segmentLabel.ifBlank { profile.displayName.ifBlank { profile.shortLabel } },
+                        style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(profile.summary.ifBlank {
+                        "${profile.maxElements} 跳 · 至多 ${profile.maxGroups} 连跳 · 后 ${profile.bonusLastElements} 跳 ×${profile.bonusMultiplier}"
+                    }.replace(" · 后", "\n后"), style = MaterialTheme.typography.bodySmall, color = Rink.secondary)
+                    Spacer(Modifier.height(15.dp))
                 }
+                if (!state.connected) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp), tint = ext.iceAccent)
+                        Text("离线草稿 · 连接后可核对分值", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else if (state.plans.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().clickable { history = true }.heightIn(min = 56.dp).padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.History, null, Modifier.size(20.dp), tint = ext.iceAccent)
+                        Text("查看已保存方案", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text("${state.plans.size} 份", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = ext.iceAccent)
+                    }
+                } else Spacer(Modifier.height(12.dp))
             }
 
             item(key = "singles-card") {
@@ -177,7 +152,7 @@ internal fun PrepareScreen(
                             }
                         }
                         Text(
-                            "选高周自动补选低周。取消整组会移除该组及更高周，单独取消只影响该跳。",
+                            "勾选时会带上低周跳。取消整组会移除高周跳，单独取消只影响这一跳。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -210,12 +185,11 @@ internal fun PrepareScreen(
                             val selectedInGroup = jumps.count { it.code in state.draft.selectedSingles }
                             val allSelected = jumps.isNotEmpty() && selectedInGroup == jumps.size
                             val expanded = expandedRev == rev
-                            val revColor = revolutionColor(rev)
 
                             HorizontalDivider(color = ext.cardBorder)
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (expanded) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent,
+                                color = Color.Transparent,
                             ) {
                                 Column(Modifier.fillMaxWidth()) {
                                     Row(
@@ -245,19 +219,15 @@ internal fun PrepareScreen(
                                                 .heightIn(min = 48.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Box(Modifier.size(7.dp).clip(CircleShape).background(revColor))
-                                            Spacer(Modifier.width(8.dp))
                                             Text(
                                                 "${rev}周跳",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.weight(1f),
                                             )
-                                            StatusPill(
-                                                text = "$selectedInGroup/${jumps.size}",
-                                                containerColor = if (selectedInGroup > 0) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
-                                                contentColor = if (selectedInGroup > 0) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                            Text("$selectedInGroup / ${jumps.size}",
+                                                style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
+                                                color = if (selectedInGroup > 0) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant)
                                             Spacer(Modifier.width(4.dp))
                                             Icon(
                                                 if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
@@ -546,65 +516,6 @@ internal fun PrepareScreen(
                 }
             }
 
-            if (state.plans.isNotEmpty()) {
-                item(key = "saved-header") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 2.dp, top = 8.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Outlined.History, null, Modifier.size(22.dp), tint = ext.iceAccent)
-                        Text("已保存方案", style = MaterialTheme.typography.headlineSmall)
-                        Text("${state.plans.size} 份", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                itemsIndexed(state.plans, key = { _, plan -> plan.id }) { index, plan ->
-                    val recovery = plan.kind == "RECOVERY"
-                    val top = if (index == 0) 16.dp else 0.dp
-                    val bottom = if (index == state.plans.lastIndex) 16.dp else 0.dp
-                    Surface(
-                        onClick = { vm.openPlan(plan) },
-                        shape = RoundedCornerShape(top, top, bottom, bottom),
-                        color = MaterialTheme.colorScheme.surface,
-                    ) {
-                        Column {
-                            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = ext.cardBorder)
-                            Row(
-                                Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 11.dp, bottom = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        StatusPill(
-                                            if (recovery) "预案" else "主方案",
-                                            if (recovery) ext.amberSoft else ext.iceAccentSoft,
-                                            if (recovery) ext.amber else ext.iceAccent,
-                                        )
-                                        Text(plan.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    val elements = plan.body.elements
-                                    if (elements.isNotEmpty()) {
-                                        Text(
-                                            elements.joinToString("  ·  ") { if (it.jumps.isEmpty()) "待定" else jumpNotation(it) },
-                                            style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
-                                            color = ext.iceAccent, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Text(
-                                        "${elements.size} 跳 · 版本 ${plan.revision}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Icon(Icons.Outlined.ChevronRight, "打开", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            }
-
             item { Spacer(Modifier.height(4.dp)) }
         }
 
@@ -619,23 +530,23 @@ internal fun PrepareScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(
+                Button(
                     onClick = vm::newPlan,
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp),
                 ) {
+                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text("空白编写", style = MaterialTheme.typography.labelLarge)
                 }
-                Button(
+                FilledTonalButton(
                     onClick = { if (state.connected) vm.recommend(false) else onConnect() },
                     enabled = state.busy == null,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    Icon(Icons.Outlined.IceSkating, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
                     val actionLabel = when {
                         !state.connected -> "连接服务以生成编排"
                         state.runId != null -> "继续查看编排"
@@ -664,8 +575,8 @@ private fun JumpChoice(jump: JumpOption, profile: RuleProfile, chosen: Boolean, 
         onCheckedChange = { onToggle() },
         modifier = modifier,
         shape = RoundedCornerShape(11.dp),
-        color = if (chosen) ext.iceAccentSoft else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(if (chosen) 2.dp else 1.dp, if (chosen) ext.iceAccent else ext.cardBorder),
+        color = if (chosen) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = if (chosen) BorderStroke(1.dp, ext.iceAccent) else null,
     ) {
         Column(Modifier.heightIn(min = 54.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -924,6 +835,53 @@ private fun ComboBuilderBottomSheet(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun ProgramHistory(plans: List<PlanView>, onBack: () -> Unit, onOpen: (PlanView) -> Unit) {
+    val ext = SkatingThemeTokens.colors
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 18.dp, top = 6.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "回到准备")
+            }
+            Text("已保存方案", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+            Text("${plans.size} 份", style = MaterialTheme.typography.labelLarge, color = muted)
+        }
+        LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
+            itemsIndexed(plans, key = { _, plan -> plan.id }) { _, plan ->
+                val recovery = plan.kind == "RECOVERY"
+                val rows = plan.body.elements
+                val color = if (recovery) ext.amber else ext.iceAccent
+                HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = ext.cardBorder)
+                Row(Modifier.fillMaxWidth().clickable(onClickLabel = "打开方案") { onOpen(plan) }
+                    .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Icon(if (recovery) Icons.Outlined.CallSplit else Icons.Outlined.IceSkating, null,
+                                Modifier.size(16.dp), tint = color)
+                            Text(if (recovery) "失误预案" else "主编排", color = color, style = MaterialTheme.typography.labelMedium)
+                            Text("${rows.size} 跳 · 版本 ${plan.revision}", color = muted, style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.weight(1f))
+                            Text(formatFriendlyDate(plan.updatedAt), color = muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text(plan.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (rows.isNotEmpty()) Text(
+                            rows.joinToString("   ·   ") { if (it.jumps.isEmpty()) "待定" else jumpNotation(it) },
+                            style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
+                            color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(19.dp), tint = muted)
                 }
             }
         }

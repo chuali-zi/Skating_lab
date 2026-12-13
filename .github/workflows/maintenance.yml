@@ -138,6 +138,14 @@ jobs:
           path: |
             tmp/ci-device/environment.txt
             tmp/ci-device/smoke-report.json
+            tmp/ci-device/welcome.png
+            tmp/ci-device/welcome.json
+            tmp/ci-device/login.png
+            tmp/ci-device/login.json
+            tmp/ci-device/blank.png
+            tmp/ci-device/blank.json
+            tmp/ci-device/history.png
+            tmp/ci-device/history.json
             tmp/ci-device/reorder-restored.png
             tmp/ci-device/jump-clock.png
             tmp/ci-device/jump-clock.json
