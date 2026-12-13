@@ -132,6 +132,32 @@ class KnowledgeMemoryIntegrationTest {
                 .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.code()).isEqualTo("MAIN_PLAN_REQUIRED"));
     }
 
+    @Test void staleRecoveryOrSourceCannotOverwriteRemoteAfterOfflineEdits() throws Exception {
+        var main = plans.create(alice, new PlanInput("Main", Kind.MAIN, mapper.readTree("""
+                {"elements":[{"id":"a","type":"COMBINATION","jumps":["3S","2T"]},
+                             {"id":"b","type":"SINGLE","jumps":["2A"],"plannedStartSeconds":160}]}
+                """), null));
+        var actual = new Element("a", ElementType.SINGLE, List.of("3S"));
+        var next = new Element("b", ElementType.SINGLE, List.of("2A"), new BigDecimal("160"));
+        var original = plans.recovery(alice, main.id(), new RecoveryInput(main.revision(), "Original",
+                List.of(actual), List.of(actual, next), null, null, "漏接")).plan();
+        ObjectNode offline = original.body().deepCopy();
+        ((ObjectNode) offline.path("elements").get(1)).put("plannedStartSeconds", 162);
+        var remote = plans.update(alice, original.id(), new PlanInput("Other device", Kind.RECOVERY,
+                original.body(), original.revision()));
+        assertThatThrownBy(() -> plans.update(alice, original.id(),
+                new PlanInput("Offline", Kind.RECOVERY, offline, original.revision())))
+                .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.code()).isEqualTo("STALE_VERSION"));
+        var changed = plans.update(alice, main.id(), new PlanInput("Changed", Kind.MAIN, main.body(), main.revision()));
+        offline.put("sourcePlanRevision", changed.revision());
+        assertThatThrownBy(() -> plans.update(alice, original.id(),
+                new PlanInput("Offline", Kind.RECOVERY, offline, remote.revision())))
+                .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.code()).isEqualTo("STALE_VERSION"));
+        var unchanged = plans.get(alice, original.id());
+        assertThat(unchanged.revision()).isEqualTo(remote.revision());
+        assertThat(unchanged.body().path("elements").get(1).path("plannedStartSeconds").asInt()).isEqualTo(160);
+    }
+
     @Test void savedRecoveryCanBeEditedWhenFrozenTimeHasTheSameValue() throws Exception {
         var main = plans.create(alice, new PlanInput("Main", Kind.MAIN, mapper.readTree("""
                 {"elements":[{"id":"first","type":"COMBINATION","jumps":["3S","2T"],"plannedStartSeconds":30}]}

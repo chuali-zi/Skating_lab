@@ -33,6 +33,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun CoachApp(vm: CoachViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
+    // Drop remembered editor fields, sheets and snackbars when the verified account changes.
+    key(state.accountScope) { ScopedCoachApp(vm, state) }
+}
+
+@Composable
+private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
     val ext = SkatingThemeTokens.colors
     var showConnection by rememberSaveable { mutableStateOf(false) }
     var showRulePicker by rememberSaveable { mutableStateOf(false) }

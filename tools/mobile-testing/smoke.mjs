@@ -8,7 +8,7 @@ const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
 const testName = 'MCP-'+Date.now();
 const report = { startedAt: new Date().toISOString(), testName, checks: [] };
-let token, mainPlan, recoveryPlan;
+let token, mainPlan, recoveryPlan, mergedPlan;
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function api(endpoint) {
   const response = await fetch(apiBase+endpoint,{headers:{Authorization:'Bearer '+token}});
@@ -146,7 +146,94 @@ try {
     const stillSaved = await api('/plans/'+manual.id);
     assert.equal(stillSaved.revision,manual.revision);
     assert.equal(stillSaved.body.elements[1].plannedStartSeconds,150);
+    mergedPlan = merged;
     await ui.capture('recovery-merged');
+  });
+  await check('offline recovery survives process death, logout and exact save acknowledgement',async()=>{
+    const app='com.skatingcoach.android';
+    const pending='本机预案草稿 · 待同步';
+    const openApp = async () => {
+      const pid = ui.adb('shell','pidof',app).trim();
+      assert.match(pid,/^\d+$/);
+      ui.adb('shell','am','force-stop',app);
+      ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+      await ui.waitFor('连接服务');
+      const next = ui.adb('shell','pidof',app).trim();
+      assert.match(next,/^\d+$/);
+      assert.notEqual(next,pid,'A new process must start');
+    };
+    const connect = async () => {
+      await ui.tap('连接服务');
+      await ui.waitFor('连接 Skating Lab 服务');
+      await ui.tap('连接',{last:true});
+      await ui.waitFor('切换规则');
+      await ui.waitFor(pending);
+    };
+    const verifyOffline = async () => {
+      const nodes = await ui.waitFor(pending);
+      assert(nodes.some(n=>n.label==='已完成锁定'));
+      assert(!nodes.some(n=>n.label==='拖动调整第1跳顺序'));
+      assert(nodes.some(n=>n.text==='原计划'));
+      assert(nodes.some(n=>n.text==='失误照旧'));
+      for(const value of [mergedPlan.body.recoveryBaseline.originalBv,mergedPlan.body.recoveryBaseline.unchangedFailureBv]) {
+        assert(nodes.some(n=>n.text===value.toFixed(2)), 'Missing historical BV '+value);
+      }
+      await ui.capture('recovery-offline-reopened');
+      await ui.tap('02');
+      await ui.waitFor('编辑第');
+      await ui.scrollTo('高级 · 合乐时间点（可选）');
+      await ui.tap('高级 · 合乐时间点（可选）');
+      await ui.scrollTo('合乐参考秒数');
+      const fields=(await ui.read()).filter(n=>n.type.endsWith('EditText'));
+      assert(fields.some(n=>n.text==='162'),'Expected actual 162s field after restart');
+      await ui.capture('recovery-offline-time');
+      ui.adb('shell','input','keyevent','KEYCODE_BACK');
+      await ui.waitFor(pending);
+    };
+    assert((process.env.ADB_SERIAL || 'emulator-5554').startsWith('emulator-'),'Offline smoke requires the disposable emulator');
+    const port = ui.adb('reverse','--list').match(/\btcp:8080\s+(tcp:\d+)\b/)?.[1];
+    assert(port,'Expected a loopback service reverse mapping');
+    ui.adb('reverse','--remove','tcp:8080');
+    try {
+      assert(!ui.adb('reverse','--list').includes('tcp:8080'));
+      await ui.tap('档案');
+      await ui.tap('离线编辑');
+      await ui.waitFor('连接服务');
+      await ui.waitFor('已完成锁定');
+      await editRow('02','2A',162);
+      await ui.waitFor(pending);
+      await openApp();
+      await verifyOffline();
+      const untouched=await api('/plans/'+mergedPlan.id);
+      assert.equal(untouched.revision,mergedPlan.revision);
+      assert.equal(untouched.body.elements[1].plannedStartSeconds,160);
+      await ui.tap('档案');
+      await ui.tap('退出账号');
+      await ui.waitFor('可用单跳');
+      await openApp();
+      const loggedOut=await ui.waitFor('可用单跳');
+      assert(!loggedOut.some(n=>n.text.includes(testName) || n.text.includes('本机预案草稿')));
+      await ui.tap('编排');
+      const guest=await ui.waitFor('保存方案');
+      assert(!guest.some(n=>n.text.includes('本机预案草稿') || n.label==='已完成锁定' || n.text.includes(testName)));
+    } finally {
+      ui.adb('reverse','tcp:8080',port);
+    }
+    await connect();
+    await ui.tap('保存预案');
+    const synced = await awaitPlan(p=>p.id===mergedPlan.id && p.revision>mergedPlan.revision);
+    assert.equal(synced.revision,mergedPlan.revision+1);
+    assert.deepEqual(actionRows(synced),actionRows(mergedPlan).map((e,i)=>i===1?{...e,plannedStartSeconds:162}:e));
+    for (const field of ['completedPrefix','recoveryBaseline','recoveryMergeBase','sourcePlanId','sourcePlanRevision','secondHalfStartIndex']) {
+      assert.deepEqual(synced.body[field],mergedPlan.body[field],field);
+    }
+    assert.equal((await api('/plans/'+recoveryPlan.id)).body.elements[1].plannedStartSeconds,150);
+    const saved = await ui.waitFor('保存预案');
+    assert(!saved.some(n=>n.text.includes('本机预案草稿')),'Acknowledged pending draft must be removed');
+    await ui.capture('recovery-synced');
+    await openApp();
+    const clean=await ui.waitFor('可用单跳');
+    assert(!clean.some(n=>n.text.includes('本机预案草稿')));
   });
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {

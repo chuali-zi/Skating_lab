@@ -81,6 +81,9 @@ data class CoachUiState(
     val error: String? = null,
     val notice: String? = null,
     val draft: LocalDraft = LocalDraft(),
+    val accountScope: String = GUEST_DRAFT,
+    val localRecoveries: List<RecoveryDraft> = emptyList(),
+    val recoveryDraftId: String? = null,
     val singlesRemovalUndo: SinglesRemovalUndo? = null,
     val catalog: List<JumpOption> = LocalSkatingReference.defaultJumps,
     val ruleProfiles: List<RuleProfile> = LocalSkatingReference.defaultRuleProfiles,
@@ -174,7 +177,7 @@ data class CoachUiState(
     internal fun recoveryAfterMainChange(next: LocalDraft): CoachUiState {
         val changes = recoveryMainChanges(draft, next)
         if (changes.isEmpty() || recoveryBody == null) return this
-        return if (recoveryManuallyEdited || recoverySaved != null) {
+        return if (recoveryManuallyEdited || recoverySaved != null || recoveryDraftId != null) {
             copy(recoveryReviewReasons = (recoveryReviewReasons + changes).distinct())
         } else {
             copy(recoveryBody = null, recoveryEvaluation = null, solvedRecovery = null,
@@ -251,7 +254,7 @@ internal fun recoveryMainChanges(previous: LocalDraft, next: LocalDraft): List<S
 // The server projects plan bodies into its canonical schema. A successful save
 // adopts that representation for fields the user did not edit during the request.
 internal fun acknowledgeMainSave(submitted: LocalDraft, current: LocalDraft, saved: PlanView): LocalDraft {
-    if (current.planId != submitted.planId || current.planRevision != submitted.planRevision) return current
+    if (current.sourceKey() != submitted.sourceKey() || current.planRevision != submitted.planRevision) return current
     val body = saved.body
     return current.copy(
         planId = saved.id, planRevision = saved.revision, contextInvalidated = saved.contextInvalidated,
@@ -273,7 +276,7 @@ internal fun rebaseUndoAfterSave(before: LocalDraft, saved: LocalDraft, undo: Lo
 }
 
 internal fun safeUndoDraft(current: LocalDraft, undo: LocalDraft?): LocalDraft? =
-    undo?.takeIf { it.planId == current.planId && it.planRevision == current.planRevision &&
+    undo?.takeIf { it.sourceKey() == current.sourceKey() && it.planRevision == current.planRevision &&
         !it.contextInvalidated && !current.contextInvalidated }
 
 internal data class PendingRecoveryMerge(
@@ -292,18 +295,37 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     })
     private var pendingRecommendation: PendingRecommendation? = null
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; coerceInputValues = true }
-    private var draftStorageKey = prefs.getString("lastDraftKey", "draft.unassigned")!!
-    private val restoredRaw = runCatching {
-        json.decodeFromString<LocalDraft>(prefs.getString(draftStorageKey, null) ?: "{}")
-    }.getOrDefault(LocalDraft())
-    private val restored = sanitizeDraft(restoredRaw)
-    private val mutableState = MutableStateFlow(
-        CoachUiState(
+    private var draftStorageKey = activeDraftKey(prefs.getString("lastDraftKey", null))
+    private fun loadMain(scope: String) = sanitizeDraft(runCatching {
+        json.decodeFromString<LocalDraft>(prefs.getString(scope, null) ?: "{}")
+    }.getOrDefault(LocalDraft()))
+
+    private fun loadRecoveries(scope: String, main: LocalDraft): List<RecoveryDraft> {
+        val raw = prefs.getString(recoveryKey(scope, main), null) ?: return emptyList()
+        return json.decodeFromString<List<RecoveryDraft>>(raw).also { entries ->
+            require(entries.all { it.belongsTo(main) })
+        }
+    }
+
+    private fun CoachUiState.withLocalDrafts(resume: Boolean): CoachUiState {
+        val entries = runCatching { loadRecoveries(accountScope, draft) }.getOrElse {
+            return copy(error = "本机预案读取失败，已保留原稿。")
+        }
+        val ready = copy(localRecoveries = entries)
+        return if (resume && entries.isNotEmpty()) ready.restoreRecovery(entries.first()) else ready
+    }
+
+    private fun initialState(): CoachUiState {
+        val main = loadMain(draftStorageKey)
+        return CoachUiState(
+            accountScope = draftStorageKey,
             baseUrl = prefs.getString("baseUrl", "http://127.0.0.1:8080")!!,
-            draft = restored,
-            comboSuggestions = LocalSkatingReference.fallbackSuggestCombos(restored.selectedSingles, ruleProfileId = restored.ruleProfileId),
-        )
-    )
+            draft = main,
+            comboSuggestions = LocalSkatingReference.fallbackSuggestCombos(main.selectedSingles, ruleProfileId = main.ruleProfileId),
+        ).withLocalDrafts(resume = true)
+    }
+
+    private val mutableState = MutableStateFlow(initialState())
     val state = mutableState.asStateFlow()
     private var api: CoachApi? = null
     internal val connectedApi get() = api
@@ -316,6 +338,91 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private var privacyEpoch: Long? = null
     private var suggestJob: Job? = null
     private var videoReviewVersion = 0L
+
+    private fun android.content.SharedPreferences.Editor.putRecoveries(
+        owner: String, main: LocalDraft, entries: List<RecoveryDraft>,
+    ): android.content.SharedPreferences.Editor {
+        val key = recoveryKey(owner, main)
+        return if (entries.isEmpty()) remove(key) else putString(key, json.encodeToString(entries))
+    }
+
+    // Only confirmed editor actions checkpoint. Keep one atomic file for the source and its
+    // recoveries. Do not signal durable success until the write has completed.
+    private fun checkpoint(newScenario: Boolean = false) {
+        val current = state.value
+        val next = runCatching {
+            loadRecoveries(draftStorageKey, current.draft)
+            current.checkpointRecovery(newScenario)
+        }.getOrElse {
+            mutableState.update { it.copy(error = "无法写入本机预案，请保留当前页面并核对来源。") }
+            return
+        }
+        val committed = prefs.edit().putString(draftStorageKey, json.encodeToString(next.draft))
+            .putRecoveries(draftStorageKey, next.draft, next.localRecoveries).commit()
+        mutableState.value = if (committed) next else next.copy(error = "预案写入失败，请保留当前页面并检查本机存储空间。")
+    }
+
+    fun resumeLocalRecovery(id: String) {
+        val current = state.value
+        val entry = current.localRecoveries.firstOrNull { it.id == id } ?: return
+        pendingRecoveryMerge.value = null
+        localEditVersion++
+        mutableState.value = current.restoreRecovery(entry)
+        evaluate(true)
+    }
+
+    fun discardLocalRecovery(id: String) {
+        val current = state.value
+        if (current.busy != null || current.localRecoveries.none { it.id == id }) return
+        val remaining = current.localRecoveries.filterNot { it.id == id }
+        if (!prefs.edit().putRecoveries(draftStorageKey, current.draft, remaining).commit()) {
+            mutableState.update { it.copy(error = "本机草稿未能删除。") }
+            return
+        }
+        pendingRecoveryMerge.value = null
+        localEditVersion++
+        val next = current.copy(localRecoveries = remaining)
+        mutableState.value = if (current.recoveryDraftId == id) next.clearRecovery() else next
+    }
+
+    fun keepRecoveryAsCopy() {
+        val current = state.value
+        if (current.busy != null || current.recoverySaved == null || current.recoveryDraftId == null) return
+        pendingRecoveryMerge.value = null
+        localEditVersion++
+        mutableState.value = current.copy(recoverySaved = null, notice = "将另存新预案，云端原件保留。")
+        checkpoint()
+    }
+
+    private fun resetSession() {
+        suggestJob?.cancel()
+        api?.token = null
+        api = null
+        conversationId = null
+        pendingRecommendation = null
+        pendingRecoveryMerge.value = null
+        undoDraft = null
+        privacyEpoch = null
+        videoReviewVersion++
+        localEditVersion++
+    }
+
+    fun editOffline() {
+        if (state.value.busy != null || !state.value.connected) return
+        resetSession()
+        mutableState.update { it.copy(destination = Destination.PLAN, connected = false,
+            evaluatingMain = false, evaluatingRecovery = false, comboSuggestionsLoading = false,
+            error = null, notice = null) }
+    }
+
+    fun logout() {
+        if (state.value.busy != null) return
+        resetSession()
+        draftStorageKey = GUEST_DRAFT
+        val detached = prefs.edit().remove("lastDraftKey").commit()
+        mutableState.value = initialState().copy(notice = "已退出账号，重新登录原账号可继续本机草稿。",
+            error = if (detached) null else "本机存储异常，退出状态未能写入。")
+    }
 
     private fun sanitizeDraft(draft: LocalDraft): LocalDraft {
         val cleanSingles = draft.selectedSingles.filterNot { it.equals("1Eu", ignoreCase = true) }.toSet()
@@ -355,7 +462,9 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun destination(value: Destination) { mutableState.update { it.copy(destination = value) } }
     fun showRecovery(value: Boolean) {
         mutableState.update { it.copy(recoveryMode = value) }
-        if (value && state.value.recoveryBody == null && state.value.draft.elements.isNotEmpty() && state.value.connected) {
+        if (value && state.value.recoveryBody == null && state.value.localRecoveries.isNotEmpty()) {
+            resumeLocalRecovery(state.value.localRecoveries.first().id)
+        } else if (value && state.value.recoveryBody == null && state.value.draft.elements.isNotEmpty() && state.value.connected) {
             solveRecovery()
         }
     }
@@ -400,7 +509,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val detail = client.get<JsonObject>("/api/v1/competitions/${Uri.encode(item.key)}")
                 val rules = detail["executableRuleSet"] ?: detail["ruleSet"]
-                if (rules != null && rules !is JsonNull) {
+                if (api === client && rules != null && rules !is JsonNull) {
                     changeDraft { if (it.competition == item.name) it.copy(ruleSet = rules) else it }
                 }
             }
@@ -413,7 +522,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         rememberSinglesRemoval: Boolean = false,
         transform: (LocalDraft) -> LocalDraft,
     ) {
-        val previous = state.value.draft
+        val before = state.value
+        val previous = before.draft
         val next = transform(previous)
         if (next == previous) return
         val rosterChanged = previous.selectedSingles != next.selectedSingles ||
@@ -451,7 +561,15 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 selectedCandidateId = if (clearCandidateSelection || rosterChanged) null else st.selectedCandidateId,
             )
         }
+        if (previous.sourceKey() != next.sourceKey()) {
+            pendingRecoveryMerge.value = null
+            mutableState.value = state.value.clearRecovery().copy(localRecoveries = emptyList())
+                .withLocalDrafts(resume = false)
+        }
         edit.apply()
+        if (state.value.recoveryDraftId != null && before.recoveryReviewReasons != state.value.recoveryReviewReasons) {
+            checkpoint()
+        }
     }
 
     fun beginDragUndoSnapshot() {
@@ -540,6 +658,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val profile = state.value.activeRuleProfile
         changeDraft(clearCandidateSelection = true) {
             it.copy(
+                localSourceId = UUID.randomUUID().toString(),
                 title = "新的编排",
                 elements = emptyList(),
                 secondHalfStartIndex = null,
@@ -645,6 +764,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openPlan(plan: PlanView) {
+        pendingRecoveryMerge.value = null
         if (pendingRecommendation != null) rememberRecommendation(null)
         if (plan.kind == "RECOVERY") {
             val source = state.value.plans.firstOrNull { it.id == plan.body.sourcePlanId && it.kind == "MAIN" }
@@ -653,11 +773,16 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             openPlan(source)
+            state.value.localRecoveries.firstOrNull { it.saved?.id == plan.id }?.let {
+                resumeLocalRecovery(it.id)
+                return
+            }
             localEditVersion++
             mutableState.update {
                 it.copy(
                     singlesRemovalUndo = null,
                     recoveryMode = true,
+                    recoveryDraftId = null,
                     recoveryBody = plan.body.copy(ruleProfileId = it.profileForBody(plan.body).id),
                     recoverySaved = plan,
                     recoveryManuallyEdited = false,
@@ -688,21 +813,10 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             // Opening a stored snapshot establishes a new editing base.
             undoDraft = null
             refreshComboSuggestions()
-            mutableState.update {
-                it.copy(
-                    singlesRemovalUndo = null,
-                    destination = Destination.PLAN,
-                    recoveryMode = false,
-                    explanation = "",
-                    candidates = emptyList(),
-                    selectedCandidateId = null,
-                    recoveryBody = null,
-                    recoveryManuallyEdited = false,
-                    recoveryReviewReasons = emptyList(),
-                    recoverySaved = null,
-                    solvedRecovery = null,
-                )
-            }
+            mutableState.value = state.value.clearRecovery().withLocalDrafts(resume = false).copy(
+                singlesRemovalUndo = null, destination = Destination.PLAN,
+                explanation = "", candidates = emptyList(), selectedCandidateId = null,
+            )
         }
         evaluate(plan.kind == "RECOVERY")
     }
@@ -736,17 +850,18 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val profiles = profileEnvelope?.items?.takeIf { it.isNotEmpty() } ?: LocalSkatingReference.defaultRuleProfiles
         val defaultProfileId = profileEnvelope?.defaultProfileId?.takeIf { it.isNotBlank() } ?: DEFAULT_RULE_PROFILE_ID
         val session = client.post<Conversation>("/api/v1/sessions")
-        api = client
-        conversationId = session.id
-        val scopeHash = MessageDigest.getInstance("SHA-256")
+        val nextDraftKey = accountDraftKey(baseUrl, identity)
+        // Older installations scoped only the main draft by service + athlete. Migrate it
+        // once after /me verified ownership. Never use its unverified pointer on cold start.
+        val legacyKey = "draft." + MessageDigest.getInstance("SHA-256")
             .digest("${baseUrl.trim().trimEnd('/')}|${identity.athleteId}".toByteArray())
             .joinToString("") { "%02x".format(it) }
-        val nextDraftKey = "draft.$scopeHash"
-        val loadedDraft = if (draftStorageKey == "draft.unassigned" || draftStorageKey == nextDraftKey) {
-            state.value.draft
-        } else {
-            runCatching { json.decodeFromString<LocalDraft>(prefs.getString(nextDraftKey, null) ?: "{}") }
-                .getOrDefault(LocalDraft())
+        val migrate = !prefs.contains(nextDraftKey) && prefs.contains(legacyKey)
+        val adoptGuest = draftStorageKey == GUEST_DRAFT && !prefs.contains(nextDraftKey) && !migrate
+        val loadedDraft = when {
+            migrate -> loadMain(legacyKey)
+            adoptGuest || draftStorageKey == nextDraftKey -> state.value.draft
+            else -> loadMain(nextDraftKey)
         }
         val sanitized = sanitizeDraft(loadedDraft)
         val boundProfile = profileForSnapshot(profiles, sanitized.ruleProfileId, sanitized.ruleSet, defaultProfileId)
@@ -755,18 +870,28 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             competition = boundProfile.displayName.ifBlank { sanitized.competition },
             ruleSet = sanitized.ruleSet ?: boundProfile.ruleSet,
         )
-        draftStorageKey = nextDraftKey
-        prefs.edit()
+        val edit = prefs.edit()
             .putString("baseUrl", baseUrl.trim())
             .putString("lastDraftKey", nextDraftKey)
             .putString(nextDraftKey, json.encodeToString(scopedDraft))
-            .remove("draft.unassigned")
-            .apply()
-        undoDraft = null
-        privacyEpoch = null
-        localEditVersion++
+        if (migrate) {
+            edit.remove(legacyKey)
+            val pending = "$legacyKey.pendingRecommendation"
+            edit.putString("$nextDraftKey.pendingRecommendation", prefs.getString(pending, null)).remove(pending)
+        }
+        if (adoptGuest) {
+            val entries = loadRecoveries(GUEST_DRAFT, loadedDraft)
+            edit.putRecoveries(nextDraftKey, scopedDraft, entries)
+                .remove(recoveryKey(GUEST_DRAFT, loadedDraft)).remove(GUEST_DRAFT)
+        }
+        check(edit.commit()) { "无法保存本机账号状态，请检查存储空间。" }
+        resetSession()
+        api = client
+        conversationId = session.id
+        draftStorageKey = nextDraftKey
         mutableState.value = CoachUiState(
             baseUrl = baseUrl.trim(),
+            accountScope = nextDraftKey,
             connected = true,
             displayName = identity.displayName,
             catalog = catalog,
@@ -775,7 +900,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             comboSuggestions = LocalSkatingReference.fallbackSuggestCombos(scopedDraft.selectedSingles, ruleProfileId = scopedDraft.ruleProfileId),
             notice = "已连接并同步规则库",
             busy = "正在同步档案",
-        )
+        ).withLocalDrafts(resume = true)
         val storedRun = prefs.getString("$nextDraftKey.pendingRecommendation", null)?.let {
             runCatching { json.decodeFromString<PendingRecommendation>(it) }.getOrNull()
         }
@@ -784,9 +909,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().remove("$nextDraftKey.recommendation").apply()
         refreshAll(client)
         refreshComboSuggestions()
-        if (scopedDraft.elements.isNotEmpty()) {
-            evaluate(false)
-        }
+        if (scopedDraft.elements.isNotEmpty()) evaluate(false)
+        if (state.value.recoveryBody != null) evaluate(true)
     }
 
     fun refresh() = operation("正在同步") { refreshAll(requireApi()) }
@@ -915,6 +1039,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val client = requireApi()
         val snapshot = state.value
         val planBody = if (recovery) snapshot.recoveryBody ?: error("请先选择失误情景") else body()
+        if (recovery) snapshot.recoveryConflict()?.let { error(it) }
         val existingId = if (recovery) snapshot.recoverySaved?.id else snapshot.draft.planId
         val revision = if (recovery) snapshot.recoverySaved?.revision else snapshot.draft.planRevision
         val title = if (recovery) snapshot.recoverySaved?.title ?: snapshot.nextRecoveryTitle() else snapshot.draft.title
@@ -927,8 +1052,6 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val saved = if (recovery && existingId == null) {
             val sourceId = snapshot.draft.planId ?: error("请先保存主编排，再保存关联的失误预案。")
             check(planBody.sourcePlanId == null || planBody.sourcePlanId == sourceId) { "请先打开预案对应的主编排。" }
-            val warning = snapshot.recoverySourceWarning()
-            check(warning == null) { warning.orEmpty() }
             val path = "/api/v1/plans/$sourceId/recovery"
             val request = buildJsonObject {
                 put("expectedRevision", snapshot.draft.planRevision ?: 0)
@@ -955,22 +1078,49 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             client.patch<PlanView>("/api/v1/plans/$existingId", payload)
         }
-        if (recovery) {
-            mutableState.update { current ->
-                current.copy(recoverySaved = saved,
-                    recoveryBody = current.recoveryBody?.copy(sourcePlanId = saved.body.sourcePlanId,
-                        sourcePlanRevision = saved.body.sourcePlanRevision,
-                        recoveryBaseline = saved.body.recoveryBaseline,
-                        recoveryMergeBase = saved.body.recoveryMergeBase))
-            }
-        } else {
-            val savedDraft = acknowledgeMainSave(snapshot.draft, state.value.draft, saved)
-            undoDraft = rebaseUndoAfterSave(snapshot.draft, savedDraft, undoDraft)
-            mutableState.update { it.copy(draft = savedDraft, singlesRemovalUndo = it.singlesUndoAfter(savedDraft, false)) }
-            prefs.edit().putString(draftStorageKey, json.encodeToString(savedDraft)).apply()
-        }
+        if (recovery) confirmRecovery(snapshot, saved) else confirmMain(snapshot, saved)
         mutableState.update { it.copy(plans = listOf(saved) + it.plans.filterNot { plan -> plan.id == saved.id }) }
         refreshAfterWrite(client, "方案已保存")
+    }
+
+    private fun confirmRecovery(submitted: CoachUiState, saved: PlanView) {
+        val main = submitted.draft
+        val scope = submitted.accountScope
+        val current = state.value
+        val entries = loadRecoveries(scope, main).acknowledgeRecovery(submitted, saved)
+        val committed = prefs.edit().putRecoveries(scope, main, entries).commit()
+        if (current.accountScope != scope || current.draft.sourceKey() != main.sourceKey()) return
+        val sameTarget = current.recoveryDraftId == submitted.recoveryDraftId &&
+            current.recoverySaved?.id == submitted.recoverySaved?.id
+        val updated = current.copy(localRecoveries = entries)
+        mutableState.value = when {
+            !committed -> current.copy(error = "云端已保存，本机草稿清理失败，请核对版本。")
+            sameTarget && current.recoveryBody == submitted.recoveryBody &&
+                entries.none { it.id == current.recoveryDraftId } ->
+                updated.copy(recoveryBody = saved.body, recoverySaved = saved, recoveryDraftId = null)
+            entries.any { it.id == current.recoveryDraftId && it.saved?.id == saved.id } -> {
+                val newer = entries.first { it.id == current.recoveryDraftId }
+                updated.copy(recoveryBody = newer.body, recoverySaved = saved)
+            }
+            else -> updated
+        }
+    }
+
+    private fun confirmMain(submitted: CoachUiState, saved: PlanView) {
+        val current = state.value
+        val before = submitted.draft
+        if (before.sourceKey() != current.draft.sourceKey() || before.planRevision != current.draft.planRevision) return
+        val main = acknowledgeMainSave(before, current.draft, saved)
+        undoDraft = rebaseUndoAfterSave(before, main, undoDraft)
+        val edit = prefs.edit().putString(draftStorageKey, json.encodeToString(main))
+        var next = current.copy(draft = main, singlesRemovalUndo = current.singlesUndoAfter(main, false))
+        if (before.planId == null) {
+            val bound = loadRecoveries(draftStorageKey, before).map { it.bindTo(saved) }
+            edit.remove(recoveryKey(draftStorageKey, before)).putRecoveries(draftStorageKey, main, bound)
+            next = next.copy(localRecoveries = bound,
+                recoveryBody = next.recoveryBody?.copy(sourcePlanId = main.planId, sourcePlanRevision = main.planRevision))
+        }
+        mutableState.value = if (edit.commit()) next else next.copy(error = "主方案已保存，本机版本写入失败。")
     }
 
     fun recommend(recovery: Boolean = false) = operation("正在生成编排方案") {
@@ -1196,6 +1346,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                     selectedCandidateId = candidate.id,
                 )
             }
+            checkpoint(newScenario = true)
             if (candidate.evaluation == null) evaluate(true)
         } else {
             val split = candidate.secondHalfStartIndex
@@ -1204,6 +1355,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 ?: ProgramReorderHelper.effectiveSplitIndex(candidate.body.elements.size, null, profile.bonusLastElements)
             changeDraft(clearCandidateSelection = false) {
                 it.copy(
+                    localSourceId = UUID.randomUUID().toString(),
                     title = candidate.title,
                     elements = candidate.body.elements,
                     secondHalfStartIndex = split,
@@ -1217,10 +1369,6 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             }
             val defaultRec = candidate.defaultRecovery
             mutableState.update { st ->
-                if (st.recoveryManuallyEdited && st.recoveryBody != null) {
-                    return@update st.copy(recoveryMode = false, singlesRemovalUndo = null,
-                        selectedCandidateId = candidate.id, evaluation = candidate.evaluation ?: st.evaluation)
-                }
                 st.copy(
                     recoveryMode = false,
                     recoveryManuallyEdited = false,
@@ -1334,6 +1482,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 recoveryReviewReasons = emptyList(), notice = "已生成待保存的新预案，原预案保留。",
             )
         }
+        checkpoint(newScenario = true)
         evaluate(true)
     }
 
@@ -1429,6 +1578,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                     recoverySaved = null,
                 )
             }
+            checkpoint(newScenario = true)
             if (solved.evaluation == null) evaluate(true)
         } catch (e: ApiException) {
             if (!client.isRecoverySolverMissing(e)) throw e
@@ -1483,6 +1633,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 recoveryEvaluation = null,
             )
         }
+        checkpoint(newScenario = true)
         evaluate(true)
     }
 
@@ -1531,6 +1682,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 pendingVideoReview = null,
             )
         }
+        checkpoint(newScenario = true)
         evaluate(true)
     }
 
@@ -1584,6 +1736,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         if (next === current) return
         localEditVersion++
         mutableState.value = next
+        checkpoint()
     }
 
     fun addMemory(statement: String, confirmed: () -> Unit) = operation("正在保存档案") {
@@ -1713,6 +1866,10 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 block()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                if (e is ApiException && e.code == "STALE_VERSION") {
+                    runCatching { requireApi().get<List<PlanView>>("/api/v1/plans") }
+                        .onSuccess { plans -> mutableState.update { it.copy(plans = plans) } }
+                }
                 mutableState.update { it.copy(error = e.message ?: "操作未完成，请重试。") }
             } finally {
                 mutableState.update { it.copy(busy = null) }

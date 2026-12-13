@@ -383,6 +383,7 @@ data class SearchResult(
 
 @Serializable
 data class LocalDraft(
+    val localSourceId: String = "initial",
     val selectedSingles: Set<String> = emptySet(),
     val excludedDefaults: Set<String> = emptySet(),
     val selectedCombinations: Set<String> = emptySet(),

@@ -111,6 +111,19 @@ internal fun MemoryScreen(
             }
         }
 
+        if (state.accountScope != GUEST_DRAFT) {
+            item(key = "logout") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("退出后隐藏此账号在本机的编排和预案。",
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    if (state.connected) {
+                        TextButton(onClick = vm::editOffline, enabled = state.busy == null) { Text("离线编辑") }
+                    }
+                    TextButton(onClick = vm::logout, enabled = state.busy == null) { Text("退出账号") }
+                }
+            }
+        }
+
         // Category pills + Add memory action
         item(key = "category-bar") {
             Row(

@@ -114,7 +114,8 @@ internal fun PlanScreen(
             )
 
             // Context warnings (compact, only shown when truly needed)
-            if (recovery) state.recoverySourceWarning()?.let {
+            if (state.localRecoveries.isNotEmpty()) LocalRecoveryActions(state, vm)
+            if (recovery) state.recoveryConflict()?.let {
                 InlineAlertStrip(it, ext.amber, ext.amberSoft)
             }
             if (recovery && state.connected && state.recoveryBody?.let {
@@ -326,7 +327,7 @@ internal fun PlanScreen(
                     // Solve Recovery Plan shortcut
                     OutlinedButton(
                         onClick = {
-                            if (state.recoveryBody != null) vm.showRecovery(true)
+                            if (state.recoveryBody != null || state.localRecoveries.isNotEmpty()) vm.showRecovery(true)
                             else if (state.connected) vm.solveRecovery() else showScenarioSheet = true
                         },
                         enabled = rows.isNotEmpty() && state.busy == null,
@@ -351,7 +352,8 @@ internal fun PlanScreen(
                 // Primary Save CTA
                 Button(
                     onClick = { vm.savePlan(recovery) },
-                    enabled = state.busy == null && rows.isNotEmpty() && state.connected,
+                    enabled = state.busy == null && rows.isNotEmpty() && state.connected &&
+                        (!recovery || state.recoveryConflict() == null),
                     shape = RoundedCornerShape(11.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier.weight(1f).height(42.dp),
@@ -1412,5 +1414,54 @@ private fun RecoveryScenarioSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LocalRecoveryActions(state: CoachUiState, vm: CoachViewModel) {
+    var show by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<RecoveryDraft?>(null) }
+    val active = state.recoveryMode && state.recoveryDraftId != null
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { show = true }, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(0.dp), enabled = state.busy == null) {
+            Icon(Icons.Outlined.Save, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (active) "本机预案草稿 · 待同步" else "本机预案草稿 · ${state.localRecoveries.size} 份")
+        }
+        if (active && state.recoverySaved != null && state.recoveryConflict() != null &&
+            state.recoverySourceWarning() == null && !state.draft.contextInvalidated) {
+            TextButton(onClick = vm::keepRecoveryAsCopy, enabled = state.busy == null) { Text("另存新预案") }
+        }
+    }
+    if (show) {
+        AlertDialog(
+            onDismissRequest = { show = false },
+            title = { Text("本机预案草稿") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(state.draft.title, style = MaterialTheme.typography.titleSmall)
+                    state.localRecoveries.forEach { entry ->
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Text(entry.saved?.title ?: "新预案 · 已完成 ${entry.body.completedPrefix.size} 跳")
+                        Text(entry.description, style = MaterialTheme.typography.bodySmall)
+                        Row {
+                            TextButton(onClick = { show = false; vm.resumeLocalRecovery(entry.id) }) { Text("继续编辑") }
+                            TextButton(onClick = { show = false; deleting = entry }) { Text("删除本机草稿") }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { show = false }) { Text("关闭") } },
+        )
+    }
+    deleting?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("删除这份本机草稿？") },
+            text = { Text("未同步的改动将丢失。已保存的方案和其他草稿不受影响。") },
+            confirmButton = { TextButton(onClick = { deleting = null; vm.discardLocalRecovery(entry.id) }) { Text("删除") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+        )
     }
 }

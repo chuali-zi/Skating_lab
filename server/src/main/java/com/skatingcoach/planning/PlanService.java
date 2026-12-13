@@ -107,7 +107,13 @@ public class PlanService {
                 else body.set("recoveryMergeBase", mergeBase);
                 JsonNode version = existing.body().get("sourcePlanRevision");
                 if (version == null) body.remove("sourcePlanRevision");
-                else body.set("sourcePlanRevision", version);
+                else {
+                    // TenantJdbc.write serializes writes for this athlete. Compare the immutable
+                    // stored source, not a revision supplied by a device that may have been offline.
+                    UUID sourceId = UUID.fromString(savedBody.path("sourcePlanId").asText());
+                    if (requireMainSource(actor, sourceId).revision() != version.asLong()) throw stale();
+                    body.set("sourcePlanRevision", version);
+                }
             }
             List<PlanView> updated = jdbc.query("""
                     UPDATE saved_plan SET title=?, body=?::jsonb, revision=revision+1, context_invalidated=false, updated_at=now()
