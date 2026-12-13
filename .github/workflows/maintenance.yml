@@ -142,6 +142,8 @@ jobs:
             tmp/ci-device/welcome.json
             tmp/ci-device/login.png
             tmp/ci-device/login.json
+            tmp/ci-device/prepare.png
+            tmp/ci-device/prepare.json
             tmp/ci-device/blank.png
             tmp/ci-device/blank.json
             tmp/ci-device/history.png

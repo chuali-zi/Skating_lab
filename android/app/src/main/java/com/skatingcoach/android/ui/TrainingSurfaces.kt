@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
@@ -114,18 +115,26 @@ internal fun WelcomePage(onConnect: () -> Unit, onOffline: () -> Unit, enabled: 
     val paper = MaterialTheme.colorScheme.surface
     BoxWithConstraints(Modifier.fillMaxSize().background(paper)) {
         val height = maxHeight
+        // Let the rink give up space before either action goes below the fold.
+        val largeType = LocalDensity.current.fontScale > 1.15f
+        val compact = height < 630.dp
+        val pictureShare = when {
+            compact && largeType -> .29f
+            compact || largeType -> .37f
+            else -> .46f
+        }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = height)) {
-            Row(Modifier.padding(horizontal = 23.dp).heightIn(min = 64.dp),
+            Row(Modifier.padding(horizontal = 23.dp).heightIn(min = if (compact) 54.dp else 64.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BladeMark(Modifier.size(32.dp))
                 Text("花滑编排台", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
-            IcePanorama(Modifier.fillMaxWidth().height((height * .46f).coerceIn(170.dp, 410.dp)), paper)
+            IcePanorama(Modifier.fillMaxWidth().height((height * pictureShare).coerceIn(135.dp, 410.dp)), paper)
             Column(Modifier.padding(horizontal = 25.dp)) {
                 Text("从第一跳开始", Modifier.semantics { heading() },
                     style = MaterialTheme.typography.displaySmall.copy(fontSize = 31.sp, lineHeight = 42.sp))
                 Spacer(Modifier.height(9.dp))
-                Text("拖动跳跃，和音乐对齐。\n如果连跳漏接，试试在哪一跳补回来。",
+                Text("让起跳对准乐句。\n连跳没接上，试试在哪一跳补回来。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             }
             Spacer(Modifier.weight(1f))
@@ -151,7 +160,7 @@ internal fun WelcomePage(onConnect: () -> Unit, onOffline: () -> Unit, enabled: 
 @Composable
 internal fun ProgramCover(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val solid = solidRink()
-    val large = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f
+    val large = LocalDensity.current.fontScale > 1.15f
     val fraction = when { solid -> 1f; large -> .72f; else -> .60f }
     Box(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rink.board)) {
         if (!solid) {

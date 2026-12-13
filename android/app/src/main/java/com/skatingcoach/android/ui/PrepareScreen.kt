@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -152,7 +153,7 @@ internal fun PrepareScreen(
                             }
                         }
                         Text(
-                            "勾选时会带上低周跳。取消整组会移除高周跳，单独取消只影响这一跳。",
+                            "选中会带上低周跳。取消整组会去掉高周跳，单独取消只影响这一跳。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -866,7 +867,7 @@ private fun ProgramHistory(plans: List<PlanView>, onBack: () -> Unit, onOpen: (P
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Icon(if (recovery) Icons.Outlined.CallSplit else Icons.Outlined.IceSkating, null,
+                            Icon(if (recovery) Icons.AutoMirrored.Outlined.CallSplit else Icons.Outlined.IceSkating, null,
                                 Modifier.size(16.dp), tint = color)
                             Text(if (recovery) "失误预案" else "主编排", color = color, style = MaterialTheme.typography.labelMedium)
                             Text("${rows.size} 跳 · 版本 ${plan.revision}", color = muted, style = MaterialTheme.typography.bodySmall)

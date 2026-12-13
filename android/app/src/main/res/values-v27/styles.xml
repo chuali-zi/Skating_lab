@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.SkatingLab" parent="Base.SkatingLab">
+        <item name="android:navigationBarColor">@color/opening_paper</item>
+        <item name="android:windowLightNavigationBar">@bool/light_system_bar</item>
+    </style>
+</resources>

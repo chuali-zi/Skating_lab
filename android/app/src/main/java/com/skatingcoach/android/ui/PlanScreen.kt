@@ -323,6 +323,9 @@ internal fun PlanScreen(
                     }
                 }
             }
+            if (rows.isNotEmpty()) item(key = "spacing") {
+                JumpSpacing(state.jumpClock(), onOpen = { timing = true })
+            }
         }
 
         // Keep editing, undo and save reachable even when large text pushes the score offscreen.
@@ -350,7 +353,7 @@ internal fun PlanScreen(
                     enabled = !recovery || state.recoveryBody != null,
                     shape = RoundedCornerShape(11.dp),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).then(if (rows.isEmpty()) Modifier.weight(1f) else Modifier),
                 ) {
                     if (!narrow) {
                         Icon(Icons.Outlined.Add, "添加跳跃", Modifier.size(18.dp))
@@ -405,14 +408,15 @@ internal fun PlanScreen(
                 // Keep pending local edits visible even after scrolling beyond the draft banner.
                 val offlinePending = recovery && !state.connected &&
                     state.localRecoveries.any { it.id == state.recoveryDraftId }
+                val localMain = !recovery && !state.connected && rows.isNotEmpty()
                 Button(
                     onClick = { vm.savePlan(recovery) },
                     enabled = state.busy == null && rows.isNotEmpty() && state.connected &&
                         (!recovery || state.recoveryConflict() == null),
                     shape = RoundedCornerShape(11.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (offlinePending) 1.dp else 4.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (offlinePending || localMain) 1.dp else 4.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    colors = if (offlinePending) ButtonDefaults.buttonColors(
+                    colors = if (offlinePending || localMain) ButtonDefaults.buttonColors(
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ) else ButtonDefaults.buttonColors(),
@@ -425,6 +429,8 @@ internal fun PlanScreen(
                         )
                         if (offlinePending) {
                             Text("离线 · 待同步", color = ext.amber, style = MaterialTheme.typography.labelSmall)
+                        } else if (localMain) {
+                            Text("仅本机草稿", color = ext.iceAccent, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }

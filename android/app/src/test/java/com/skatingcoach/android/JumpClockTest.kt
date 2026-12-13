@@ -14,6 +14,15 @@ class JumpClockTest {
     private val state = CoachUiState(draft = draft)
     private val clock = state.jumpClock()
 
+    @Test fun spacingReflectsUserTimesWithoutSortingOrInventingIntervals() {
+        assertEquals("还有 2 跳未定时", jumpSpacing(listOf(null, 150.0, Double.NaN)))
+        assertEquals("第 2 跳早于上一跳", jumpSpacing(listOf(150.0, 20.0)))
+        assertEquals("相邻两跳时间相同", jumpSpacing(listOf(20.0, 20.0)))
+        assertEquals("两跳相隔 130 秒", jumpSpacing(listOf(20.0, 150.0)))
+        assertEquals("两跳相隔 80 秒", jumpSpacing(listOf(20.0, 100.0)))
+        assertEquals("最短间隔 0.001 秒", jumpSpacing(listOf(20.0, 119.999, 120.0)))
+    }
+
     @Test fun previewReadsSnapshotNotDraftDivider() {
         assertEquals("前半", clock.half!!.phase(119.999))
         assertEquals("后半", clock.half!!.phase(120.0))

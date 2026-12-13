@@ -65,6 +65,7 @@ try {
     await ui.waitFor('切换规则',60000);
     await ui.waitFor('花滑编排台');
     await ui.waitFor('可用单跳');
+    await ui.capture('prepare');
     assert((await api('/catalog/jumps')).length>=20);
   });
   await check('edit and persist two timed jump rows with identities',async()=>{
@@ -103,7 +104,7 @@ try {
     mainPlan=await awaitPlan(p=>p.id===mainPlan.id && p.revision>reordered.revision);
     assert.deepEqual(actionRows(mainPlan),original);
     const board=await ui.waitFor('9.23');
-    for(const expected of ['3S+2T','2A','0:20','2:30','前半','后半','×1.1','9.23']) {
+    for(const expected of ['3S+2T','2A','0:20','2:30','前半','后半','×1.1','9.23','两跳相隔 130 秒']) {
       assert(board.some(n=>n.text===expected),'Missing restored timeline label '+expected);
     }
     const densities=[...ui.adb('shell','wm','density').matchAll(/(?:Override|Physical) density: (\d+)/g)];
@@ -130,10 +131,13 @@ try {
     assert(changed.some(n=>n.text==='0:20') && changed.some(n=>/^1:4[01]$|^1:39$/.test(n.text)),
         'Only the 2A should move to approximately 1:40');
     assert.equal(changed.filter(n=>n.text==='前半').length,2);
+    const [,s]=changed.find(n=>/^1:4[01]$|^1:39$/.test(n.text)).text.split(':');
+    assert(changed.some(n=>n.text===`两跳相隔 ${60+Number(s)-20} 秒`),'Spacing must reflect the released 2A time');
     await ui.capture('jump-clock');
     await ui.tap('撤销');
     const restored=await ui.waitFor('9.23 BV');
     assert(restored.some(n=>n.text==='2:30') && restored.some(n=>n.text==='0:20'));
+    assert(restored.some(n=>n.text==='两跳相隔 130 秒'),'Undo must restore the full time gap');
     await ui.tap('完成');
     await ui.waitFor('拖动调整第2跳顺序');
     assert.deepEqual(actionRows(await api('/plans/'+mainPlan.id)),actionRows(mainPlan));

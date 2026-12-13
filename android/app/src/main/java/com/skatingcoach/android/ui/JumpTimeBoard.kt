@@ -16,8 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -97,7 +97,10 @@ internal fun JumpTimeBoard(
                     ) {
                         Text((index + 1).toString().padStart(2, '0'), style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle), color = palette.onSurfaceVariant)
                         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = palette.onSurface, fontWeight = FontWeight.Bold)
-                        Text(phase, style = MaterialTheme.typography.labelMedium, color = if (frozen) ext.amber else palette.onSurfaceVariant)
+                        if (phase != null) {
+                            Text(phase, style = MaterialTheme.typography.labelMedium,
+                                color = if (frozen) ext.amber else palette.onSurfaceVariant)
+                        }
                         Text(planClock(value), style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle),
                             color = if (preview == null) palette.onSurface else ext.iceAccent, fontWeight = FontWeight.Bold)
                         Icon(if (frozen) Icons.Outlined.Lock else Icons.Outlined.Edit, if (frozen) "已完成锁定" else null,
@@ -118,8 +121,10 @@ internal fun JumpTimeBoard(
                 }
             }
             item {
-                Text("全程 0:00 – ${planClock(clock.scale)}。粗线内可调，空心表示未定。点跳跃可输入秒数。",
-                    Modifier.padding(14.dp), color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                JumpSpacing(clock, active, seconds)
+                Text("粗线内可调，空心表示未定。点跳跃可输入秒数。",
+                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp), color = palette.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -139,8 +144,11 @@ private fun ClockRail(
     val selected = preview != null
     var focused by remember { mutableStateOf(false) }
     val lift by animateFloatAsState(if (selected) 1f else 0f, tween(90), label = "clockGrip")
-    val description = (if (range.current == null && !selected) "未定" else planClock(second)) +
-        "，可调 ${planClock(range.first)} 至 ${planClock(range.last)}"
+    val spokenTime = when {
+        !selected && range.current == null -> "未定"
+        else -> planClock(second) + (clock.half?.let { "，${it.phase(second)}" } ?: "")
+    }
+    val description = spokenTime + "，可调 ${planClock(range.first)} 至 ${planClock(range.last)}"
     fun step(delta: Double) = enabled && !selected && onCommit(range.constrain(range.start + delta))
     Canvas(
         Modifier.fillMaxWidth().height(48.dp)
