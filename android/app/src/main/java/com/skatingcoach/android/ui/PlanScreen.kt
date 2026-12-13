@@ -369,20 +369,31 @@ internal fun PlanScreen(
                     }
                 }
 
-                // Primary Save CTA
+                // Keep pending local edits visible even after scrolling beyond the draft banner.
+                val offlinePending = recovery && !state.connected &&
+                    state.localRecoveries.any { it.id == state.recoveryDraftId }
                 Button(
                     onClick = { vm.savePlan(recovery) },
                     enabled = state.busy == null && rows.isNotEmpty() && state.connected &&
                         (!recovery || state.recoveryConflict() == null),
                     shape = RoundedCornerShape(11.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (offlinePending) 1.dp else 4.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    colors = if (offlinePending) ButtonDefaults.buttonColors(
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ) else ButtonDefaults.buttonColors(),
                 ) {
-                    Text(
-                        if (recovery) "保存预案" else "保存方案",
-                        style = MaterialTheme.typography.labelLarge,
-                        textAlign = TextAlign.Center,
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            if (recovery) "保存预案" else "保存方案",
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (offlinePending) {
+                            Text("离线 · 待同步", color = ext.amber, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
         }
@@ -623,7 +634,7 @@ private fun MainTelemetryBar(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     AnimatedContent(
-                        targetState = displayBv?.let(profile::formatBv) ?: "--.--",
+                        targetState = displayBv?.let(profile::formatBv) ?: "—",
                         transitionSpec = {
                             val up = (targetState.toDoubleOrNull() ?: 0.0) > (initialState.toDoubleOrNull() ?: 0.0)
                             val sign = if (up) 1 else -1
@@ -635,7 +646,12 @@ private fun MainTelemetryBar(
                         Text(score, style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp, lineHeight = 36.sp))
                     }
                     Text(
-                        if (isEstimated) "试算 BV" else "BV",
+                        when {
+                            rows.isEmpty() -> "等待第一跳"
+                            isEstimated -> "试算 BV"
+                            displayBv == null -> "BV 待核"
+                            else -> "BV"
+                        },
                         Modifier.align(Alignment.CenterVertically),
                         style = MaterialTheme.typography.labelLarge, color = Rink.ice,
                     )
@@ -809,12 +825,14 @@ private fun RecoveryTelemetryBar(
                 val originalValue = (baseline?.originalBv ?: solved?.originalBv)?.let(profile::formatBv) ?: "--"
                 val unchangedValue = (baseline?.unchangedFailureBv ?: solved?.unchangedFailureBv)?.let(profile::formatBv) ?: "--"
                 val recoveredValue = recovered?.let(profile::formatBv) ?: "--"
-                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                val fontScale = LocalDensity.current.fontScale
+                val shortAction = fontScale > 1.1f
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     val flat = delta != null && kotlin.math.abs(delta) <= 0.005
                     Text(
                         text = when {
                             delta == null -> "补救对照 · BV"
-                            flat -> "补救收益：无明显 BV 变化"
+                            flat -> "补救收益无明显变化"
                             else -> "补救收益 " + profile.formatDeltaBv(delta)
                         },
                         style = MaterialTheme.typography.titleLarge.merge(TabularNumStyle),
@@ -833,15 +851,19 @@ private fun RecoveryTelemetryBar(
                             contentPadding = PaddingValues(2.dp),
                         ) {
                             Text(
-                                "已完成 ${recoveryBody.completedPrefix.size} 项 · 查看情景记录",
+                                if (shortAction) "已完成 ${recoveryBody.completedPrefix.size} 项"
+                                else "已完成 ${recoveryBody.completedPrefix.size} 项 · 查看情景记录",
                                 style = MaterialTheme.typography.labelMedium, color = Rink.ice,
                             )
-                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = Rink.ice)
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                if (shortAction) "查看情景记录" else null,
+                                Modifier.size(16.dp), tint = Rink.ice,
+                            )
                         }
                     }
                 }
                 HorizontalDivider(color = Rink.secondary.copy(alpha = .3f))
-                val fontScale = LocalDensity.current.fontScale
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     if (stackRecoveryMetrics(maxWidth.value, fontScale)) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -879,7 +901,8 @@ private fun RecoveryTelemetryBar(
                     Text(
                         if (currentEvaluation != null && !baseline.matches(currentEvaluation))
                             "历史基线与当前计分口径不同，不比较收益。"
-                        else "前两项为历史基线，补救分按当前编排计算。",
+                        else if (currentEvaluation == null) "已保留历史基线，补救分待核。"
+                        else "前两项为历史基线，补救分为当前值。",
                         style = MaterialTheme.typography.bodySmall, color = Rink.secondary,
                     )
                 } else if (recoveryBody != null && solved == null) {
@@ -1090,7 +1113,9 @@ private fun CompactJumpRow(
                     } else if (isChangedRow) {
                         StatusPill("补救", ext.iceAccentSoft, ext.iceAccent)
                     }
-                    if (frozen) Text("已完成", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (frozen && !isFailedRow) {
+                        Text("已完成", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (hasViolation) StatusPill("待调整", ext.roseSoft, ext.rose)
                     if (score?.repPenaltyApplied == true) StatusPill("+REP", ext.amberSoft, ext.amber)
                     if (showBonus) {
@@ -1189,7 +1214,7 @@ private fun EmptyProgramPanel(
             Spacer(Modifier.height(14.dp))
         }
         Text(
-            text = if (recovery) "尚未生成失误预案" else "还没有编排内容",
+            text = if (recovery) "尚未生成失误预案" else "从第一跳开始",
             style = MaterialTheme.typography.titleLarge,
         )
         Spacer(Modifier.height(6.dp))
@@ -1198,10 +1223,11 @@ private fun EmptyProgramPanel(
                 if (hasMainPlan) "自动针对最高 BV 连跳漏接计算最优补救，也可指定任意失误情景。"
                 else "先在主编排生成或添加跳跃，再一键演练失误补救。"
             } else {
-                "前往「准备」勾选单跳与连跳一键生成三档编排，或直接手动添跳。"
+                "去「准备」选出会做的跳跃，生成三档编排。也可以从一组 3Lz+3T 开始手动调整。"
             },
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(16.dp))
         FlowRow(

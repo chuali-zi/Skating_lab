@@ -160,7 +160,11 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                 }
             }
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            // A previous edit's notice must not eat a second tap on undo, add or save.
+            val hasActionRow = state.destination == Destination.PLAN || state.destination == Destination.PREPARE
+            SnackbarHost(snackbar, Modifier.padding(bottom = if (hasActionRow) 64.dp else 0.dp))
+        },
     ) { padding ->
         Column(
             modifier = Modifier

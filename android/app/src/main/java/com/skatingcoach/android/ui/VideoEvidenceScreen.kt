@@ -140,7 +140,7 @@ internal fun VideoEvidenceScreen(
                             }
                         },
                         enabled = index?.submission_enabled == true && consent && !sending,
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         shape = RoundedCornerShape(11.dp),
                     ) {
                         Text(if (sending) "正在提交采样…" else "开始关键帧观察")

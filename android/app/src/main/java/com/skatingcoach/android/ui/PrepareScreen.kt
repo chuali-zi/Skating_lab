@@ -355,6 +355,7 @@ internal fun PrepareScreen(
                             }
                             FilledTonalButton(
                                 onClick = { showComboSheet = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
@@ -518,12 +519,17 @@ internal fun PrepareScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (included) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
                                 ) {
-                                    Text(
-                                        text = tag,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (included) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Row(
+                                        Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (included) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = ext.iceAccent)
+                                        Text(
+                                            text = tag, style = MaterialTheme.typography.labelMedium,
+                                            color = if (included) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

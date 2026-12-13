@@ -129,7 +129,7 @@ internal fun ExpertScreen(
                             }
                         },
                         enabled = client != null && question.isNotBlank() && !busy,
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         shape = RoundedCornerShape(11.dp),
                     ) {
                         if (busy) {

@@ -11,6 +11,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.foundation.BorderStroke
@@ -28,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -435,6 +438,7 @@ internal fun JumpEditBottomSheet(
                     onValueChange = { jumpText = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("跳跃代码") },
+                    textStyle = MaterialTheme.typography.headlineMedium.merge(TabularNumStyle),
                     placeholder = { Text("如 3Lz+3T、2A、3F+2A+SEQ") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
@@ -456,13 +460,63 @@ internal fun JumpEditBottomSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Outlined.CheckCircle, null, Modifier.size(15.dp), tint = ext.validGreen)
+                        Icon(Icons.Outlined.Calculate, null, Modifier.size(18.dp), tint = ext.iceAccent)
                         Text(
-                            "基础分 BV ${profile.formatBv(previewBv)}",
-                            style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
-                            color = ext.validGreen,
+                            "基础分 BV ${profile.formatBv(previewBv)} · 未计加成或折减",
+                            style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
+                            color = ext.iceAccent,
                         )
                     }
+                }
+
+                Surface(
+                    onClick = { showAdvancedTime = !showAdvancedTime },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (showAdvancedTime) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (LocalDensity.current.fontScale <= 1.15f) {
+                            Icon(Icons.Outlined.Schedule, null, Modifier.size(19.dp), tint = ext.iceAccent)
+                        }
+                        Text(
+                            "高级 · 合乐时间点（可选）",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            planClock(parsePlanTime(timeText)), style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
+                            color = ext.iceAccent, modifier = Modifier.widthIn(max = 76.dp),
+                        )
+                        Icon(
+                            if (showAdvancedTime) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (showAdvancedTime) "收起时间" else "编辑时间",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = showAdvancedTime) {
+                    val invalidTime = timeText.isNotBlank() && parsePlanTime(timeText) == null
+                    OutlinedTextField(
+                        value = timeText,
+                        onValueChange = { timeText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("合乐参考秒数") },
+                        placeholder = { Text("留空即可") },
+                        isError = invalidTime,
+                        supportingText = if (invalidTime) {
+                            { Text("请输入非负数字，例如 125") }
+                        } else null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = MaterialTheme.typography.titleLarge.merge(TabularNumStyle),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                    )
                 }
 
                 IcePillSwitch(
@@ -495,6 +549,7 @@ internal fun JumpEditBottomSheet(
                                         val inRoster = selectedSingles.isEmpty() || j.code in selectedSingles
                                         Surface(
                                             onClick = { jumpText = j.code },
+                                            modifier = Modifier.heightIn(min = 48.dp).semantics { selected = active },
                                             shape = RoundedCornerShape(10.dp),
                                             color = when {
                                                 active -> MaterialTheme.colorScheme.primary
@@ -511,6 +566,7 @@ internal fun JumpEditBottomSheet(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                             ) {
+                                                if (active) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimary)
                                                 Text(
                                                     j.code,
                                                     style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
@@ -546,6 +602,7 @@ internal fun JumpEditBottomSheet(
                                 val active = jumpText.trim().equals(key, ignoreCase = true)
                                 Surface(
                                     onClick = { jumpText = key },
+                                    modifier = Modifier.heightIn(min = 48.dp).semantics { selected = active },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                                     border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else ext.cardBorder),
@@ -555,6 +612,7 @@ internal fun JumpEditBottomSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
+                                        if (active) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimary)
                                         Text(
                                             key,
                                             style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
@@ -574,50 +632,10 @@ internal fun JumpEditBottomSheet(
                     }
                 }
 
-                Surface(
-                    onClick = { showAdvancedTime = !showAdvancedTime },
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.Transparent,
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            "高级 · 合乐时间点（可选）",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Icon(
-                            if (showAdvancedTime) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                AnimatedVisibility(visible = showAdvancedTime) {
-                    val invalidTime = timeText.isNotBlank() && parsePlanTime(timeText) == null
-                    OutlinedTextField(
-                        value = timeText,
-                        onValueChange = { timeText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("合乐参考秒数") },
-                        placeholder = { Text("留空即可") },
-                        isError = invalidTime,
-                        supportingText = if (invalidTime) {
-                            { Text("请输入非负数字，例如 125") }
-                        } else null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                }
                 Spacer(Modifier.height(4.dp))
             }
 
-            // Pinned CTA bar cleanly above system navigation bar (never clipped!)
+            // Keep confirmation above both the navigation bar and the keyboard.
             HorizontalDivider(color = ext.cardBorder, thickness = 1.dp)
             Box(
                 Modifier
@@ -632,7 +650,7 @@ internal fun JumpEditBottomSheet(
                         }
                     },
                     enabled = jumpText.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Text("确认更新", style = MaterialTheme.typography.labelLarge)
@@ -665,11 +683,13 @@ internal fun ConnectionDialog(
                         Modifier.fillMaxWidth().background(Rink.board).padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val compact = LocalDensity.current.fontScale > 1.1f
                         Text(
                             "连接 Skating Lab 服务", Modifier.weight(1f),
-                            style = MaterialTheme.typography.headlineSmall, color = Rink.ink,
+                            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                            color = Rink.ink,
                         )
-                        SpiralArt(Modifier.size(105.dp, 76.dp))
+                        SpiralArt(Modifier.size(if (compact) 76.dp else 105.dp, if (compact) 60.dp else 76.dp))
                     }
                     Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
                         Text(

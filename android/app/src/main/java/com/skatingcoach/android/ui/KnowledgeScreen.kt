@@ -40,8 +40,7 @@ internal fun KnowledgeScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // Clean 3-segment switcher (no more 7-feature giant messy vertical column!)
-        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             IcePillSwitch(
                 options = listOf("问教练", "我的资料", "视频观察"),
                 selectedIndex = subTab,
@@ -111,7 +110,7 @@ private fun DocumentsSubTab(
                 Button(
                     onClick = { showAddTextSheet = true },
                     enabled = state.busy == null && state.connected,
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(11.dp),
                 ) {
                     Icon(Icons.Outlined.EditNote, null, Modifier.size(18.dp))
@@ -121,7 +120,7 @@ private fun DocumentsSubTab(
                 OutlinedButton(
                     onClick = { upload.launch(arrayOf("*/*")) },
                     enabled = state.busy == null && state.connected,
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(11.dp),
                 ) {
                     Icon(Icons.Outlined.UploadFile, null, Modifier.size(18.dp))
@@ -304,7 +303,7 @@ private fun DocumentsSubTab(
                         }
                     },
                     enabled = body.isNotBlank() && state.busy == null,
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) { Text("提交资料") }
             }

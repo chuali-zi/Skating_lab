@@ -98,6 +98,14 @@ try {
     for(const expected of ['3S+2T','2A','0:20','2:30','前半','后半','×1.1','9.23']) {
       assert(board.some(n=>n.text===expected),'Missing restored timeline label '+expected);
     }
+    const densities=[...ui.adb('shell','wm','density').matchAll(/(?:Override|Physical) density: (\d+)/g)];
+    const minPixels=Math.round(48 * Number(densities.at(-1)?.[1]) / 160);
+    assert(minPixels>0,'Expected physical or overridden Android density');
+    for(const label of ['拖动调整第1跳顺序','拖动调整第2跳顺序']) {
+      const handle=board.find(n=>n.label===label);
+      assert(handle && Math.min(handle.coordinates.width,handle.coordinates.height)>=minPixels,
+          'Drag target smaller than 48dp: '+label);
+    }
     await ui.capture('reorder-restored');
   });
   await check('create a recovery, preserve actual frozen prefix, save to backend',async()=>{
@@ -182,6 +190,7 @@ try {
       assert(nodes.some(n=>n.label==='已完成锁定'));
       assert(!nodes.some(n=>n.label==='拖动调整第1跳顺序'));
       assert(nodes.some(n=>n.text==='2:42'),'Restored timeline must show the edited 162s');
+      assert(nodes.some(n=>n.text==='离线 · 待同步'),'Expected a persistent offline indicator in the action row');
       assert(nodes.some(n=>n.text==='原计划'));
       assert(nodes.some(n=>n.text==='失误照旧'));
       for(const value of [mergedPlan.body.recoveryBaseline.originalBv,mergedPlan.body.recoveryBaseline.unchangedFailureBv]) {
