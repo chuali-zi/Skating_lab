@@ -559,7 +559,7 @@ public class RecommendationService {
         for (String key : keys) {
             Optional<RuleProfile> profile = ruleProfiles.find(key);
             if (profile.isPresent()) {
-                return new ResolvedRule(profile.get(), profile.get().ruleSet(), "OFFICIAL_RULES");
+                return ruleProfiles.resolveForScoring(profile.get().id(), planRules);
             }
             Optional<RuleSet> encRules = knowledgePort.resolveExplicitCompetitionRules(key);
             if (encRules.isPresent() && RuleProfileRegistry.isCompleteExecutable(encRules.get())) {

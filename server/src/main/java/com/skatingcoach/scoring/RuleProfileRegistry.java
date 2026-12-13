@@ -58,6 +58,7 @@ public class RuleProfileRegistry {
     private final List<RuleProfile> profiles;
     private final Map<String, RuleProfile> byId = new LinkedHashMap<>();
     private final Map<String, RuleProfile> byAlias = new HashMap<>();
+    private final Map<String, RuleProfile> previousFreeSkating = new HashMap<>();
 
     @Autowired
     public RuleProfileRegistry(ExpertCorpus expert) {
@@ -181,12 +182,35 @@ public class RuleProfileRegistry {
         );
         BonusRule bonus = new BonusRule(true, BigDecimal.valueOf(halfSeconds), true, BONUS_MULTIPLIER,
                 ALL_JUMP_TYPES, Set.of(), bonusLastElements, bonusLastElements, AwardOrder.LAST);
-        RuleSet ruleSet = new RuleSet(id, version, "ISU " + season + " Singles Rules & SOV",
-                sov, bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(), zayak);
+        // The old catalog omitted technical calls. Keep it immutable for historical replays.
+        RuleSet prior = new RuleSet(id, version, "ISU " + season + " Singles Rules & SOV",
+                sov, bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(),
+                zayak.withSoloRepFactor(ZayakPolicy.DEFAULT_SOLO_REP_FACTOR));
+        previousFreeSkating.put(id, new RuleProfile(id, season, level, discipline, "FS", "自由滑",
+                displayName, shortLabel, summary + " · 历史 +REP 70%", maxElements, maxGroups, bonusLastElements, BONUS_MULTIPLIER, prior));
+
+        boolean current = "2026/27".equals(season);
+        String scoringVersion = current ? version + ZayakPolicy.REP_2026_27_VERSION : "isu-2025-26-comm-2707-rep70-v1";
+        String reference = current ? "ISU 2026/27 Rule 612 p.71 & SOV 2786" : "ISU 2025/26 TP Handbook p.21 & SOV 2707";
+        RuleSet ruleSet = new RuleSet(id, scoringVersion, reference, withUnderRotations(sov),
+                bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(), zayak);
         RuleProfile profile = new RuleProfile(id, season, level, discipline, "FS", "自由滑",
-                displayName, shortLabel, summary, maxElements, maxGroups, bonusLastElements, BONUS_MULTIPLIER, ruleSet);
+                displayName, shortLabel, summary + " · +REP " + zayak.repPercentage(), maxElements, maxGroups,
+                bonusLastElements, BONUS_MULTIPLIER, ruleSet);
         register(profile, aliases);
         return profile;
+    }
+
+    // Both official scales (2707 and 2786) list the same twelve triple/quad "<" BV rows.
+    // Keep the technical calls separate from the clean catalog used to propose planned jumps.
+    private static Map<String, BigDecimal> withUnderRotations(Map<String, BigDecimal> clean) {
+        Map<String, BigDecimal> values = new LinkedHashMap<>(clean);
+        clean.forEach((code, value) -> {
+            if (code.matches("[34](T|S|Lo|F|Lz|A)")) {
+                values.put(code + "<", value.multiply(new BigDecimal("0.80")).setScale(2, RoundingMode.UNNECESSARY));
+            }
+        });
+        return Collections.unmodifiableMap(values);
     }
 
     private RuleProfile spProfile(String id, String season, String level, String discipline,
@@ -297,25 +321,30 @@ public class RuleProfileRegistry {
         }
         if (ruleProfileId != null && !ruleProfileId.isBlank()) {
             Optional<RuleProfile> matched = find(ruleProfileId);
-            if (matched.isPresent()) {
-                return new ResolvedRule(matched.get(), matched.get().ruleSet(), "OFFICIAL_RULES");
-            }
+            if (matched.isPresent()) return official(matched.get(), suppliedRuleSet);
         }
         if (suppliedRuleSet != null && isCompleteExecutable(suppliedRuleSet)) {
             Optional<RuleProfile> matched = find(suppliedRuleSet.id());
-            if (matched.isPresent() && suppliedRuleSet.zayak() == null) {
-                return new ResolvedRule(matched.get(), matched.get().ruleSet(), "OFFICIAL_RULES");
-            }
+            if (matched.isPresent()) return official(matched.get(), suppliedRuleSet);
             return new ResolvedRule(matched.orElse(defaultProfile()), enrichZayakIfKnown(suppliedRuleSet), "OFFICIAL_RULES");
         }
         if (suppliedRuleSet != null && suppliedRuleSet.id() != null) {
             Optional<RuleProfile> matched = find(suppliedRuleSet.id());
-            if (matched.isPresent()) {
-                return new ResolvedRule(matched.get(), matched.get().ruleSet(), "OFFICIAL_RULES");
-            }
+            if (matched.isPresent()) return official(matched.get(), suppliedRuleSet);
         }
         RuleProfile fallback = defaultProfile();
         return new ResolvedRule(fallback, fallback.ruleSet(), "ESTIMATED_DEFAULT");
+    }
+
+    private ResolvedRule official(RuleProfile live, RuleSet snapshot) {
+        RuleProfile prior = previousFreeSkating.get(live.id());
+        if (prior != null && snapshot != null && live.id().equals(snapshot.id()) &&
+                prior.ruleSet().version().equals(snapshot.version()) && isCompleteExecutable(snapshot)) {
+            // Only a known ID/version pair selects history. Never accept a client-provided
+            // percentage, base table or limits as official scoring data.
+            return new ResolvedRule(prior, prior.ruleSet(), "HISTORICAL_RULES");
+        }
+        return new ResolvedRule(live, live.ruleSet(), "OFFICIAL_RULES");
     }
 
     public boolean isCustomSnapshot(RuleSet rules) {

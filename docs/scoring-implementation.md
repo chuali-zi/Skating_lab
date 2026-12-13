@@ -67,3 +67,24 @@ HTTP 适配由后端框架提供在 `/api/v1/scoring` 下。该包是普通 Java
 本轮以 JDK 17 执行 `mvnw -B --no-transfer-progress -Dtest=ScoringServiceTest test`，18 项测试全部通过，失败、错误和跳过均为 0。此结果验证模块的明确契约，不代表真实比赛规则、模型建议或 Android 全链路已完成验收。
 
 生产比赛规则需要知识管理模块从适用赛季及组别的权威来源构建并验证。本模块当前不会把测试 fixture 或仓库旧 SQL 种子自动发布为正式比赛规则。更多规则的执行表达和违规计值策略可在明确来源及案例后逐项扩展。
+
+## 2026-12-13 自由滑重复单跳的规则版本
+
+对成年和青年男女单自由滑，按实际执行次序统计同一名称和计划周数的跳跃。三周或四周跳的前两次均为单跳，且未超重复名额时，第二次标记 `+REP`。连跳或连续跳中有一次合法执行时，第二次不受该单跳折算。两次 2A 不触发本项。短节目仍独立检查重复，原自定义规则沿用自己的系数。
+
+| 带入的合成动作，均在前半程 | 2026/27 第二行 BV | 2025/26 第二行 BV |
+| --- | ---: | ---: |
+| 3T，3T< | 2.69 | 2.35 |
+| 3T<，3T< | 2.69 | 2.35 |
+| 3Lz，3Lz | 4.72 | 4.13 |
+| 4T，4T | 7.60 | 6.65 |
+| 2A，2A | 3.30 | 3.30 |
+| 3T，3T+2T | 5.50 | 5.50 |
+
+[2026/27 Rule 612，第 71 页](https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Governance/Isu-Regulations/2026-FS---Pair-Sports-Rules-FINAL-20260513-1778685370-9916.pdf#page=71)规定第二次单跳取 80%。[2026/27 单人滑技术手册](https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Sports-Rules/Figure-Skating-Rules/Handbooks-Single-%26-Pair-Skating/TP-HandbookSingles-26-27-15-July-2026-1784641784-3364.pdf)还说明超额成组时只计首跳并标 `+REP`，该分支随相同赛季系数计算。[2025/26 单人滑技术手册，第 21 页](https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Sports-Rules/Figure-Skating-Rules/Handbooks-Single-%26-Pair-Skating/TP-Handbook-Singles-25-26-FINAL-21-July-2025-update-25-July-1753703999-2708.pdf#page=21)使用 70%。
+
+[Communication 2786](https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Governance/Transparency/ISU-Communications/2786-SinglesPairs-SOV-Update-260602-1780481099-6311.pdf#page=3) 和 [Communication 2707](https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Governance/Transparency/ISU-Communications/2707-ISU-SOV-SinglesPairs-2025-26-25-05-01-1747377995-9986.pdf#page=3)中，12 个三周、四周的单一欠周标记 `<` 分值一致。计分包单独提供这些分值，动作目录仍只列正常跳跃。例中 `3T<` 的 BV 为 3.36。用 20 秒和 60 秒两个明确时点、草稿分界 0，均无后半加成。3.36 × 0.80 = 2.688，3.36 × 0.70 = 2.352，行分按两位小数舍入。此处只验证输入的标记和跳跃 BV，不推断技术判定、GOE、PCS 或整套比赛成绩。
+
+新 2026/27 自由滑包在原资料版本后加 `-rep80-v1`，新 2025/26 自由滑包版本为 `isu-2025-26-comm-2707-rep70-v1`。识别上一版完整快照时，由服务端按原规则 ID 和原版本选择固定参数，返回 `HISTORICAL_RULES`。客户端显示历史提示，重选当前赛季才切换试算口径。打开方案不会回写记录。原先没有保存规则快照的方案无法还原缺失的版本，缺失的历史基准不补造。
+
+服务端回归见 `SeasonRepeatTest`、`RuleProfileAndIsuScoringTest` 和 `KnowledgeMemoryIntegrationTest`。设备回归在原七项之后，用合成数据创建两季及历史方案，从“准备”页打开并核对 `+REP`、2.69、2.35、4.13 与原始存档不变。

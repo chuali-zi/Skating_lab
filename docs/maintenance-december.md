@@ -43,3 +43,8 @@
 - 代码提交：`8740f46`、`d90709f`、`2097227`。[CI 48700045792](https://github.com/chuali-zi/Skating_lab/actions/runs/48700045792)：Java 96 项（94 通过、2 跳过，零失败/错误）；Android 单元测试和 Debug APK 构建成功。UI 实际设备/模拟器和完整 P15 手动编辑合并尚未验收；历史基线是保存的求解数据，不替代当前服务端重新计算。
 
 - 额外增加 CI 调试包交付：提交 `728918b`，[CI 48708277469](https://github.com/chuali-zi/Skating_lab/actions/runs/48708277469) 两端成功，[Debug APK 审阅包](https://github.com/chuali-zi/Skating_lab/actions/runs/48708277469/artifacts/16484327833) 已由 GitHub 成功上传，19,098,828 字节，含 APK、SHA256 校验文本与构建/提交说明，2026-12-18 11:49（北京时间）到期。仅在维护分支上传，保留 7 天；非生产发布，尚无真机安装、交互或 API 连接验收。
+
+## 2026-12-13
+
+- P14、P15、P17、P18 的补救草稿随服务、登录身份、选手与主方案分区。每份草稿记录自己的原版本、已完成动作、调整记录、基准和合并参照。保存时校验来源和目标预案，成功后只清理被确认的内容，保留同来源的其他情景与提交期间的新编辑。
+- `258daef` 的 [CI 49055539612](https://github.com/chuali-zi/Skating_lab/actions/runs/49055539612) 已完成。服务端 101 项中 99 项通过、2 项跳过。Android 单测和 APK 构建通过。[API 36 模拟器](https://github.com/chuali-zi/Skating_lab/actions/runs/49055539612/job/150895510080) 七项通过，包含断开服务、离线改到 162 秒、强停重开、登出和重连后精确清理。使用独立数据库和合成账号，无物理手机及线上账号验证。

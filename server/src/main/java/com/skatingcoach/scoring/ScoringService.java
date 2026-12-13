@@ -214,27 +214,9 @@ public final class ScoringService {
                 requestedSecondHalfStartIndex, isuZayakActive, checks, ref);
         List<Boolean> bonuses = bonusComp.decisions();
 
-        // Pre-scan for ISU Zayak: detect whether a high jump code (rev >= 3) occurs in any valid combo/sequence
-        Map<String, Boolean> highJumpAppearsInGroup = new HashMap<>();
-        if (isuZayakActive) {
-            int maxEl = maxElementsOf(rules);
-            int seenGroups = 0;
-            for (int i = 0; i < Math.min(elements.size(), maxEl); i++) {
-                Element el = elements.get(i);
-                ElementType t = effectiveType(el);
-                if (t == ElementType.COMBINATION || t == ElementType.SEQUENCE) {
-                    if (seenGroups < rules.zayak().maxGroups()) {
-                        seenGroups++;
-                        for (String raw : safeJumps(el)) {
-                            String code = normalizeJumpCode(raw);
-                            if (revolutionsOf(code) >= 3) {
-                                highJumpAppearsInGroup.put(code, true);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Count executions in order. An extra third occurrence in a later group cannot
+        // retroactively remove +REP from a pair of earlier solo jumps.
+        Set<String> highJumpAppearsInGroup = new HashSet<>();
 
         List<ElementScore> rows = new ArrayList<>();
         BigDecimal rawTotal = BigDecimal.ZERO;
@@ -324,7 +306,7 @@ public final class ScoringService {
                 if (groupCount > zp.maxGroups()) {
                     overGroupLimit = true;
                     add(checks, "GROUP_QUOTA", CheckStatus.VIOLATED, id,
-                            "连跳与连续跳合计超出上限（最多 " + zp.maxGroups() + " 组），仅首跳按 70% 计值。", ref);
+                            "连跳与连续跳合计超出上限（最多 " + zp.maxGroups() + " 组），仅首跳按 " + zp.repPercentage() + " 计值。", ref);
                 }
                 if (evalType == ElementType.SEQUENCE) {
                     seqCount++;
@@ -421,7 +403,7 @@ public final class ScoringService {
 
                 if (overGroupLimit) {
                     if (jIdx == 0 && effectiveBase != null) {
-                        BigDecimal factor = zp.soloRepFactor() != null ? zp.soloRepFactor() : ZayakPolicy.DEFAULT_SOLO_REP_FACTOR;
+                        BigDecimal factor = zp.repFactor();
                         effectiveBase = effectiveBase.add(value.multiply(factor));
                         repPenaltyElementIds.add(id);
                     }
@@ -454,7 +436,9 @@ public final class ScoringService {
                 }
 
                 // Free Skating Zayak repetition accounting
-                int occ = codeOccurrences.merge(code, 1, Integer::sum);
+                // The "<" call changes this row's BV, not its jump name or intended rotation count.
+                String repeatKey = rev >= 3 && code.equals(rev + fam + "<") ? rev + fam : code;
+                int occ = codeOccurrences.merge(repeatKey, 1, Integer::sum);
                 int famOcc = familyOccurrences.merge(fam, 1, Integer::sum);
 
                 if (zp.sameFamilyMax() != null && famOcc > zp.sameFamilyMax()) {
@@ -471,6 +455,7 @@ public final class ScoringService {
                     }
                     if (effectiveBase != null) effectiveBase = effectiveBase.add(value);
                 } else if (rev >= 3) {
+                    if (isGroup) highJumpAppearsInGroup.add(repeatKey);
                     if (occ > zp.sameJumpMax()) {
                         add(checks, "JUMP_REPETITION", CheckStatus.VIOLATED, id,
                                 code + " 最多出现 " + zp.sameJumpMax() + " 次，超额计 0 分。", ref);
@@ -479,26 +464,26 @@ public final class ScoringService {
                     if (occ == 2) {
                         // Even when both occurrences are inside combinations (e.g. 3F+3T & 3Lo+3T),
                         // this consumes one of the highRepeatMax (2) repeat slots!
-                        boolean exceedsHighQuota = !repeatedHighSet.contains(code)
+                        boolean exceedsHighQuota = !repeatedHighSet.contains(repeatKey)
                                 && repeatedHighSet.size() >= zp.highRepeatMax();
-                        boolean exceedsQuadQuota = rev >= 4 && !repeatedHighSet.contains(code)
+                        boolean exceedsQuadQuota = rev >= 4 && !repeatedHighSet.contains(repeatKey)
                                 && quadRepeatCount >= zp.quadRepeatMax();
                         if (exceedsHighQuota || exceedsQuadQuota) {
                             add(checks, "ZAYAK_HIGH_REPEAT_QUOTA", CheckStatus.VIOLATED, id,
                                     "三/四周跳最多仅允许 " + zp.highRepeatMax() + " 种重复（含连跳内），" + code + " 超出名额计 0 分。", ref);
                             continue;
                         }
-                        if (repeatedHighSet.add(code)) {
-                            repeatedHighJumps.add(code);
+                        if (repeatedHighSet.add(repeatKey)) {
+                            repeatedHighJumps.add(repeatKey);
                             if (rev >= 4) quadRepeatCount++;
                         }
                         // Check +REP: repeated triple/quad where NEITHER occurrence is in a combo/sequence
-                        if (evalType == ElementType.SINGLE && !highJumpAppearsInGroup.getOrDefault(code, false)) {
-                            BigDecimal factor = zp.soloRepFactor() != null ? zp.soloRepFactor() : ZayakPolicy.DEFAULT_SOLO_REP_FACTOR;
+                        if (evalType == ElementType.SINGLE && !highJumpAppearsInGroup.contains(repeatKey)) {
+                            BigDecimal factor = zp.repFactor();
                             if (effectiveBase != null) effectiveBase = effectiveBase.add(value.multiply(factor));
                             repPenaltyElementIds.add(id);
                             add(checks, "SOLO_REPEAT_REP", CheckStatus.VIOLATED, id,
-                                    code + " 两次均为独立单跳，第二次按 +REP（70%）折算。", ref);
+                                    code + " 两次均为独立单跳，第二次按 +REP（" + zp.repPercentage() + "）折算。", ref);
                             continue;
                         }
                     }

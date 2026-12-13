@@ -105,7 +105,7 @@ public class ExpertCorpus {
                 CountLimit.atMost(facts.get("sequence_limit").intValue()),CountLimit.atMost(facts.get("combo_max_length").intValue()),Map.of(),true,Set.of());
         var bonus=new BonusRule(true,new BigDecimal("120"),true,new BigDecimal("1.1"),
                 Set.of(ElementType.SINGLE,ElementType.COMBINATION,ElementType.SEQUENCE),Set.of(),3,3,AwardOrder.LAST);
-        return new RuleSet(SCOPE,revision(),"ISU R1、R2、R3、R6 · "+pack.bundleSha256,Map.copyOf(values),
+        return new RuleSet(SCOPE,revision() + ZayakPolicy.REP_2026_27_VERSION,"ISU R1、R2、R3、R6 · "+pack.bundleSha256,Map.copyOf(values),
                 bonus,BigDecimal.ONE,limits,facts.get("bv_places").intValue(),RoundingMode.HALF_UP,true,
                 List.of(),ZayakPolicy.isu202627Fs());
     }

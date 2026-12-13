@@ -1,0 +1,121 @@
+package com.skatingcoach.scoring;
+
+import static com.skatingcoach.scoring.ScoringModels.*;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.skatingcoach.api.ScoringController;
+import com.skatingcoach.knowledge.ExpertCorpus;
+import com.skatingcoach.planning.RecoverySolver;
+import java.math.BigDecimal;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class SeasonRepeatTest {
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final RuleProfileRegistry registry = new RuleProfileRegistry();
+    private final ScoringController controller = new ScoringController(registry, new RecoverySolver(registry));
+
+    private static Element jump(String id, String... codes) {
+        return new Element(id, codes.length == 1 ? ElementType.SINGLE : ElementType.COMBINATION,
+                List.of(codes), id.equals("a") ? new BigDecimal("20") : new BigDecimal("60"));
+    }
+
+    private Evaluation score(String profile, Element... elements) {
+        return controller.evaluate(new EvaluationRequest(List.of(elements), null, null, profile, 0));
+    }
+
+    @Test void allEightFreeSkatingProfilesReduceOnlyTheSecondSoloTripleOrQuad() {
+        for (var profile : registry.list()) {
+            if (!profile.segment().equals("FS")) continue;
+            String id = profile.id();
+            boolean current = profile.season().equals("2026/27");
+            for (String first : List.of("3T", "3T<")) {
+                var result = score(id, jump("a", first), jump("b", "3T<"));
+                assertThat(result.scoreComplete()).as(id).isTrue();
+                assertThat(result.ruleVersion()).isEqualTo(profile.ruleSet().version());
+                assertThat(result.elements().get(0).repPenaltyApplied()).isFalse();
+                var second = result.elements().get(1);
+                assertThat(second.bonusApplied()).isFalse();
+                assertThat(second.repPenaltyApplied()).isTrue();
+                assertThat(second.baseValue()).isEqualByComparingTo("3.36");
+                assertThat(second.evaluatedValue()).isEqualByComparingTo(current ? "2.69" : "2.35");
+                assertThat(result.zayakLedger().repPenaltyElementIds()).containsExactly("b");
+                assertThat(result.zayakLedger().repeatedHighJumps()).containsExactly("3T");
+                assertThat(result.checks()).anyMatch(c -> c.code().equals("SOLO_REPEAT_REP") &&
+                        c.message().contains(current ? "80%" : "70%") && c.elementId().equals("b"));
+            }
+            var quad = score(id, jump("a", "4T"), jump("b", "4T"));
+            assertThat(quad.elements().get(1).evaluatedValue()).isEqualByComparingTo(current ? "7.60" : "6.65");
+            var axels = score(id, jump("a", "2A"), jump("b", "2A"));
+            assertThat(axels.evaluatedTotal()).isEqualByComparingTo("6.60");
+            assertThat(axels.zayakLedger().repPenaltyElementIds()).isEmpty();
+            var combo = score(id, jump("a", "3T"), jump("b", "3T", "2T"));
+            assertThat(combo.elements().get(1).evaluatedValue()).isEqualByComparingTo("5.50");
+            assertThat(combo.zayakLedger().repPenaltyElementIds()).isEmpty();
+            var reversed = score(id, jump("a", "3T", "2T"), jump("b", "3T<"));
+            assertThat(reversed.elements().get(1).evaluatedValue()).isEqualByComparingTo("3.36");
+            assertThat(reversed.zayakLedger().repPenaltyElementIds()).isEmpty();
+        }
+    }
+
+    @Test void underRotationRowsMatchVerifiedScaleWithoutExpandingTheCleanPlanningCatalog() throws Exception {
+        var corpus = new ExpertCorpus(mapper);
+        var live = new RuleProfileRegistry(corpus);
+        var table = corpus.verifiedBaseValues();
+        for (var profile : live.list()) {
+            if (!profile.segment().equals("FS")) continue;
+            var calls = profile.ruleSet().baseValues().entrySet().stream().filter(e -> e.getKey().endsWith("<")).toList();
+            assertThat(calls).hasSize(12);
+            for (var entry : calls) {
+                assertThat(entry.getValue()).as(entry.getKey()).isEqualByComparingTo(table.get(entry.getKey()));
+            }
+        }
+        assertThat(live.sov202627()).doesNotContainKey("3T<");
+        assertThat(live.defaultProfile().ruleSet().version()).isNotEqualTo(corpus.revision());
+    }
+
+    @Test void extraThirdAttemptCannotRemoveEarlierPenaltyAndShortProgramStaysSeparate() {
+        var result = score(RuleProfileRegistry.DEFAULT_PROFILE_ID,
+                jump("a", "3T"), jump("b", "3T<"), jump("c", "3T", "2T"));
+        assertThat(result.elements().get(1).evaluatedValue()).isEqualByComparingTo("2.69");
+        // The 2T is also the fourth toe-loop family jump in this case, so it too gets zero.
+        assertThat(result.elements().get(2).evaluatedValue()).isEqualByComparingTo("0");
+        assertThat(result.checks()).anyMatch(c -> c.code().equals("JUMP_REPETITION"));
+        assertThat(result.checks()).anyMatch(c -> c.code().equals("JUMP_FAMILY_LIMIT"));
+        var distinctFamily = score(RuleProfileRegistry.DEFAULT_PROFILE_ID,
+                jump("a", "3S"), jump("b", "3S<"), jump("c", "3S", "2T"));
+        assertThat(distinctFamily.elements().get(1).evaluatedValue()).isEqualByComparingTo("2.75");
+        assertThat(distinctFamily.elements().get(2).evaluatedValue()).isEqualByComparingTo("1.30");
+        var sp = score("isu-2026-27-senior-women-sp", jump("a", "3T"), jump("b", "3T"));
+        assertThat(sp.elements().get(1).evaluatedValue()).isEqualByComparingTo("0");
+        assertThat(sp.zayakLedger().repPenaltyElementIds()).isEmpty();
+    }
+
+    @Test void onlyKnownHistoricalVersionsReplayAndOfficialParametersStayServerControlled() throws Exception {
+        var corpus = new ExpertCorpus(mapper);
+        var live = new RuleProfileRegistry(corpus);
+        var api = new ScoringController(live, new RecoverySolver(live));
+        var rows = List.of(jump("a", "3Lz"), jump("b", "3Lz"));
+        var current = live.defaultProfile().ruleSet();
+        ObjectNode snapshot = mapper.valueToTree(current);
+        ((ObjectNode) snapshot.path("zayak")).put("soloRepFactor", 0.99);
+        ((ObjectNode) snapshot.path("baseValues")).put("3Lz", 100);
+        var forged = mapper.treeToValue(snapshot, RuleSet.class);
+        assertThat(api.evaluate(new EvaluationRequest(rows, forged, null, null, 0))
+                .elements().get(1).evaluatedValue()).isEqualByComparingTo("4.72");
+
+        snapshot.put("version", corpus.revision());
+        var previous = mapper.treeToValue(snapshot, RuleSet.class);
+        var old = api.evaluate(new EvaluationRequest(rows, previous, null, current.id(), 0));
+        assertThat(old.ruleVersion()).isEqualTo(corpus.revision());
+        assertThat(old.scoreMode()).isEqualTo("HISTORICAL_RULES");
+        assertThat(old.elements().get(1).evaluatedValue()).isEqualByComparingTo("4.13");
+        var recovered = api.recovery(new RecoveryRequest(rows.subList(0, 1), rows, previous, null, null, 0));
+        assertThat(recovered.evaluation().evaluatedTotal()).isEqualByComparingTo(old.evaluatedTotal());
+        assertThat(recovered.evaluation().ruleVersion()).isEqualTo(old.ruleVersion());
+        var separate = api.evaluate(new EvaluationRequest(rows, previous, null, "isu-2026-27-junior-men-fs", 0));
+        assertThat(separate.elements().get(1).evaluatedValue()).isEqualByComparingTo("4.72");
+    }
+}

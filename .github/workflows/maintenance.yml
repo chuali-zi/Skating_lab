@@ -144,6 +144,9 @@ jobs:
             tmp/ci-device/recovery-offline-reopened.png
             tmp/ci-device/recovery-offline-time.png
             tmp/ci-device/recovery-synced.png
+            tmp/ci-device/season-2627.png
+            tmp/ci-device/season-2526.png
+            tmp/ci-device/season-historical.png
             tmp/ci-device/failure.png
             tmp/ci-device/failure.json
             tmp/ci-device/recovery-reopened.json
@@ -151,6 +154,9 @@ jobs:
             tmp/ci-device/recovery-offline-reopened.json
             tmp/ci-device/recovery-offline-time.json
             tmp/ci-device/recovery-synced.json
+            tmp/ci-device/season-2627.json
+            tmp/ci-device/season-2526.json
+            tmp/ci-device/season-historical.json
             tmp/ci-device/reorder-restored.json
           if-no-files-found: ignore
           retention-days: 3

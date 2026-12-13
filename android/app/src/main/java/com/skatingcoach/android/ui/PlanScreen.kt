@@ -114,6 +114,13 @@ internal fun PlanScreen(
             )
 
             // Context warnings (compact, only shown when truly needed)
+            if (evaluation?.scoreMode == "HISTORICAL_RULES") {
+                InlineAlertStrip(
+                    if (recovery) "历史计分版本 · 保留原预案规则和基准。"
+                    else "历史计分版本 · 如需按新规则试算，请在上方重选赛季。",
+                    ext.amber, ext.amberSoft,
+                )
+            }
             if (state.localRecoveries.isNotEmpty()) LocalRecoveryActions(state, vm)
             if (recovery) state.recoveryConflict()?.let {
                 InlineAlertStrip(it, ext.amber, ext.amberSoft)

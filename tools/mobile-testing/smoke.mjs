@@ -235,6 +235,48 @@ try {
     const clean=await ui.waitFor('可用单跳');
     assert(!clean.some(n=>n.text.includes('本机预案草稿')));
   });
+  await check('open both seasons and replay historical solo repetition without mutating the stored plan',async()=>{
+    const profiles = (await api('/rule-profiles')).items;
+    const latest = profiles.find(p=>p.id==='isu-2026-27-senior-women-fs').ruleSet;
+    const previous = profiles.find(p=>p.id==='isu-2025-26-senior-women-fs').ruleSet;
+    assert.equal(latest.zayak.soloRepFactor,0.8);
+    assert.equal(previous.zayak.soloRepFactor,0.7);
+    const legacy = structuredClone(latest);
+    assert(legacy.version.endsWith('-rep80-v1'));
+    legacy.version=legacy.version.slice(0,-'-rep80-v1'.length);
+    legacy.zayak.soloRepFactor=0.7;
+    for(const code of Object.keys(legacy.baseValues)) if(code.endsWith('<')) delete legacy.baseValues[code];
+    const scenarios = [
+      {tag:'2627',rules:latest,first:'3T',second:'3T<',value:'2.69'},
+      {tag:'2526',rules:previous,first:'3T',second:'3T<',value:'2.35'},
+      {tag:'historical',rules:legacy,first:'3Lz',second:'3Lz',value:'4.13'},
+    ];
+    for(const s of scenarios) {
+      const elements=[s.first,s.second,'2A'].map((jump,i)=>({
+        id:'row-'+i, type:'SINGLE', jumps:[jump], plannedStartSeconds:20+i*30,
+      }));
+      const body={elements,ruleProfileId:s.rules.id,ruleSet:s.rules,secondHalfStartIndex:0};
+      const response=await fetch(apiBase+'/plans',{method:'POST',
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({kind:'MAIN',title:'REP-'+s.tag+'-'+testName,body})});
+      assert(response.ok,'Failed to seed isolated scoring fixture '+s.tag);
+      s.plan=await response.json();
+    }
+    await ui.tap('连接服务');
+    await ui.waitFor('连接 Skating Lab 服务');
+    await ui.tap('连接',{last:true});
+    await ui.waitFor('切换规则');
+    for(const s of scenarios) {
+      await ui.tap('准备');
+      await ui.scrollTo(s.plan.title);
+      await ui.tap(s.plan.title);
+      await ui.waitFor('+REP');
+      await ui.find(s.value);
+      if(s.tag==='historical') await ui.waitFor('历史计分版本');
+      await ui.capture('season-'+s.tag);
+      assert.deepEqual(await api('/plans/'+s.plan.id),s.plan,'Opening a snapshot must not write it');
+    }
+  });
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {
   report.finishedAt=new Date().toISOString();

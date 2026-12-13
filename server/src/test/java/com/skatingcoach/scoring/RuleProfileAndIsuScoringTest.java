@@ -206,7 +206,7 @@ class RuleProfileAndIsuScoringTest {
         assertThat(eval3.checks()).anyMatch(c -> c.code().equals("ZAYAK_HIGH_REPEAT_QUOTA") && c.status() == CheckStatus.VIOLATED);
         assertThat(eval3.elements().get(5).evaluatedValue()).isEqualByComparingTo("0.00");
 
-        // Solo repeat (+REP 70%): two solo 3Lz (neither in combo) -> 2nd 3Lz = 5.90 * 0.70 * 1.1 = 4.54!
+        // 2026/27 Rule 612: second solo 3Lz = 5.90 * 0.80 * 1.1 = 5.19 after rounding.
         List<Element> soloRep = List.of(
                 new Element("e1", ElementType.SINGLE, List.of("3Lz")),
                 new Element("e2", ElementType.COMBINATION, List.of("3F", "3T")),
@@ -218,7 +218,10 @@ class RuleProfileAndIsuScoringTest {
         Evaluation repEval = scoring.evaluate(new EvaluationRequest(soloRep, fs2627, null, "isu-2026-27-senior-women-fs", 3));
         assertThat(repEval.zayakLedger().repPenaltyElementIds()).containsExactly("e6");
         assertThat(repEval.elements().get(5).repPenaltyApplied()).isTrue();
-        assertThat(repEval.elements().get(5).evaluatedValue()).isEqualByComparingTo("4.54");
+        assertThat(repEval.elements().get(5).evaluatedValue()).isEqualByComparingTo("5.19");
+        RuleSet oldSeason = registry.find("isu-2025-26-senior-women-fs").orElseThrow().ruleSet();
+        Evaluation oldRep = scoring.evaluate(new EvaluationRequest(soloRep, oldSeason, null, oldSeason.id(), 3));
+        assertThat(oldRep.elements().get(5).evaluatedValue()).isEqualByComparingTo("4.54");
     }
 
     @Test
@@ -235,7 +238,9 @@ class RuleProfileAndIsuScoringTest {
                 new Element("e6", ElementType.SINGLE, List.of("3F"))
         );
         Evaluation gEval = scoring.evaluate(new EvaluationRequest(threeGroups, fs2627, null, "isu-2026-27-senior-women-fs", 3));
-        assertThat(gEval.checks()).anyMatch(c -> c.code().equals("GROUP_QUOTA") && c.status() == CheckStatus.VIOLATED);
+        assertThat(gEval.checks()).anyMatch(c -> c.code().equals("GROUP_QUOTA") && c.status() == CheckStatus.VIOLATED
+                && c.message().contains("80%"));
+        assertThat(gEval.elements().get(2).evaluatedValue()).isEqualByComparingTo("3.92");
 
         // 26/27: 1Eu combo + Axel SEQUENCE conflict!
         List<Element> eulerSeq = List.of(

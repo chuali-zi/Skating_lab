@@ -62,6 +62,9 @@ class KnowledgeMemoryIntegrationTest {
     @Autowired MemoryService memory; @Autowired KnowledgeService knowledge;
     @Autowired CoachContextService contexts; @Autowired TenantJdbc tenant;
     @Autowired PlanService plans; @Autowired ObjectMapper mapper;
+    @Autowired RuleProfileRegistry profiles;
+    @Autowired ExpertCorpus officialCorpus;
+    @Autowired com.skatingcoach.api.ScoringController scoringApi;
     @Autowired JdbcTemplate jdbc; @Autowired DocumentParser parser; @Autowired SourceStorage storage;
     @Autowired com.skatingcoach.coach.RecommendationService recommendations;
     @Autowired com.skatingcoach.conversation.ConversationService conversations;
@@ -156,6 +159,44 @@ class KnowledgeMemoryIntegrationTest {
         var unchanged = plans.get(alice, original.id());
         assertThat(unchanged.revision()).isEqualTo(remote.revision());
         assertThat(unchanged.body().path("elements").get(1).path("plannedStartSeconds").asInt()).isEqualTo(160);
+    }
+
+    @Test void storedSeventyPercentVersionAndRecoveryBaselineSurviveTheEightyPercentRelease() {
+        var latest = profiles.defaultProfile().ruleSet();
+        ObjectNode prior = mapper.valueToTree(latest);
+        prior.put("version", officialCorpus.revision());
+        ((ObjectNode) prior.path("zayak")).put("soloRepFactor", new BigDecimal("0.70"));
+        ObjectNode values = (ObjectNode) prior.path("baseValues");
+        values.remove(latest.baseValues().keySet().stream().filter(k -> k.endsWith("<")).toList());
+        var rows = List.of(new Element("a", ElementType.SINGLE, List.of("3Lz"), new BigDecimal("20")),
+                new Element("b", ElementType.SINGLE, List.of("3Lz"), new BigDecimal("60")));
+        var body = mapper.createObjectNode().put("ruleProfileId", latest.id());
+        body.set("elements", mapper.valueToTree(rows));
+        body.set("ruleSet", prior);
+        var plan = plans.create(alice, new PlanInput("Previous revision", Kind.MAIN, body, null));
+        var stored = plans.get(alice, plan.id());
+        var rules = mapper.convertValue(stored.body().path("ruleSet"), RuleSet.class);
+        var historical = scoringApi.evaluate(new EvaluationRequest(rows, rules, null, latest.id(), 0));
+        assertThat(historical.evaluatedTotal()).isEqualByComparingTo("10.03");
+        assertThat(historical.ruleVersion()).isEqualTo(officialCorpus.revision());
+        var fresh = scoringApi.evaluate(new EvaluationRequest(rows, null, null, latest.id(), 0));
+        assertThat(fresh.evaluatedTotal()).isEqualByComparingTo("10.62");
+        assertThat(fresh.ruleVersion()).isNotEqualTo(historical.ruleVersion());
+
+        var baseline = mapper.createObjectNode().put("originalBv", historical.evaluatedTotal())
+                .put("unchangedFailureBv", new BigDecimal("9.23")).put("ruleSetId", latest.id())
+                .put("ruleVersion", historical.ruleVersion()).put("timingBasis", "TIMED_V1");
+        var request = new RecoveryInput(plan.revision(), "Keep history", rows.subList(0, 1), rows,
+                null, null, "synthetic", null, latest.id(), 0, UUID.randomUUID(), "", baseline);
+        var recovery = plans.recovery(alice, plan.id(), request);
+        var replay = plans.recovery(alice, plan.id(), request);
+        assertThat(replay.plan().id()).isEqualTo(recovery.plan().id());
+        assertThat(replay.evaluation().evaluatedTotal()).isEqualByComparingTo("10.03");
+        var oldBody = plans.get(alice, replay.plan().id()).body();
+        assertThat(oldBody.at("/recoveryBaseline/originalBv").decimalValue()).isEqualByComparingTo("10.03");
+        assertThat(oldBody.at("/recoveryBaseline/ruleVersion").asText()).isEqualTo(historical.ruleVersion());
+        assertThat(oldBody.at("/ruleSet/version").asText()).isEqualTo(historical.ruleVersion());
+        assertThat(plans.get(alice, plan.id())).isEqualTo(stored);
     }
 
     @Test void savedRecoveryCanBeEditedWhenFrozenTimeHasTheSameValue() throws Exception {

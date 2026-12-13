@@ -72,8 +72,24 @@ public final class ScoringModels {
     ) {
         public static final BigDecimal DEFAULT_SOLO_REP_FACTOR = new BigDecimal("0.70");
 
+        public static final String REP_2026_27_VERSION = "-rep80-v1";
+
         public static ZayakPolicy isu202627Fs() {
-            return new ZayakPolicy(true, false, true, true, 2, 1, 2, 1, 2, 3, 1, false, true, DEFAULT_SOLO_REP_FACTOR);
+            return new ZayakPolicy(true, false, true, true, 2, 1, 2, 1, 2, 3, 1, false, true, new BigDecimal("0.80"));
+        }
+
+        public ZayakPolicy withSoloRepFactor(BigDecimal factor) {
+            return new ZayakPolicy(enabled, shortProgram, axelRequired, quadAllowed, maxGroups, maxThreeJumpGroups,
+                    highRepeatMax, quadRepeatMax, sameJumpMax, sameFamilyMax, eulerMax, eulerCountsAsListedJump,
+                    eulerSequenceExclusive, factor);
+        }
+
+        public BigDecimal repFactor() {
+            return soloRepFactor == null ? DEFAULT_SOLO_REP_FACTOR : soloRepFactor;
+        }
+
+        public String repPercentage() {
+            return repFactor().movePointRight(2).stripTrailingZeros().toPlainString() + "%";
         }
 
         public static ZayakPolicy isu202526Fs() {
