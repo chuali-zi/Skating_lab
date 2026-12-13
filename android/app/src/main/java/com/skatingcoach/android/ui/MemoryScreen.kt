@@ -226,7 +226,7 @@ internal fun MemoryScreen(
             onDismissRequest = { showAddSheet = false },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+            dragHandle = { SheetGrip() },
         ) {
             Column(
                 Modifier

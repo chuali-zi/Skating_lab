@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -102,6 +103,12 @@ internal fun SkatingCard(
 }
 
 @Composable
+internal fun SheetGrip() {
+    // Keep Material's native dismiss semantics and a full-size grab area in both themes.
+    BottomSheetDefaults.DragHandle(width = 56.dp, height = 5.dp, color = MaterialTheme.colorScheme.outline)
+}
+
+@Composable
 internal fun IcePillSwitch(
     options: List<String>,
     selectedIndex: Int,
@@ -130,7 +137,8 @@ internal fun IcePillSwitch(
             }
         }
         Box(
-            Modifier.align(Alignment.BottomStart).offset(x = start).width(width).padding(horizontal = 10.dp)
+            Modifier.align(Alignment.BottomStart).offset { IntOffset(start.roundToPx(), 0) }
+                .width(width).padding(horizontal = 10.dp)
                 .height(3.dp).background(ext.iceAccent, RoundedCornerShape(4.dp)),
         )
     }
@@ -226,7 +234,7 @@ internal fun RuleProfilePickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+        dragHandle = { SheetGrip() },
     ) {
         Column(
             modifier = Modifier
@@ -396,7 +404,7 @@ internal fun JumpEditBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+        dragHandle = { SheetGrip() },
     ) {
         Column(
             modifier = Modifier
@@ -424,6 +432,7 @@ internal fun JumpEditBottomSheet(
                     if (onDelete != null) {
                         TextButton(
                             onClick = { onDelete(); onDismiss() },
+                            modifier = Modifier.heightIn(min = 48.dp),
                             colors = ButtonDefaults.textButtonColors(contentColor = ext.rose),
                         ) {
                             Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp))
@@ -444,7 +453,7 @@ internal fun JumpEditBottomSheet(
                     shape = RoundedCornerShape(12.dp),
                     trailingIcon = {
                         if (jumpText.isNotBlank()) {
-                            IconButton(onClick = { jumpText = "" }) {
+                            IconButton(onClick = { jumpText = "" }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Outlined.Close, "清空", Modifier.size(18.dp))
                             }
                         }

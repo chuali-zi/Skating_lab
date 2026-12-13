@@ -153,7 +153,7 @@ internal fun PlanScreen(
                             it.recoveryMergeBase != null && it.sourcePlanId == state.draft.planId &&
                                 (state.draft.planRevision ?: 0L) > (it.sourcePlanRevision ?: Long.MAX_VALUE)
                         } == true) {
-                        TextButton(onClick = { vm.previewRecoveryUpdate() }, enabled = state.busy == null) {
+                        TextButton(onClick = { vm.previewRecoveryUpdate() }, modifier = Modifier.heightIn(min = 48.dp), enabled = state.busy == null) {
                             Text("预览与最新主编排合并")
                         }
                     }
@@ -1021,7 +1021,8 @@ private fun CompactJumpRow(
     hasViolation: Boolean,
     isDragging: Boolean,
     onClick: (() -> Unit)?,
-    dragHandleModifier: Modifier,
+    modifier: Modifier = Modifier,
+    dragHandleModifier: Modifier = Modifier,
 ) {
     val ext = SkatingThemeTokens.colors
     val elevation by animateDpAsState(if (isDragging) 6.dp else 0.dp, tween(110), label = "rowElev")
@@ -1061,7 +1062,7 @@ private fun CompactJumpRow(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth().scale(scale),
+        modifier = modifier.fillMaxWidth().scale(scale),
         shape = RoundedCornerShape(
             topStart = if (index == 0) 14.dp else 0.dp,
             topEnd = if (index == 0) 14.dp else 0.dp,
@@ -1278,7 +1279,7 @@ private fun RecoveryScenarioSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+        dragHandle = { SheetGrip() },
     ) {
         Column(
             modifier = Modifier
@@ -1412,7 +1413,7 @@ private fun LocalRecoveryActions(state: CoachUiState, vm: CoachViewModel) {
         }
         if (active && state.recoverySaved != null && state.recoveryConflict() != null &&
             state.recoverySourceWarning() == null && !state.draft.contextInvalidated) {
-            TextButton(onClick = vm::keepRecoveryAsCopy, enabled = state.busy == null) { Text("另存新预案") }
+            TextButton(onClick = vm::keepRecoveryAsCopy, modifier = Modifier.heightIn(min = 48.dp), enabled = state.busy == null) { Text("另存新预案") }
         }
     }
     if (show) {
@@ -1423,17 +1424,53 @@ private fun LocalRecoveryActions(state: CoachUiState, vm: CoachViewModel) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(state.draft.title, style = MaterialTheme.typography.titleSmall)
                     state.localRecoveries.forEach { entry ->
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Text(entry.saved?.title ?: "新预案 · 已完成 ${entry.body.completedPrefix.size} 跳")
-                        Text(entry.description, style = MaterialTheme.typography.bodySmall)
-                        Row {
-                            TextButton(onClick = { show = false; vm.resumeLocalRecovery(entry.id) }) { Text("继续编辑") }
-                            TextButton(onClick = { show = false; deleting = entry }) { Text("删除本机草稿") }
+                        HorizontalDivider(Modifier.padding(vertical = 10.dp), color = ext.cardBorder)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                entry.saved?.title ?: "新预案 · 已完成 ${entry.body.completedPrefix.size} 跳",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            val changes = draftTimeChanges(entry.saved?.body?.elements.orEmpty(), entry.body.elements)
+                            if (changes.isNotEmpty()) {
+                                Column(
+                                    Modifier.fillMaxWidth().background(ext.iceAccentSoft, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        "合乐时间 · 已保存 → 本机",
+                                        color = ext.iceAccent, style = MaterialTheme.typography.labelMedium,
+                                    )
+                                    changes.forEach { change ->
+                                        Text(
+                                            change, color = MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(entry.description, style = MaterialTheme.typography.bodySmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { show = false; vm.resumeLocalRecovery(entry.id) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) { Text("继续编辑") }
+                                TextButton(
+                                    onClick = { show = false; deleting = entry },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    colors = ButtonDefaults.textButtonColors(contentColor = ext.rose),
+                                ) { Text("删除本机草稿") }
+                            }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { show = false }) { Text("关闭") } },
+            confirmButton = {
+                TextButton(onClick = { show = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("关闭") }
+            },
         )
     }
     deleting?.let { entry ->
@@ -1441,8 +1478,14 @@ private fun LocalRecoveryActions(state: CoachUiState, vm: CoachViewModel) {
             onDismissRequest = { deleting = null },
             title = { Text("删除这份本机草稿？") },
             text = { Text("未同步的改动将丢失。已保存的方案和其他草稿不受影响。") },
-            confirmButton = { TextButton(onClick = { deleting = null; vm.discardLocalRecovery(entry.id) }) { Text("删除") } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(
+                    onClick = { deleting = null; vm.discardLocalRecovery(entry.id) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = ext.rose),
+                ) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") } },
         )
     }
 }

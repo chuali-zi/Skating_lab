@@ -139,7 +139,7 @@ private fun DocumentsSubTab(
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 trailingIcon = {
-                    IconButton(onClick = { if (query.isNotBlank()) vm.searchKnowledge(query) }) {
+                    IconButton(onClick = { if (query.isNotBlank()) vm.searchKnowledge(query) }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Search, "搜索资料")
                     }
                 },
@@ -167,7 +167,7 @@ private fun DocumentsSubTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("我的资料（${state.knowledge.size}）", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                IconButton(onClick = vm::refresh, enabled = state.busy == null && state.connected, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = vm::refresh, enabled = state.busy == null && state.connected, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Outlined.Refresh, "刷新", Modifier.size(18.dp))
                 }
             }
@@ -220,7 +220,7 @@ private fun DocumentsSubTab(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -243,6 +243,7 @@ private fun DocumentsSubTab(
                             if (src.url.startsWith("https://")) {
                                 TextButton(
                                     onClick = { uriHandler.openUri(src.url) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                                 ) {
                                     Text("打开官方文档", style = MaterialTheme.typography.labelMedium)
@@ -265,7 +266,7 @@ private fun DocumentsSubTab(
             onDismissRequest = { showAddTextSheet = false },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+            dragHandle = { SheetGrip() },
         ) {
             Column(
                 Modifier

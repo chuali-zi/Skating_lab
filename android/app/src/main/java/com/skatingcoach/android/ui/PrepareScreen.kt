@@ -729,7 +729,7 @@ private fun ComboBuilderBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+        dragHandle = { SheetGrip() },
     ) {
         Column(
             modifier = Modifier
@@ -753,7 +753,7 @@ private fun ComboBuilderBottomSheet(
                 shape = RoundedCornerShape(12.dp),
                 trailingIcon = {
                     if (input.isNotBlank()) {
-                        IconButton(onClick = { input = "" }) {
+                        IconButton(onClick = { input = "" }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Outlined.Close, "清空", Modifier.size(18.dp))
                         }
                     }

@@ -197,6 +197,15 @@ try {
         assert(nodes.some(n=>n.text===value.toFixed(2)), 'Missing historical BV '+value);
       }
       await ui.capture('recovery-offline-reopened');
+      await ui.tap(pending);
+      const picker=await ui.waitFor('2:40 → 2:42');
+      assert(picker.some(n=>n.text.includes('第 2 跳 · 2A') && n.text.includes('2:40 → 2:42')),
+          'Draft should identify the edited jump and compare saved and local times');
+      assert(picker.some(n=>n.text==='删除本机草稿'));
+      await ui.capture('recovery-offline-picker');
+      await ui.tap('继续编辑');
+      const resumed=await ui.waitFor(pending);
+      assert(resumed.some(n=>n.text==='2:42') && resumed.some(n=>n.label==='已完成锁定'));
       await ui.tap('02');
       await ui.waitFor('编辑第');
       await ui.scrollTo('高级 · 合乐时间点（可选）');

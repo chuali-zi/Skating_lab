@@ -88,7 +88,7 @@ internal fun VideoEvidenceScreen(
                 ) {
                     Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp), tint = ext.iceAccent)
                     Text("连接服务后可上传训练短视频做关键帧观察复核。", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    FilledTonalButton(onClick = onConnect, shape = RoundedCornerShape(10.dp)) { Text("连接") }
+                    FilledTonalButton(onClick = onConnect, modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(10.dp)) { Text("连接") }
                 }
             }
             return
@@ -105,6 +105,7 @@ internal fun VideoEvidenceScreen(
                 OutlinedButton(
                     onClick = { consent = false; pick.launch(arrayOf("video/mp4")) },
                     enabled = !sending,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(11.dp),
                 ) {
                     Icon(Icons.Outlined.VideoLibrary, null, Modifier.size(18.dp))
@@ -174,7 +175,7 @@ internal fun VideoEvidenceScreen(
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("历史观察片段", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    IconButton(onClick = { refresh++ }, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = { refresh++ }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Refresh, "刷新", Modifier.size(18.dp))
                     }
                 }
@@ -246,11 +247,11 @@ private fun VideoDetail(
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(job?.let { videoStatus(it.status) } ?: "读取中…", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = { attempt++ }, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = { attempt++ }, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Outlined.Refresh, "重新读取", Modifier.size(18.dp))
                 }
                 if (job != null) {
-                    IconButton(onClick = { confirmDelete = true }, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = { confirmDelete = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.DeleteOutline, "删除片段", Modifier.size(18.dp), tint = ext.rose)
                     }
                 }

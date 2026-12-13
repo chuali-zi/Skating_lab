@@ -59,7 +59,7 @@ internal fun ExpertScreen(
                     ) {
                         Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp), tint = ext.iceAccent)
                         Text("连接服务后即可向花滑规则教练提问查证。", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        FilledTonalButton(onClick = onConnect, shape = RoundedCornerShape(10.dp)) { Text("连接") }
+                        FilledTonalButton(onClick = onConnect, modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(10.dp)) { Text("连接") }
                     }
                 }
             }
@@ -71,10 +71,10 @@ internal fun ExpertScreen(
                     Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
+                    FlowRow(
                         Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text("花滑规则与技术问答", style = MaterialTheme.typography.titleMedium)
                         StatusPill(
@@ -88,15 +88,18 @@ internal fun ExpertScreen(
                         quickPrompts.forEach { sample ->
                             Surface(
                                 onClick = { question = sample; reply = null },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                             ) {
-                                Text(
-                                    sample,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Box(
+                                    Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Text(
+                                        sample, style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }

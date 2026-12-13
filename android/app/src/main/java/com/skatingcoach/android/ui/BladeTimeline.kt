@@ -24,6 +24,18 @@ internal fun planClock(seconds: Double?): String {
     return "${minutes.toBigInteger()}:" + (if (remainder < BigDecimal.TEN) "0" else "") + value
 }
 
+/** The saved plan is the baseline for this preview. Reordering alone never changes a clock. */
+internal fun draftTimeChanges(saved: List<PlanElement>, current: List<PlanElement>): List<String> =
+    current.mapIndexedNotNull { index, row ->
+        if (row.id.isBlank() || current.count { it.id == row.id } != 1) return@mapIndexedNotNull null
+        val before = saved.singleOrNull { it.id == row.id } ?: return@mapIndexedNotNull null
+        val oldTime = planClock(before.plannedStartSeconds)
+        val newTime = planClock(row.plannedStartSeconds)
+        if (oldTime == newTime) return@mapIndexedNotNull null
+        val code = if (row.jumps.isEmpty()) "待定" else jumpNotation(row)
+        "第 ${index + 1} 跳 · $code\n$oldTime → $newTime"
+    }
+
 /** Unordered or incomplete clocks do not establish a continuous first/second half. */
 internal fun hasOrderedClock(rows: List<PlanElement>): Boolean {
     var previous = 0.0

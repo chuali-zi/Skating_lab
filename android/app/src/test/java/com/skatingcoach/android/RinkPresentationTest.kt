@@ -23,6 +23,26 @@ class RinkPresentationTest {
         assertEquals("2:42", planClock(162.0))
     }
 
+    @Test fun draftClocksCompareSavedIdentityEvenAfterReorderAndDoNotInventEdits() {
+        val combo = PlanElement("a", jumps = listOf("3S", "2T"), plannedStartSeconds = 167.0)
+        val axel = PlanElement("b", jumps = listOf("2A"), plannedStartSeconds = 160.0)
+        val saved = listOf(combo, axel)
+        val edit = combo.copy(plannedStartSeconds = 171.0)
+        assertTrue(draftTimeChanges(saved, saved.reversed()).isEmpty())
+        assertTrue(draftTimeChanges(emptyList(), listOf(edit)).isEmpty())
+        assertTrue(draftTimeChanges(saved, listOf(edit.copy(id = "new"))).isEmpty())
+        assertTrue(draftTimeChanges(saved + combo, listOf(edit)).isEmpty())
+        assertTrue(draftTimeChanges(saved, listOf(edit, edit)).isEmpty())
+        assertEquals(
+            listOf("第 1 跳 · 2A\n2:40 → 2:42", "第 2 跳 · 3S+2T\n2:47 → 2:51"),
+            draftTimeChanges(saved, listOf(axel.copy(plannedStartSeconds = 162.0), edit)),
+        )
+        assertEquals(
+            listOf("第 1 跳 · 3S+2T\n2:47 → 待定"),
+            draftTimeChanges(saved, listOf(combo.copy(plannedStartSeconds = null))),
+        )
+    }
+
     @Test fun phasesRequireServerEvidenceNotThePositionOfTheDraftLine() {
         val first = ElementScore("a", bonusApplied = false, bonusStatus = "FIRST_HALF")
         val second = ElementScore("b", bonusApplied = true, bonusStatus = "SECOND_HALF_BONUS")

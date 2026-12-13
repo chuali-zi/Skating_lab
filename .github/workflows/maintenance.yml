@@ -142,6 +142,7 @@ jobs:
             tmp/ci-device/recovery-reopened.png
             tmp/ci-device/recovery-merged.png
             tmp/ci-device/recovery-offline-reopened.png
+            tmp/ci-device/recovery-offline-picker.png
             tmp/ci-device/recovery-offline-time.png
             tmp/ci-device/recovery-synced.png
             tmp/ci-device/season-2627.png
@@ -152,6 +153,7 @@ jobs:
             tmp/ci-device/recovery-reopened.json
             tmp/ci-device/recovery-merged.json
             tmp/ci-device/recovery-offline-reopened.json
+            tmp/ci-device/recovery-offline-picker.json
             tmp/ci-device/recovery-offline-time.json
             tmp/ci-device/recovery-synced.json
             tmp/ci-device/season-2627.json

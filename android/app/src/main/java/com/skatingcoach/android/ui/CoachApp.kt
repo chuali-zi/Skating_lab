@@ -276,7 +276,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             onDismissRequest = vm::closeMemorySource,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+            dragHandle = { SheetGrip() },
         ) {
             Column(
                 Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp).verticalScroll(rememberScrollState()),
@@ -295,7 +295,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             onDismissRequest = vm::closeEvidence,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+            dragHandle = { SheetGrip() },
         ) {
             Column(
                 Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp).verticalScroll(rememberScrollState()),
@@ -316,7 +316,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             onDismissRequest = vm::closeKnowledgeDetail,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
+            dragHandle = { SheetGrip() },
         ) {
             LazyColumn(
                 modifier = Modifier.navigationBarsPadding(),
