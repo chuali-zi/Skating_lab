@@ -214,9 +214,11 @@ public final class ScoringService {
                 requestedSecondHalfStartIndex, isuZayakActive, checks, ref);
         List<Boolean> bonuses = bonusComp.decisions();
 
-        // Count executions in order. An extra third occurrence in a later group cannot
-        // retroactively remove +REP from a pair of earlier solo jumps.
-        Set<String> highJumpAppearsInGroup = new HashSet<>();
+        // Replay the previous algorithm as well as its factor. New profiles count in
+        // execution order, so a later third occurrence cannot remove an earlier +REP.
+        boolean ordered = isuZayakActive && rules.zayak().repetitionByExecution();
+        Set<String> highJumpAppearsInGroup = isuZayakActive && !ordered && !rules.zayak().shortProgram()
+                ? previousGroupJumps(elements, rules) : new HashSet<>();
 
         List<ElementScore> rows = new ArrayList<>();
         BigDecimal rawTotal = BigDecimal.ZERO;
@@ -437,7 +439,7 @@ public final class ScoringService {
 
                 // Free Skating Zayak repetition accounting
                 // The "<" call changes this row's BV, not its jump name or intended rotation count.
-                String repeatKey = rev >= 3 && code.equals(rev + fam + "<") ? rev + fam : code;
+                String repeatKey = ordered && rev >= 3 && code.equals(rev + fam + "<") ? rev + fam : code;
                 int occ = codeOccurrences.merge(repeatKey, 1, Integer::sum);
                 int famOcc = familyOccurrences.merge(fam, 1, Integer::sum);
 
@@ -455,7 +457,7 @@ public final class ScoringService {
                     }
                     if (effectiveBase != null) effectiveBase = effectiveBase.add(value);
                 } else if (rev >= 3) {
-                    if (isGroup) highJumpAppearsInGroup.add(repeatKey);
+                    if (ordered && isGroup) highJumpAppearsInGroup.add(repeatKey);
                     if (occ > zp.sameJumpMax()) {
                         add(checks, "JUMP_REPETITION", CheckStatus.VIOLATED, id,
                                 code + " 最多出现 " + zp.sameJumpMax() + " 次，超额计 0 分。", ref);
@@ -606,6 +608,23 @@ public final class ScoringService {
             }
         }
         return sb.toString();
+    }
+
+    private static Set<String> previousGroupJumps(List<Element> elements, RuleSet rules) {
+        Set<String> grouped = new HashSet<>();
+        int remaining = rules.zayak().maxGroups();
+        int count = Math.min(elements.size(), maxElementsOf(rules));
+        for (int i = 0; i < count && remaining > 0; i++) {
+            Element element = elements.get(i);
+            ElementType type = effectiveType(element);
+            if (type != ElementType.COMBINATION && type != ElementType.SEQUENCE) continue;
+            remaining--;
+            for (String raw : safeJumps(element)) {
+                String code = normalizeJumpCode(raw);
+                if (revolutionsOf(code) >= 3) grouped.add(code);
+            }
+        }
+        return grouped;
     }
 
     private static int maxElementsOf(RuleSet rules) {

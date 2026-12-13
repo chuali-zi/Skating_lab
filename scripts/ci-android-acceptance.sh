@@ -86,6 +86,22 @@ adb -s "$ADB_SERIAL" shell input keyevent 82
 adb -s "$ADB_SERIAL" shell wm size 1080x2400
 adb -s "$ADB_SERIAL" shell wm density 420
 adb -s "$ADB_SERIAL" shell settings put system font_scale 1.0
+# Boot completed can precede the first usable Quickstep window. Wait for the launcher
+# after the display changes, before opening the app. Never dismiss an ANR dialog.
+timeout 45s adb -s "$ADB_SERIAL" shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME
+launcher="$(adb -s "$ADB_SERIAL" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | tail -n1 | cut -d/ -f1)"
+[[ "$launcher" =~ ^[a-zA-Z0-9_.]+$ ]]
+home_ready=false
+for attempt in {1..6}; do
+  home_dump="/data/local/tmp/skating-home-$attempt.xml"
+  if timeout 15s adb -s "$ADB_SERIAL" shell uiautomator dump "$home_dump" >/dev/null &&
+     timeout 5s adb -s "$ADB_SERIAL" shell cat "$home_dump" | grep -F "package=\"$launcher\"" >/dev/null; then
+    home_ready=true
+    break
+  fi
+  sleep 1
+done
+[[ "$home_ready" == true ]] || { echo "Emulator launcher not ready before app startup"; exit 1; }
 adb -s "$ADB_SERIAL" reverse tcp:8080 tcp:8080
 adb -s "$ADB_SERIAL" install -r "$apk"
 adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android/.MainActivity

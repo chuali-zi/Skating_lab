@@ -63,6 +63,7 @@ internal fun PlanScreen(
 
     val rows = if (recovery) state.recoveryBody?.elements.orEmpty() else state.draft.elements
     val evaluation = if (recovery) state.recoveryEvaluation else state.evaluation
+    val timed = rows.any { it.plannedStartSeconds != null }
     val splitIndex = state.effectiveSplitIndex(recovery)
     val displayRows = remember(rows, splitIndex) {
         if (rows.isEmpty()) emptyList() else ProgramReorderHelper.buildRows(rows, splitIndex)
@@ -225,9 +226,9 @@ internal fun PlanScreen(
                             when (row) {
                                 is ProgramListRow.BonusLineRow -> {
                                     PhysicalBonusDividerRow(
-                                        belowCount = (rows.size - splitIndex).coerceAtLeast(0),
-                                        bonusLast = bonusLast,
-                                        bonusMult = bonusMult,
+                                        caption = bonusDividerCaption(
+                                            timed, evaluation, rows.size, splitIndex, bonusLast, bonusMult,
+                                        ),
                                         isDragging = isDragging,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -247,22 +248,24 @@ internal fun PlanScreen(
                                     val score = evaluation?.elements?.firstOrNull { it.elementId == row.element.id }
                                     val rowHasViolation = violations.any { it.elementId == row.element.id }
 
-                                    // Compute instant visual bonus state so cross-line drag feels 0ms responsive
+                                    // A timed action cannot acquire a bonus from a contradictory draft divider.
                                     val inSecondHalfByLine = row.jumpIndex >= splitIndex
                                     val bonusWindowStart = maxOf(splitIndex, rows.size - bonusLast)
                                     val optimisticBonus = inSecondHalfByLine && row.jumpIndex >= bonusWindowStart
-                                    val showBonus = if (state.evaluating || score?.bonusApplied == null) {
-                                        optimisticBonus
-                                    } else {
-                                        score.bonusApplied
+                                    val showBonus = when {
+                                        timed -> score?.bonusApplied == true
+                                        state.evaluating || score?.bonusApplied == null -> optimisticBonus
+                                        else -> score.bonusApplied
                                     }
-                                    val overBonusCap = inSecondHalfByLine && row.jumpIndex < bonusWindowStart && !showBonus
+                                    val overBonusCap = if (timed) score?.bonusStatus == "SECOND_HALF_OVER_CAP"
+                                        else inSecondHalfByLine && row.jumpIndex < bonusWindowStart && !showBonus
 
                                     CompactJumpRow(
                                         element = row.element,
                                         index = row.jumpIndex,
                                         profile = profile,
                                         score = score,
+                                        timed = timed,
                                         showBonus = showBonus,
                                         overBonusCap = overBonusCap,
                                         bonusMult = bonusMult,
@@ -935,31 +938,40 @@ private fun MetricCol(label: String, value: String, color: Color) {
     }
 }
 
+internal fun bonusDividerCaption(
+    timed: Boolean, evaluation: Evaluation?, size: Int, split: Int, bonusLast: Int, bonusMult: Double,
+): String {
+    if (timed) {
+        val scores = evaluation?.elements
+        if (scores == null || scores.size != size || scores.any { it.bonusApplied == null }) {
+            return "计划线 · 时间加成待核"
+        }
+        return "计划线 · 按时间加成 ${scores.count { it.bonusApplied == true }} 跳"
+    }
+    val below = (size - split).coerceAtLeast(0)
+    val count = if (below <= bonusLast) "$below/${bonusLast}跳" else "后${bonusLast}跳 · 共${below}跳"
+    return "后半程试算 ×$bonusMult（$count）"
+}
+
 /**
  * Physical draggable "×1.1" second-half divider row embedded directly in the jump list.
  * Users can either drag any jump across this line OR drag this line itself up/down!
  */
 @Composable
 private fun PhysicalBonusDividerRow(
-    belowCount: Int,
-    bonusLast: Int,
-    bonusMult: Double,
+    caption: String,
     isDragging: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val ext = SkatingThemeTokens.colors
     val elevation by animateDpAsState(if (isDragging) 6.dp else 0.dp, label = "lineElev")
     val scale by animateFloatAsState(if (isDragging) 1.02f else 1f, label = "lineScale")
-    val countLabel = when {
-        belowCount <= bonusLast -> "${belowCount}/${bonusLast}跳"
-        else -> "后${bonusLast}跳 · 共${belowCount}跳"
-    }
 
     Row(
         modifier = modifier
             .height(34.dp)
             .scale(scale)
-            .semantics { contentDescription = "后半程 ${bonusMult} 倍加成物理分界线，当前 ${countLabel}，按住可上下拖动" },
+            .semantics { contentDescription = "$caption，按住可上下拖动" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -987,7 +999,7 @@ private fun PhysicalBonusDividerRow(
                     tint = if (isDragging) Color.White else ext.iceAccent,
                 )
                 Text(
-                    text = "后半程 ×$bonusMult（$countLabel）",
+                    text = caption,
                     style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
                     fontWeight = FontWeight.SemiBold,
                     color = if (isDragging) Color.White else ext.iceAccent,
@@ -1019,6 +1031,7 @@ private fun CompactJumpRow(
     index: Int,
     profile: RuleProfile,
     score: ElementScore?,
+    timed: Boolean,
     showBonus: Boolean,
     overBonusCap: Boolean,
     bonusMult: Double,
@@ -1054,7 +1067,7 @@ private fun CompactJumpRow(
     // Compute row BV (authoritative or optimistic while dragging)
     val baseBv = score?.baseValue ?: profile.previewBv(element.jumps)
     val evaluatedBv = when {
-        profile.segment == "CUSTOM" -> score?.evaluatedValue
+        timed || profile.segment == "CUSTOM" || score?.repPenaltyApplied == true -> score?.evaluatedValue
         score?.evaluatedValue != null && score.bonusApplied == showBonus -> score.evaluatedValue
         baseBv != null -> if (showBonus) baseBv * bonusMult else baseBv
         else -> null

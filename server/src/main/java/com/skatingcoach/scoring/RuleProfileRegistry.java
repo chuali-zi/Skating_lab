@@ -185,7 +185,7 @@ public class RuleProfileRegistry {
         // The old catalog omitted technical calls. Keep it immutable for historical replays.
         RuleSet prior = new RuleSet(id, version, "ISU " + season + " Singles Rules & SOV",
                 sov, bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(),
-                zayak.withSoloRepFactor(ZayakPolicy.DEFAULT_SOLO_REP_FACTOR));
+                zayak.previousFreeSkating());
         previousFreeSkating.put(id, new RuleProfile(id, season, level, discipline, "FS", "自由滑",
                 displayName, shortLabel, summary + " · 历史 +REP 70%", maxElements, maxGroups, bonusLastElements, BONUS_MULTIPLIER, prior));
 

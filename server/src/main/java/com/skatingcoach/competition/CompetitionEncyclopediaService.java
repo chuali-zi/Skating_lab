@@ -251,7 +251,7 @@ public class CompetitionEncyclopediaService {
         int groups = maxCombos != null ? maxCombos : 2;
         int threeMax = maxThree != null ? maxThree : 1;
         return new ZayakPolicy(true, false, axelReq, quadOk, groups, threeMax, 2, 1, 2, null, 1, true, false,
-                ZayakPolicy.DEFAULT_SOLO_REP_FACTOR);
+                ZayakPolicy.DEFAULT_SOLO_REP_FACTOR, false);
     }
 
     private static String ruleSummary(JsonNode row, JsonNode spec, RuleSet rules) {

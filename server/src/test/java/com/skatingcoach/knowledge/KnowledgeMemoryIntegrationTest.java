@@ -166,6 +166,7 @@ class KnowledgeMemoryIntegrationTest {
         ObjectNode prior = mapper.valueToTree(latest);
         prior.put("version", officialCorpus.revision());
         ((ObjectNode) prior.path("zayak")).put("soloRepFactor", new BigDecimal("0.70"));
+        ((ObjectNode) prior.path("zayak")).remove("repetitionByExecution");
         ObjectNode values = (ObjectNode) prior.path("baseValues");
         values.remove(latest.baseValues().keySet().stream().filter(k -> k.endsWith("<")).toList());
         var rows = List.of(new Element("a", ElementType.SINGLE, List.of("3Lz"), new BigDecimal("20")),

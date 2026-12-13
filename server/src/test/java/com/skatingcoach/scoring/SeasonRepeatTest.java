@@ -93,6 +93,31 @@ class SeasonRepeatTest {
         assertThat(sp.zayakLedger().repPenaltyElementIds()).isEmpty();
     }
 
+    @Test void historicalReplayRetainsOldGroupLookupEvenForAnInvalidThirdOccurrence() throws Exception {
+        var rows = List.of(jump("a", "3S"), jump("b", "3S"), jump("c", "3S", "2T"));
+        for (var profile : registry.list()) {
+            if (!profile.segment().equals("FS")) continue;
+            boolean current = profile.season().equals("2026/27");
+            ObjectNode previous = mapper.valueToTree(profile.ruleSet());
+            previous.put("version", current ? "isu-2026-27" : "isu-2025-26-comm-2708");
+            var policy = (ObjectNode) previous.path("zayak");
+            policy.remove("repetitionByExecution");
+            policy.put("soloRepFactor", new BigDecimal("0.70"));
+            var snapshot = mapper.treeToValue(previous, RuleSet.class);
+            assertThat(snapshot.zayak().repetitionByExecution()).isFalse();
+            assertThat(mapper.valueToTree(snapshot).path("zayak").has("repetitionByExecution")).isFalse();
+            var replay = controller.evaluate(new EvaluationRequest(rows, snapshot, null, profile.id(), 0));
+            assertThat(replay.scoreMode()).isEqualTo("HISTORICAL_RULES");
+            assertThat(replay.evaluatedTotal()).isEqualByComparingTo("9.90");
+            assertThat(replay.elements().get(1).repPenaltyApplied()).isFalse();
+            assertThat(replay.hasViolations()).isTrue();
+            var live = controller.evaluate(new EvaluationRequest(rows, null, null, profile.id(), 0));
+            assertThat(live.evaluatedTotal()).isEqualByComparingTo(current ? "9.04" : "8.61");
+            assertThat(live.elements().get(1).repPenaltyApplied()).isTrue();
+            assertThat(live.hasViolations()).isTrue();
+        }
+    }
+
     @Test void onlyKnownHistoricalVersionsReplayAndOfficialParametersStayServerControlled() throws Exception {
         var corpus = new ExpertCorpus(mapper);
         var live = new RuleProfileRegistry(corpus);

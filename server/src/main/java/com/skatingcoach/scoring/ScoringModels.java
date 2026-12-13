@@ -1,6 +1,7 @@
 package com.skatingcoach.scoring;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
@@ -68,20 +69,22 @@ public final class ScoringModels {
             int eulerMax,
             boolean eulerCountsAsListedJump,
             boolean eulerSequenceExclusive,
-            BigDecimal soloRepFactor
+            BigDecimal soloRepFactor,
+            // Omitted in old snapshots, which looked ahead to later combinations.
+            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean repetitionByExecution
     ) {
         public static final BigDecimal DEFAULT_SOLO_REP_FACTOR = new BigDecimal("0.70");
 
         public static final String REP_2026_27_VERSION = "-rep80-v1";
 
         public static ZayakPolicy isu202627Fs() {
-            return new ZayakPolicy(true, false, true, true, 2, 1, 2, 1, 2, 3, 1, false, true, new BigDecimal("0.80"));
+            return new ZayakPolicy(true, false, true, true, 2, 1, 2, 1, 2, 3, 1, false, true, new BigDecimal("0.80"), true);
         }
 
-        public ZayakPolicy withSoloRepFactor(BigDecimal factor) {
+        public ZayakPolicy previousFreeSkating() {
             return new ZayakPolicy(enabled, shortProgram, axelRequired, quadAllowed, maxGroups, maxThreeJumpGroups,
                     highRepeatMax, quadRepeatMax, sameJumpMax, sameFamilyMax, eulerMax, eulerCountsAsListedJump,
-                    eulerSequenceExclusive, factor);
+                    eulerSequenceExclusive, DEFAULT_SOLO_REP_FACTOR, false);
         }
 
         public BigDecimal repFactor() {
@@ -93,11 +96,11 @@ public final class ScoringModels {
         }
 
         public static ZayakPolicy isu202526Fs() {
-            return new ZayakPolicy(true, false, true, true, 3, 1, 2, 1, 2, null, 1, true, false, DEFAULT_SOLO_REP_FACTOR);
+            return new ZayakPolicy(true, false, true, true, 3, 1, 2, 1, 2, null, 1, true, false, DEFAULT_SOLO_REP_FACTOR, true);
         }
 
         public static ZayakPolicy isuSp(boolean quadAllowed) {
-            return new ZayakPolicy(true, true, true, quadAllowed, 1, 0, 0, 0, 1, null, 0, true, true, DEFAULT_SOLO_REP_FACTOR);
+            return new ZayakPolicy(true, true, true, quadAllowed, 1, 0, 0, 0, 1, null, 0, true, true, DEFAULT_SOLO_REP_FACTOR, false);
         }
     }
 

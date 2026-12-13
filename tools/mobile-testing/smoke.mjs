@@ -46,7 +46,9 @@ try {
   assert(login.ok,'Local dev session required');
   token=(await login.json()).token;
   await check('native login and live backend catalogue',async()=>{
-    const initial=await ui.read();
+    // A clean Actions install must actually reach the login button. A splash screen
+    // or system window with zero app nodes is never evidence of an authenticated app.
+    const initial=process.env.GITHUB_ACTIONS==='true' ? await ui.waitFor('连接服务',60000) : await ui.read();
     if(initial.some(n=>n.text==='连接服务')) {
       await ui.tap('连接服务');
       // The test emulator uses the displayed default localhost address, and no credential.
@@ -245,6 +247,7 @@ try {
     assert(legacy.version.endsWith('-rep80-v1'));
     legacy.version=legacy.version.slice(0,-'-rep80-v1'.length);
     legacy.zayak.soloRepFactor=0.7;
+    delete legacy.zayak.repetitionByExecution;
     for(const code of Object.keys(legacy.baseValues)) if(code.endsWith('<')) delete legacy.baseValues[code];
     const scenarios = [
       {tag:'2627',rules:latest,first:'3T',second:'3T<',value:'2.69'},
@@ -272,6 +275,7 @@ try {
       await ui.tap(s.plan.title);
       await ui.waitFor('+REP');
       await ui.find(s.value);
+      await ui.waitFor('按时间加成 0 跳');
       if(s.tag==='historical') await ui.waitFor('历史计分版本');
       await ui.capture('season-'+s.tag);
       assert.deepEqual(await api('/plans/'+s.plan.id),s.plan,'Opening a snapshot must not write it');
