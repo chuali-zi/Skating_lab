@@ -335,6 +335,14 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private val pendingRecoveryMerge = MutableStateFlow<PendingRecoveryMerge?>(null)
     internal val recoveryMerge = pendingRecoveryMerge.asStateFlow()
     private var undoDraft: LocalDraft? = null
+    private var recoveryTimeUndo: RecoveryClockUndo? = null
+    private data class ReviewUndo(
+        val version: Long,
+        val source: JumpClock,
+        val target: PlanBody?,
+        val reasons: List<String>,
+    )
+    private var reviewUndo: ReviewUndo? = null
     private var privacyEpoch: Long? = null
     private var suggestJob: Job? = null
     private var videoReviewVersion = 0L
@@ -402,6 +410,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         pendingRecommendation = null
         pendingRecoveryMerge.value = null
         undoDraft = null
+        recoveryTimeUndo = null
+        reviewUndo = null
         privacyEpoch = null
         videoReviewVersion++
         localEditVersion++
@@ -520,12 +530,14 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         recordUndo: Boolean = true,
         clearCandidateSelection: Boolean = false,
         rememberSinglesRemoval: Boolean = false,
+        restoreReview: List<String>? = null,
         transform: (LocalDraft) -> LocalDraft,
     ) {
         val before = state.value
         val previous = before.draft
         val next = transform(previous)
         if (next == previous) return
+        reviewUndo = null
         val rosterChanged = previous.selectedSingles != next.selectedSingles ||
             previous.selectedCombinations != next.selectedCombinations ||
             previous.selectedSequences != next.selectedSequences ||
@@ -550,7 +562,9 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         if (scoreChanged) localEditVersion++
         mutableState.update { st ->
             // Automatically regenerate only untouched drafts; never erase deliberate recovery edits.
-            st.recoveryAfterMainChange(next).copy(
+            val updated = st.recoveryAfterMainChange(next)
+            updated.copy(
+                recoveryReviewReasons = restoreReview ?: updated.recoveryReviewReasons,
                 draft = next,
                 singlesRemovalUndo = st.singlesUndoAfter(next, rememberSinglesRemoval),
                 runId = if (clearRun) null else st.runId,
@@ -648,9 +662,50 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         undoDraft = null
         if (previous == null) return
         val profileChanged = previous.ruleProfileId != state.value.draft.ruleProfileId
-        changeDraft(recordUndo = false) { previous }
+        val review = reviewUndo?.takeIf {
+            it.version == localEditVersion && it.source == state.value.jumpClock() && it.target == state.value.recoveryBody
+        }
+        reviewUndo = null
+        changeDraft(recordUndo = false, restoreReview = review?.reasons) { previous }
         if (profileChanged) refreshComboSuggestions()
         mutableState.update { it.copy(notice = "已撤销最近一次修改") }
+    }
+
+    /** Only called on release or an explicit accessibility / keyboard action. */
+    internal fun commitJumpTime(clock: JumpClock, index: Int, seconds: Double): Boolean {
+        val before = state.value
+        if (before.busy != null || before.jumpClock() != clock) return false
+        val changed = clock.changed(index, seconds) ?: return false
+        if (!clock.recovery) {
+            changeDraft(clearCandidateSelection = true) { it.copy(elements = changed) }
+            reviewUndo = ReviewUndo(localEditVersion, state.value.jumpClock(), state.value.recoveryBody,
+                before.recoveryReviewReasons)
+            return true
+        }
+        val body = before.recoveryBody ?: return false
+        if (changed.take(body.completedPrefix.size) != body.completedPrefix) return false
+        editRecovery { changed }
+        val after = state.value
+        val written = after.localRecoveries.singleOrNull { it.id == after.recoveryDraftId && it.body == after.recoveryBody }
+            ?: return false
+        recoveryTimeUndo = RecoveryClockUndo(localEditVersion, after.jumpClock(), written,
+            before.localRecoveries.find { it.id == written.id }, before.recoveryDraftId, body,
+            before.solvedRecovery, before.recoveryManuallyEdited, before.recoveryDescription)
+        return true
+    }
+
+    internal fun canUndoRecoveryTime(): Boolean =
+        recoveryTimeUndo?.restore(state.value, localEditVersion) != null
+
+    internal fun undoRecoveryTime() {
+        val restored = recoveryTimeUndo?.restore(state.value, localEditVersion) ?: return
+        if (!prefs.edit().putRecoveries(draftStorageKey, restored.draft, restored.localRecoveries).commit()) {
+            mutableState.update { it.copy(error = "未能撤销时间修改，请检查本机存储空间。") }
+            return
+        }
+        recoveryTimeUndo = null
+        localEditVersion++
+        mutableState.value = restored.copy(notice = "已撤销时间修改")
     }
 
     fun newPlan() {

@@ -139,6 +139,8 @@ jobs:
             tmp/ci-device/environment.txt
             tmp/ci-device/smoke-report.json
             tmp/ci-device/reorder-restored.png
+            tmp/ci-device/jump-clock.png
+            tmp/ci-device/jump-clock.json
             tmp/ci-device/recovery-reopened.png
             tmp/ci-device/recovery-merged.png
             tmp/ci-device/recovery-offline-reopened.png

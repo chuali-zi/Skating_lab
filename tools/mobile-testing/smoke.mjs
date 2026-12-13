@@ -108,6 +108,28 @@ try {
     }
     await ui.capture('reorder-restored');
   });
+  await check('drag the 2A clock across the fixed half, undo without reordering',async()=>{
+    await ui.tap('调时间');
+    const label='调节第2跳 2A时间';
+    const clock=await ui.waitFor(label);
+    assert(clock.some(n=>n.text==='2:00 起后半'),'Missing rule-based clock boundary');
+    const {x,y,width,height}=clock.find(n=>n.label===label).coordinates;
+    const mid=String(Math.round(y+height/2));
+    // The track has half a control height of inset on either side. Aim for 100s.
+    const at=t=>String(Math.round(x+height/2+(width-height)*t/240));
+    ui.adb('shell','input','swipe',at(150),mid,at(100),mid,'900');
+    const changed=await ui.waitFor('8.90 BV');
+    assert(changed.some(n=>n.text==='0:20') && changed.some(n=>/^1:4[01]$|^1:39$/.test(n.text)),
+        'Only the 2A should move to approximately 1:40');
+    assert.equal(changed.filter(n=>n.text==='前半').length,2);
+    await ui.capture('jump-clock');
+    await ui.tap('撤销');
+    const restored=await ui.waitFor('9.23 BV');
+    assert(restored.some(n=>n.text==='2:30') && restored.some(n=>n.text==='0:20'));
+    await ui.tap('完成');
+    await ui.waitFor('拖动调整第2跳顺序');
+    assert.deepEqual(actionRows(await api('/plans/'+mainPlan.id)),actionRows(mainPlan));
+  });
   await check('create a recovery, preserve actual frozen prefix, save to backend',async()=>{
     // Both the segmented control and the bottom action have the same label;
     // choose the bottom shortcut in the current main plan.

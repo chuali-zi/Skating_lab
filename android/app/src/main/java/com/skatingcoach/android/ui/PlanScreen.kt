@@ -121,13 +121,37 @@ internal fun PlanScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        IcePillSwitch(
-            options = listOf("主编排", "失误预案"),
-            selectedIndex = if (recovery) 1 else 0,
-            onSelect = { idx -> vm.showRecovery(idx == 1) },
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
-        LazyColumn(
+        var timing by rememberSaveable(state.accountScope, state.draft.sourceKey(), recovery) { mutableStateOf(false) }
+        val timingOpen = timing && rows.isNotEmpty()
+        androidx.activity.compose.BackHandler(timingOpen) { timing = false }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            IcePillSwitch(
+                options = listOf("主编排", "失误预案"),
+                selectedIndex = if (recovery) 1 else 0,
+                onSelect = { idx -> vm.showRecovery(idx == 1) },
+                modifier = Modifier.weight(1f),
+            )
+            if (rows.isNotEmpty()) {
+                TextButton(
+                    onClick = { timing = !timing },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Icon(if (timing) Icons.Outlined.Check else Icons.Outlined.Tune, null, Modifier.size(19.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (timing) "完成" else "调时间", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        if (timingOpen) {
+            JumpTimeBoard(
+                clock = state.jumpClock(), enabled = state.busy == null,
+                total = evaluation?.evaluatedTotal?.let(profile::formatBv),
+                onEdit = { editingElement = it to rows[it] },
+                onCommit = vm::commitJumpTime,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else LazyColumn(
             state = lazyListState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -358,6 +382,12 @@ internal fun PlanScreen(
                         Text("失误预案", style = MaterialTheme.typography.labelLarge)
                     }
                 } else {
+                    if (vm.canUndoRecoveryTime()) {
+                        OutlinedIconButton(
+                            onClick = vm::undoRecoveryTime, modifier = Modifier.size(48.dp),
+                            shape = RoundedCornerShape(11.dp), border = BorderStroke(1.dp, ext.cardBorder),
+                        ) { Icon(Icons.AutoMirrored.Outlined.Undo, "撤销时间修改", Modifier.size(18.dp)) }
+                    }
                     OutlinedButton(
                         onClick = { continuationScenario = true; showScenarioSheet = true },
                         enabled = rows.size > state.recoveryFrozenCount && state.busy == null,
