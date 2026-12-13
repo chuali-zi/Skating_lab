@@ -144,7 +144,7 @@ API 36 启动后，CI 在调整显示参数后先等待桌面窗口就绪，再�
 
 设备作业额外保存 `welcome`、`login`、`prepare`、`blank` 和 `history` 的截图和界面节点。登录图在连接设置收起、凭据空白时采集。检查滑块按住时高亮当前行、预览秒数，松手前不更新总分。实色模式不绘制透明材质，仍保留指槽、边框和半程标记。
 
-欢迎页和节目封面共用的实拍为 Pavel Danilyuk 的 [Indoor Ice Rink](https://www.pexels.com/photo/indoor-ice-rink-6539268/)，使用 [Pexels License](https://www.pexels.com/license/)。转换为 1080 像素宽 WebP 并随 APK 分发，不联网取图。低内存设备及 Android 14 以上选择增强对比度时改用实色。
+欢迎页和节目封面使用贝加尔湖冬季实拍 [Baikal ice on sunset - edited.jpg](https://commons.wikimedia.org/wiki/File:Baikal_ice_on_sunset_-_edited.jpg)，© Sergey Pesterev / Wikimedia Commons，Cart（W.carter）编辑。两份随 APK 离线分发的 WebP 经缩放、转码，按界面裁切；封面毛玻璃另加预模糊。两张派生图按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 分发，署名也随 APK 打包。低内存设备及 Android 14 以上选择增强对比度时改用实色。
 
 ### 逐跳顺序偶发失败的定位
 

@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -71,16 +72,16 @@ internal fun BladeMark(modifier: Modifier, ink: Color = MaterialTheme.colorSchem
     }
 }
 
-/** No remote loading. A curved cut follows the boards and keeps all copy off bright ice. */
+/** No remote loading. A curved cut keeps all copy off bright ice. */
 @Composable
 internal fun IcePanorama(modifier: Modifier, paper: Color, solid: Boolean = solidRink()) {
     Box(modifier.background(Rink.board)) {
         if (solid) {
             SpiralArt(Modifier.fillMaxSize().padding(bottom = 20.dp, top = 6.dp))
         } else {
-            Image(painterResource(R.drawable.arena), null, Modifier.matchParentSize(),
-                contentScale = ContentScale.Crop, alignment = Alignment.CenterEnd)
-            Box(Modifier.matchParentSize().background(Color(0x1C005574)))
+            Image(painterResource(R.drawable.baikal_winter), null, Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop, alignment = Alignment.Center)
+            Box(Modifier.matchParentSize().background(Color(0x14005574)))
         }
         Canvas(Modifier.matchParentSize()) {
             val w = size.width
@@ -156,7 +157,7 @@ internal fun WelcomePage(onConnect: () -> Unit, onOffline: () -> Unit, enabled: 
     }
 }
 
-/** Solid ink under every letter. The two cuts are confined to the image side. */
+/** Static, blurred winter photo behind the ink; no live blur or redraw while dragging. */
 @Composable
 internal fun ProgramCover(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val solid = solidRink()
@@ -165,7 +166,14 @@ internal fun ProgramCover(modifier: Modifier = Modifier, content: @Composable Co
     Box(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rink.board)) {
         if (!solid) {
             Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
-                Image(painterResource(R.drawable.arena), null,
+                Image(painterResource(R.drawable.baikal_winter_frost), null, Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop)
+                Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+                    0f to Rink.board.copy(alpha = .92f),
+                    fraction to Rink.board.copy(alpha = .78f),
+                    1f to Rink.board.copy(alpha = .28f)
+                )))
+                Image(painterResource(R.drawable.baikal_winter), null,
                     Modifier.fillMaxHeight().fillMaxWidth(1.08f - fraction),
                     contentScale = ContentScale.Crop, alignment = Alignment.Center)
                 Canvas(Modifier.matchParentSize()) {
@@ -179,7 +187,7 @@ internal fun ProgramCover(modifier: Modifier = Modifier, content: @Composable Co
                         lineTo(0f, h)
                         close()
                     }
-                    drawPath(edge, Rink.board)
+                    drawPath(edge, Rink.board.copy(alpha = .34f))
                     val trace = Path().apply {
                         moveTo(cut - .10f * w, h)
                         cubicTo(cut + .065f * w, .90f*h, cut - .04f*w, .28f*h, cut + .19f*w, 0f)
