@@ -215,6 +215,37 @@ class LayoutOptimizerAndRecoveryTest {
     }
 
     @Test
+    void oneRehearsalTimestampDoesNotEnableReplacingALaterTakeoff() {
+        var missed = new Element("missed", ElementType.COMBINATION, List.of("3S", "2T"));
+        var axel = new Element("axel", ElementType.SINGLE, List.of("2A"));
+        var last = new Element("last", ElementType.SINGLE, List.of("2Lo"));
+        var timedLast = new Element(last.id(), last.type(), last.jumps(), new BigDecimal("150"));
+        var selection = new SelectionPolicy(Set.of("3S", "2A", "2Lo"),
+                Set.of("3S+2T", "3Lz+3T"), Set.of(), Set.of());
+        var untimed = recoverySolver.solve(new SolveRecoveryRequest(List.of(missed, axel, last), null,
+                registry.defaultProfile().id(), 1, selection, null, "MISSED_COMBO", null, null, null));
+        var timed = recoverySolver.solve(new SolveRecoveryRequest(List.of(missed, axel, timedLast), null,
+                registry.defaultProfile().id(), 1, selection, null, "MISSED_COMBO", null, null, null));
+        assertThat(untimed.changedElementIds()).isEmpty();
+        assertThat(timed.changedElementIds()).isEmpty();
+        assertThat(timed.proposedElements().subList(1, 3)).containsExactly(axel, timedLast);
+        assertThat(untimed.recoveryDeltaBv()).isEqualByComparingTo("0.00");
+        assertThat(timed.recoveryDeltaBv()).isNull(); // Partially timed BV can still be unresolved.
+    }
+
+    @Test
+    void timedMissedComboStillUsesAConfirmedTailAndKeepsExistingTimestampForScoring() {
+        var missed = new Element("missed", ElementType.COMBINATION, List.of("3S", "2T"), new BigDecimal("20"));
+        var axel = new Element("axel", ElementType.SINGLE, List.of("2A"), new BigDecimal("150"));
+        var selection = new SelectionPolicy(Set.of("3S", "2A"), Set.of("3S+2T", "2A+2T"), Set.of(), Set.of());
+        var result = recoverySolver.solve(new SolveRecoveryRequest(List.of(missed, axel), null,
+                registry.defaultProfile().id(), 1, selection, null, "MISSED_COMBO", null, null, null));
+        assertThat(result.recoveryDeltaBv()).isEqualByComparingTo("1.43");
+        assertThat(result.proposedElements().get(1)).isEqualTo(
+                new Element("axel", ElementType.COMBINATION, List.of("2A", "2T"), new BigDecimal("150")));
+    }
+
+    @Test
     void untimedAllSoloProgramDoesNotPickAnAutomaticFailure() {
         var original = List.of(new Element("first", ElementType.SINGLE, List.of("2A")),
                 new Element("last", ElementType.SINGLE, List.of("3S")));

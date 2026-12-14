@@ -59,8 +59,8 @@ public class RecoverySolver {
         // 1. Build authoritative FailureScenario & completedPrefix
         String mode = request.failureMode() == null || request.failureMode().isBlank()
                 ? "MISSED_COMBO" : request.failureMode().strip().toUpperCase(Locale.ROOT);
-        boolean routeFirst = "MISSED_COMBO".equals(mode)
-                && original.stream().noneMatch(row -> row.plannedStartSeconds() != null);
+        // Rehearsal timestamps change scoring, never the recovery policy.
+        boolean routeFirst = "MISSED_COMBO".equals(mode);
         boolean automaticScenario = (request.failureElementId() == null || request.failureElementId().isBlank())
                 && (request.completedPrefix() == null || request.completedPrefix().isEmpty());
         if (routeFirst && automaticScenario
@@ -111,8 +111,8 @@ public class RecoverySolver {
                 }
             }
 
-            // An untimed missed-combination preview only adds a jump to the same takeoff.
-            // Do not trade a change of approach for BV. Leave the established timed/manual paths intact.
+            // A missed-combination preview only appends to the same takeoff.
+            // Broader changes are evaluated only in separately chosen failure scenarios.
             if (!routeFirst) {
                 // Strategy B: Replace a single remaining slot with any allowed group (e.g. if same takeoff has no combo)
                 for (int sIdx = 0; sIdx < unchangedSuffix.size(); sIdx++) {

@@ -182,6 +182,7 @@ try {
     assert.equal(recoveryPlan.body.completedPrefix[0].type,'SINGLE');
     assert.deepEqual(recoveryPlan.body.elements.slice(0,recoveryPlan.body.completedPrefix.length), recoveryPlan.body.completedPrefix);
     assert(recoveryPlan.body.recoveryBaseline,'Expected historical solver comparison baseline');
+    assert.deepEqual(recoveryPlan.body.elements[1].jumps,['2A'],'Rehearsal timing must not grant a new combination');
   });
   await check('reopen saved recovery with lock and historical BV labels',async()=>{
     await ui.tap('准备');
@@ -201,10 +202,10 @@ try {
     assert(recoveryPlan.body.recoveryMergeBase, 'Saved recovery retains original solver suffix');
     const oldPrefix = recoveryPlan.body.completedPrefix;
     const oldRows = actionRows(recoveryPlan);
-    await editRow('02','2A',150);
+    await editRow('02','2A+2T',150);
     await ui.tap('保存预案');
     const manual = await awaitPlan(p=>p.id===recoveryPlan.id && p.revision>recoveryPlan.revision);
-    assert.deepEqual(manual.body.elements[1].jumps,['2A']);
+    assert.deepEqual(manual.body.elements[1].jumps,['2A','2T']);
     assert.deepEqual(manual.body.recoveryMergeBase,recoveryPlan.body.recoveryMergeBase);
     await ui.tap('主编排');
     await editRow('02','2A',160);
@@ -218,7 +219,7 @@ try {
     await ui.tap('保存预案');
     const merged = await awaitPlan(p=>p.kind==='RECOVERY' && p.id!==manual.id && p.body.sourcePlanRevision===mainPlan.revision);
     assert.deepEqual(merged.body.completedPrefix,oldPrefix);
-    assert.deepEqual(merged.body.elements[1].jumps,['2A']);
+    assert.deepEqual(merged.body.elements[1].jumps,['2A','2T']);
     assert.equal(merged.body.elements[1].plannedStartSeconds,160);
     assert.equal(merged.body.elements[1].id,oldRows[1].id);
     const stillSaved = await api('/plans/'+manual.id);
@@ -261,7 +262,7 @@ try {
       await ui.capture('recovery-offline-reopened');
       await ui.tap(pending);
       const picker=await ui.waitFor('2:40 → 2:42');
-      assert(picker.some(n=>n.text.includes('第 2 跳 · 2A') && n.text.includes('2:40 → 2:42')),
+      assert(picker.some(n=>n.text.includes('第 2 跳 · 2A+2T') && n.text.includes('2:40 → 2:42')),
           'Draft should identify the edited jump and compare saved and local times');
       assert(picker.some(n=>n.text==='删除本机草稿'));
       await ui.capture('recovery-offline-picker');
@@ -289,7 +290,7 @@ try {
       await ui.tap('离线编辑');
       await ui.waitFor('连接服务');
       await ui.waitFor('已完成锁定');
-      await editRow('02','2A',162);
+      await editRow('02','2A+2T',162);
       await ui.waitFor(pending);
       await openApp();
       await verifyOffline();
