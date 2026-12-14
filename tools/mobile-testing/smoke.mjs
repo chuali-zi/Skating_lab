@@ -58,6 +58,39 @@ try {
   const login=await fetch(apiBase+'/dev/session',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   assert(login.ok,'Local dev session required');
   token=(await login.json()).token;
+  await check('solve a fixed layout and reproduce its BV without model or public lookup',async()=>{
+    const selection={selectedSingles:['2A','3S','2Lo'],selectedCombinations:['3S+2T'],selectedSequences:[]};
+    const ruleProfileId='isu-2026-27-senior-women-fs', secondHalfStartIndex=1;
+    const request={ruleProfileId,slots:3,secondHalfStartIndex,selection,
+      conditions:{requiredElements:['3S+2T'],forbiddenElements:['3S'],fixedPositions:{1:'2A'}}};
+    const post=async (endpoint, payload, auth=true)=>fetch(apiBase+endpoint,{
+      method:'POST', headers:{'Content-Type':'application/json', ...(auth?{Authorization:'Bearer '+token}:{})},
+      body:JSON.stringify(payload),
+    });
+    assert.equal((await post('/scoring/solve-layout',request,false)).status,401);
+    const response=await post('/scoring/solve-layout',request);
+    assert(response.ok, 'Structured layout endpoint: '+response.status+' '+(response.ok?'':await response.text()));
+    const result=await response.json();
+    assert.equal(result.outcome,'FOUND');
+    assert.equal(result.searchComplete,true);
+    assert(result.candidates.length>0);
+    for(const candidate of result.candidates) {
+      const order=candidate.elements.map(e=>e.jumps.join('+'));
+      assert.equal(order[0],'2A');
+      assert(order.includes('3S+2T')&&!order.includes('3S'));
+      assert(candidate.elements.every(e=>e.plannedStartSeconds==null));
+      const rescore=await post('/scoring/evaluate',{elements:candidate.elements,ruleProfileId,secondHalfStartIndex,selection});
+      assert(rescore.ok);
+      assert.equal((await rescore.json()).evaluatedTotal,candidate.evaluation.evaluatedTotal);
+    }
+    const rejected=await post('/scoring/solve-layout',{...request,
+      conditions:{...request.conditions,requiredElements:['4T']}});
+    assert(rejected.ok);
+    const conflict=await rejected.json();
+    assert.equal(conflict.outcome,'INPUT_CONFLICT');
+    assert.equal(conflict.issues[0].code,'REQUIRED_OR_FIXED_ACTION_NOT_SELECTED');
+    assert.deepEqual(conflict.candidates,[]);
+  });
   await check('native login and live backend catalogue',async()=>{
     // A clean Actions install must actually reach the login button. A splash screen
     // or system window with zero app nodes is never evidence of an authenticated app.

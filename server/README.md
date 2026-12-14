@@ -111,3 +111,30 @@ Windows 本机使用已存在的 `GLM_API_KEY` 或 `OPENAI_API_KEY` 做真实模
 云端开发联调独立于上述 fixture 测试：2026-11-15 使用真实 GLM 接口检查个人资料更正、知识范围、冻结前缀、自由输入提取、来源撤回及 Android 操作。实际结果和边界见 [GLM 联调记录](../docs/glm-live-validation-2026-11-15.md)。新增数据库集成测试还验证具体错误反馈能修复虚构引用、被拒绝的原文不进入最终结果、连续失败在一次修复后终止。
 
 数据库集成测试验证 PostgreSQL、Flyway、行级隔离及资料生命周期。本轮已使用真实 OpenAI 接口跑完三段比赛录像，并在 Android API 36 模拟器查看证据帧、人工纠正、保存关联预案。正式账号接入、长视频和专业裁判盲评仍在现有验收范围以外。[实拍录像逐段记录](../docs/public-skating-validation.md) · [规则检索与编排实测](../docs/expert-knowledge-research.md)
+
+### 结构化编排试验接口（与旧推荐并存）
+
+`POST /api/v1/scoring/solve-layout` 是已登录调用的只读求解工具，不调用模型、检索或互联网，也不保存方案。Android 现有入口尚未切换。示例（`fixedPositions` 从 1 开始，`secondHalfStartIndex` 是从 0 开始的列表分界，不是秒数）：
+
+```json
+{
+  "ruleProfileId": "isu-2026-27-senior-women-fs",
+  "slots": 3,
+  "secondHalfStartIndex": 1,
+  "selection": {
+    "selectedSingles": ["2A", "3S", "2Lo"],
+    "selectedCombinations": ["3S+2T"],
+    "selectedSequences": []
+  },
+  "conditions": {
+    "requiredElements": ["3S+2T"],
+    "forbiddenElements": ["3S"],
+    "forbiddenJumpCodes": [],
+    "fixedPositions": {"1": "2A"}
+  }
+}
+```
+
+禁用元素 `3S` 只禁止独立的 `3S`；若在 `forbiddenJumpCodes` 禁用则连跳中的 `3S` 也不能用。未选的动作不会推测为会做。默认生成程序只按前后半分段试算，不补逐跳秒数。分值以 `/scoring/evaluate` 可以复算的 BV 为准，不是比赛总分或兑现概率。
+
+最多比较 20,000 个搜索节点、回最多三套合法结果。返回 `FOUND`、`INPUT_CONFLICT`、`NO_LEGAL_LAYOUT`、`SEARCH_BUDGET_EXHAUSTED` 或 `RULES_UNRESOLVED`，其中 `FOUND + searchComplete=false` 意味着“找到了，但未搜完”，不能宣称全局最优。只在已明确规则和输入范围内且完整搜索后才报告确认无解。预览或生成不会替代用户选择。

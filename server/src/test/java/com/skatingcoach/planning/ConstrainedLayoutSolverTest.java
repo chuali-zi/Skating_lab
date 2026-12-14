@@ -1,0 +1,101 @@
+package com.skatingcoach.planning;
+
+import static com.skatingcoach.planning.ConstrainedLayoutSolver.*;
+import static com.skatingcoach.scoring.ScoringModels.*;
+import static org.assertj.core.api.Assertions.*;
+
+import com.skatingcoach.scoring.RuleProfileRegistry;
+import com.skatingcoach.scoring.ScoringService;
+import org.junit.jupiter.api.Test;
+import java.math.BigDecimal;
+import java.util.*;
+
+class ConstrainedLayoutSolverTest {
+    private final RuleProfileRegistry rules = new RuleProfileRegistry();
+    private final ConstrainedLayoutSolver solver = new ConstrainedLayoutSolver(rules);
+    private static final String PROFILE = RuleProfileRegistry.DEFAULT_PROFILE_ID;
+    private static final SelectionPolicy CHOICES =
+            new SelectionPolicy(Set.of("2A", "3S", "2Lo"), Set.of("3S+2T"), Set.of(), Set.of());
+
+    private static Input input(SelectionPolicy choices, Conditions hard) {
+        return new Input(PROFILE, null, choices, 3, 1, hard);
+    }
+
+    @Test void requiresAGivenElementAndPinsAnAxelWithoutCreatingTimestamps() {
+        var result = solver.solve(input(CHOICES, new Conditions(
+                Set.of("3S+2T"), Set.of("3S"), Set.of(), Map.of(1,"2a"))));
+        assertThat(result.outcome()).isEqualTo(Outcome.FOUND);
+        assertThat(result.searchComplete()).isTrue();
+        assertThat(result.candidates()).allSatisfy(c -> {
+            assertThat(c.elements()).extracting(ScoringService::elementKey)
+                    .startsWith("2A").contains("3S+2T").doesNotContain("3S");
+            assertThat(c.elements()).allMatch(e -> e.plannedStartSeconds() == null);
+            assertThat(c.evaluation().hasViolations()).isFalse();
+            var rescore = new ScoringService().evaluate(new EvaluationRequest(
+                    c.elements(), rules.defaultProfile().ruleSet(), CHOICES, PROFILE, 1));
+            assertThat(c.evaluation().evaluatedTotal()).isEqualByComparingTo(rescore.evaluatedTotal());
+        });
+    }
+
+    @Test void distinguishesUnselectedRequiredActionsFromDirectContradictions() {
+        var unselected = solver.solve(input(CHOICES, new Conditions(Set.of("4T"), null, null, null)));
+        assertThat(unselected.outcome()).isEqualTo(Outcome.INPUT_CONFLICT);
+        assertThat(unselected.issues()).containsExactly(new Issue("REQUIRED_OR_FIXED_ACTION_NOT_SELECTED", "4T"));
+        var conflict = solver.solve(input(CHOICES, new Conditions(Set.of("3S+2T"), null, Set.of("2T"), null)));
+        assertThat(conflict.outcome()).isEqualTo(Outcome.INPUT_CONFLICT);
+        assertThat(conflict.issues()).containsExactly(new Issue("REQUIRED_OR_FIXED_ACTION_FORBIDDEN", "3S+2T"));
+        assertThat(conflict.visitedNodes()).isZero();
+    }
+
+    @Test void cannotFallbackToIllegalNoAxelAndDoesNotConfuseBudgetWithExhaustiveSearch() {
+        var onlySalchow = new SelectionPolicy(Set.of("3S"), null, null, null);
+        var noAxel = solver.solve(input(onlySalchow, null));
+        assertThat(noAxel.outcome()).isEqualTo(Outcome.NO_LEGAL_LAYOUT);
+        assertThat(noAxel.searchComplete()).isTrue();
+        assertThat(noAxel.candidates()).isEmpty();
+        var timedOut = solver.solve(input(CHOICES, null), 1);
+        assertThat(timedOut.outcome()).isEqualTo(Outcome.SEARCH_BUDGET_EXHAUSTED);
+        assertThat(timedOut.searchComplete()).isFalse();
+    }
+
+    @Test void rejectsUnknownRulesInsteadOfUsingEstimatedDefault() {
+        assertThat(solver.solve(new Input("not-a-rule", null, CHOICES, 3, 1, null)).outcome())
+                .isEqualTo(Outcome.RULES_UNRESOLVED);
+        assertThat(solver.solve(new Input(PROFILE, null, null, 3, 1, null)).outcome())
+                .isEqualTo(Outcome.INPUT_CONFLICT);
+    }
+
+    @Test void findsAValidFullProgramWithinABoundedLargeSearch() {
+        var choices = new SelectionPolicy(Set.of("3Lz","3F","3Lo","3S","3T","2A","2Lz","2F","2Lo","2S","2T"),
+                Set.of("3Lz+3T","3F+3T","3Lo+3T","3S+3T"), Set.of(), Set.of());
+        var result = solver.solve(new Input(PROFILE, null, choices, null, 3,
+                new Conditions(Set.of("3S+3T"), null, null, Map.of(1,"2A"))));
+        assertThat(result.outcome()).isEqualTo(Outcome.FOUND);
+        assertThat(result.searchComplete()).isFalse();
+        assertThat(result.visitedNodes()).isEqualTo(MAX_NODES);
+        assertThat(result.candidates()).allSatisfy(c -> {
+            assertThat(c.elements()).hasSize(6).extracting(ScoringService::elementKey).startsWith("2A").contains("3S+3T");
+            assertThat(c.evaluation().hasViolations()).isFalse();
+        });
+    }
+
+    @Test void equalsIndependentExhaustiveOracleAndIsStableAcrossInputOrder() {
+        var singles = List.of("2A", "3S", "2Lo");
+        var selection = new SelectionPolicy(new LinkedHashSet<>(singles), Set.of(), Set.of(), Set.of());
+        var scoring = new ScoringService();
+        BigDecimal best = BigDecimal.ZERO;
+        for (String a : singles) for (String b : singles) for (String c : singles) {
+            var rows = List.of(new Element("a", ElementType.SINGLE, List.of(a)),
+                               new Element("b", ElementType.SINGLE, List.of(b)),
+                               new Element("c", ElementType.SINGLE, List.of(c)));
+            var ev = scoring.evaluate(new EvaluationRequest(rows, rules.defaultProfile().ruleSet(), selection, PROFILE, 1));
+            if (!ev.hasViolations() && ev.scoreComplete() && ev.checksComplete()) best = best.max(ev.evaluatedTotal());
+        }
+        var first = solver.solve(input(selection, null));
+        var reversed = new SelectionPolicy(new LinkedHashSet<>(List.of("2Lo","3S","2A")), Set.of(), Set.of(), Set.of());
+        assertThat(first.outcome()).isEqualTo(Outcome.FOUND);
+        assertThat(first.searchComplete()).isTrue();
+        assertThat(first.candidates().get(0).evaluation().evaluatedTotal()).isEqualByComparingTo(best);
+        assertThat(solver.solve(input(reversed, null))).isEqualTo(first);
+    }
+}

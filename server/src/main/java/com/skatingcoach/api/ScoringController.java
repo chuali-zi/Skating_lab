@@ -1,12 +1,15 @@
 package com.skatingcoach.api;
 
+import com.skatingcoach.planning.ConstrainedLayoutSolver;
 import com.skatingcoach.planning.RecoverySolver;
 import com.skatingcoach.scoring.RuleProfileRegistry;
 import com.skatingcoach.scoring.RuleProfileRegistry.ResolvedRule;
 import com.skatingcoach.scoring.ScoringModels;
 import com.skatingcoach.scoring.ScoringService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import java.util.concurrent.Semaphore;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -15,16 +18,18 @@ public class ScoringController {
     private final ScoringService scoring = new ScoringService();
     private final RuleProfileRegistry ruleProfiles;
     private final RecoverySolver recoverySolver;
+    private final ConstrainedLayoutSolver layoutSolver;
+    private final Semaphore layoutSlots = new Semaphore(2);
 
     @Autowired
     public ScoringController(RuleProfileRegistry ruleProfiles, RecoverySolver recoverySolver) {
         this.ruleProfiles = ruleProfiles;
         this.recoverySolver = recoverySolver;
+        this.layoutSolver = new ConstrainedLayoutSolver(ruleProfiles);
     }
 
     public ScoringController() {
-        this.ruleProfiles = new RuleProfileRegistry();
-        this.recoverySolver = new RecoverySolver(this.ruleProfiles);
+        this(new RuleProfileRegistry(), new RecoverySolver());
     }
 
     @PostMapping("/evaluate")
@@ -63,6 +68,18 @@ public class ScoringController {
         return ResponseEntity.of(scoring.defaultFailureScenario(new ScoringModels.EvaluationRequest(
                 input.elements(), resolved.ruleSet(), input.selection(),
                 resolved.profile().id(), input.secondHalfStartIndex())));
+    }
+
+    @PostMapping("/solve-layout")
+    public ConstrainedLayoutSolver.Result solveLayout(@RequestBody ConstrainedLayoutSolver.Input input) {
+        if (!layoutSlots.tryAcquire()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "LAYOUT_BUSY", "编排求解繁忙，请稍后再试。");
+        }
+        try {
+            return layoutSolver.solve(input);
+        } finally {
+            layoutSlots.release();
+        }
     }
 
     @PostMapping("/solve-recovery")
