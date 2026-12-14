@@ -186,6 +186,46 @@ class LayoutOptimizerAndRecoveryTest {
     }
 
     @Test
+    void untimedRecoveryOnlyAddsASelectedComboToTheSameTakeoff() {
+        var original = List.of(new Element("missed", ElementType.COMBINATION, List.of("3S", "2T")),
+                new Element("next", ElementType.SINGLE, List.of("2A")));
+        var selection = new SelectionPolicy(Set.of("3S", "2A"),
+                Set.of("3S+2T", "3S+3T", "2A+2T"), Set.of(), Set.of());
+        var result = recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, selection, null, "MISSED_COMBO", null, null, null));
+        assertThat(result.completedPrefix()).containsExactly(new Element("missed", ElementType.SINGLE, List.of("3S")));
+        assertThat(result.changedElementIds()).containsExactly("next");
+        assertThat(result.proposedElements().get(1)).isEqualTo(
+                new Element("next", ElementType.COMBINATION, List.of("2A", "2T")));
+        assertThat(result.recoveryDeltaBv()).isGreaterThan(BigDecimal.ZERO);
+        assertThat(result.evaluation().hasViolations()).isFalse();
+    }
+
+    @Test
+    void untimedRecoveryDoesNotGuessAnUnselectedComboOrChangeAnApproach() {
+        var original = List.of(new Element("missed", ElementType.COMBINATION, List.of("3S", "2T")),
+                new Element("next", ElementType.SINGLE, List.of("2A")));
+        var selection = new SelectionPolicy(Set.of("3S", "2A"), Set.of("3S+2T", "3S+3T"), Set.of(), Set.of());
+        var result = recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, selection, null, "MISSED_COMBO", null, null, null));
+        assertThat(result.changedElementIds()).isEmpty();
+        assertThat(result.proposedElements().get(1)).isEqualTo(original.get(1));
+        assertThat(result.recoveryDeltaBv()).isEqualByComparingTo("0.00");
+        assertThat(result.instruction()).contains("没有可原路线补接");
+    }
+
+    @Test
+    void untimedAllSoloProgramDoesNotPickAnAutomaticFailure() {
+        var original = List.of(new Element("first", ElementType.SINGLE, List.of("2A")),
+                new Element("last", ElementType.SINGLE, List.of("3S")));
+        var result = recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, null, null, "MISSED_COMBO", null, null, null));
+        assertThat(result.scenario()).isNull();
+        assertThat(result.completedPrefix()).isEmpty();
+        assertThat(result.proposedElements()).isEqualTo(original);
+    }
+
+    @Test
     void shortProgramProducesTwoDistinctTiersAndRespectsSpRules() {
         SelectionPolicy spSelection = new SelectionPolicy(
                 Set.of("3Lz", "3F", "3Lo", "3S", "3T", "2A"),

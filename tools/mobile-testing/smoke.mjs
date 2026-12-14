@@ -39,12 +39,14 @@ async function awaitPlan(predicate) {
   throw new Error('Expected saved plan not found in live backend');
 }
 const actionRows = plan => plan.body.elements.map(({id,type,jumps,plannedStartSeconds})=>({id,type,jumps,plannedStartSeconds}));
-async function editRow(label,code,time) {
+async function editRow(label,code,time,hadTime=true) {
   await ui.tap(label);
   await ui.waitFor('编辑第');
   await ui.fill(0,1,code);
-  await ui.scrollTo('起跳时间');
-  await ui.tap('起跳时间');
+  if (time == null) { await ui.tap('确认更新'); return; }
+  const timeSection=hadTime ? '起跳时间' : '合乐排练（可选）';
+  await ui.scrollTo(timeSection);
+  await ui.tap(timeSection);
   // The seconds field may initially be just below the visible scroll area.
   await ui.scrollTo('合乐参考秒数').catch(()=>{});
   await ui.fill(1,2,String(time));
@@ -88,11 +90,19 @@ try {
     await ui.fill(0,1,testName);
     await ui.tap('确定');
     await ui.tap('添跳');
-    await editRow('01','3S+2T',20);
+    await editRow('01','3S+2T');
     await ui.tap('添跳');
-    await editRow('02','2A',150);
+    await editRow('02','2A');
+    const untimedScreen=await ui.waitFor('2A');
+    assert(!untimedScreen.some(n=>['调时间','起跳分布','时间未填'].includes(n.text)));
+    await ui.capture('untimed-program');
     await ui.tap('保存方案');
-    mainPlan=await awaitPlan(p=>p.title===testName);
+    const untimedPlan=await awaitPlan(p=>p.title===testName);
+    assert(untimedPlan.body.elements.every(e=>e.plannedStartSeconds==null));
+    await editRow('01','3S+2T',20,false);
+    await editRow('02','2A',150,false);
+    await ui.tap('保存方案');
+    mainPlan=await awaitPlan(p=>p.id===untimedPlan.id && p.revision>untimedPlan.revision);
     assert.deepEqual(mainPlan.body.elements.map(e=>e.type),['COMBINATION','SINGLE']);
     assert.deepEqual(mainPlan.body.elements.map(e=>e.jumps),[['3S','2T'],['2A']]);
     assert.deepEqual(mainPlan.body.elements.map(e=>e.plannedStartSeconds),[20,150]);

@@ -71,6 +71,7 @@ internal fun PlanScreen(
     val rows = if (recovery) state.recoveryBody?.elements.orEmpty() else state.draft.elements
     val evaluation = if (recovery) state.recoveryEvaluation else state.evaluation
     val timed = rows.any { it.plannedStartSeconds != null }
+    val mainHasCombo = state.draft.elements.any { it.jumps.size > 1 }
     val ordered = remember(rows) { hasOrderedClock(rows) }
     val splitIndex = state.effectiveSplitIndex(recovery)
     val displayRows = remember(rows, splitIndex) {
@@ -131,7 +132,7 @@ internal fun PlanScreen(
                 onSelect = { idx -> vm.showRecovery(idx == 1) },
                 modifier = Modifier.weight(1f),
             )
-            if (rows.isNotEmpty()) {
+            if (rows.isNotEmpty() && (timed || timing)) {
                 TextButton(
                     onClick = { timing = !timing },
                     modifier = Modifier.heightIn(min = 48.dp),
@@ -239,7 +240,7 @@ internal fun PlanScreen(
                     onGoPrepare = { vm.destination(Destination.PREPARE) },
                     onAddJump = { vm.addElement(it) },
                     onSolveRecovery = {
-                        if (state.connected) vm.solveRecovery() else showScenarioSheet = true
+                        if (state.connected && mainHasCombo) vm.solveRecovery() else showScenarioSheet = true
                     },
                     onChooseScenario = { continuationScenario = false; showScenarioSheet = true },
                     onMain = { vm.showRecovery(false) },
@@ -323,7 +324,7 @@ internal fun PlanScreen(
                     }
                 }
             }
-            if (rows.isNotEmpty()) item(key = "spacing") {
+            if (timed) item(key = "spacing") {
                 JumpSpacing(state.jumpClock(), onOpen = { timing = true })
             }
         }
@@ -377,7 +378,7 @@ internal fun PlanScreen(
                     OutlinedButton(
                         onClick = {
                             if (state.recoveryBody != null || state.localRecoveries.isNotEmpty()) vm.showRecovery(true)
-                            else if (state.connected) vm.solveRecovery() else showScenarioSheet = true
+                            else if (state.connected && mainHasCombo) vm.solveRecovery() else showScenarioSheet = true
                         },
                         enabled = rows.isNotEmpty() && state.busy == null,
                         shape = RoundedCornerShape(11.dp),
@@ -646,7 +647,7 @@ private fun MainTelemetryBar(
 
     val zayakText = evaluation?.zayakLedger?.summaryLine?.takeIf { it.isNotBlank() }
         ?: activeCandidate?.zayakSummary?.takeIf { it.isNotBlank() }
-        ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 后半计分以开始时间为准"
+        ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 后半按分段试算"
 
     Column(Modifier.fillMaxWidth()) {
         ProgramCover {
@@ -730,7 +731,7 @@ private fun RecoveryMergeDialog(current: PendingRecoveryMerge, dismiss: () -> Un
     val preview = current.result
     fun rowText(row: PlanElement?) = row?.let {
         it.jumps.joinToString("+").ifBlank { "未填动作" } +
-            (it.plannedStartSeconds?.let { seconds -> " · ${seconds} 秒" } ?: " · 时间未填")
+            (it.plannedStartSeconds?.let { seconds -> " · ${seconds} 秒" } ?: "")
     } ?: "无对应动作"
     AlertDialog(
         onDismissRequest = dismiss,
@@ -915,7 +916,7 @@ private fun RecoveryTelemetryBar(
                     }
                 }
                 if (currentEvaluation?.isPositionEstimate() == true) {
-                    Text("后半按位置试算，填写开始时间可核对加成。", style = MaterialTheme.typography.bodySmall, color = Rink.amber)
+                    Text("后半加成按当前分段试算。", style = MaterialTheme.typography.bodySmall, color = Rink.amber)
                 }
                 if (evaluating) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1123,7 +1124,7 @@ private fun CompactJumpRow(
                         color = if (showBonus) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Text(
+                if (element.plannedStartSeconds != null) Text(
                     planClock(element.plannedStartSeconds),
                     style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
                     color = MaterialTheme.colorScheme.onSurface,
@@ -1296,7 +1297,9 @@ private fun RecoveryScenarioSheet(
 ) {
     val ext = SkatingThemeTokens.colors
     var selectedIdx by rememberSaveable { mutableIntStateOf(elements.drop(frozenCount).indexOfFirst { it.jumps.size > 1 }.coerceAtLeast(0) + frozenCount) }
-    var mode by rememberSaveable { mutableStateOf("MISSED_COMBO") }
+    var mode by rememberSaveable {
+        mutableStateOf(if (elements.drop(frozenCount).any { it.jumps.size > 1 }) "MISSED_COMBO" else "POPPED_TO_SINGLE")
+    }
     var customActual by rememberSaveable { mutableStateOf(elements.getOrNull(selectedIdx)?.jumps?.firstOrNull().orEmpty()) }
     var customDesc by rememberSaveable { mutableStateOf("连跳第一跳落冰不稳，未接上后跳") }
 

@@ -491,7 +491,7 @@ internal fun JumpEditBottomSheet(
                             Icon(Icons.Outlined.Schedule, null, Modifier.size(19.dp), tint = ext.iceAccent)
                         }
                         Text(
-                            "起跳时间",
+                            if (element.plannedStartSeconds == null) "合乐排练（可选）" else "起跳时间",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,

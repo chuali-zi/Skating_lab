@@ -59,6 +59,17 @@ public class RecoverySolver {
         // 1. Build authoritative FailureScenario & completedPrefix
         String mode = request.failureMode() == null || request.failureMode().isBlank()
                 ? "MISSED_COMBO" : request.failureMode().strip().toUpperCase(Locale.ROOT);
+        boolean routeFirst = "MISSED_COMBO".equals(mode)
+                && original.stream().noneMatch(row -> row.plannedStartSeconds() != null);
+        boolean automaticScenario = (request.failureElementId() == null || request.failureElementId().isBlank())
+                && (request.completedPrefix() == null || request.completedPrefix().isEmpty());
+        if (routeFirst && automaticScenario
+                && original.stream().noneMatch(row -> row.jumps() != null && row.jumps().size() > 1)) {
+            return new SolveRecoveryResponse(null, "当前没有连跳，不需要默认补跳预案。",
+                    originalEval.evaluatedTotal(), originalEval.evaluatedTotal(), originalEval.evaluatedTotal(),
+                    originalEval.evaluatedTotal() == null ? null : BigDecimal.ZERO.setScale(rules.scoreScale()),
+                    List.of(), List.copyOf(original), effectiveSplit, List.of(), originalEval);
+        }
         FailureScenario scenario = buildScenario(original, originalEval, request, mode);
         List<Element> prefix = scenario.completedPrefix();
         List<Element> unchangedSuffix = scenario.unchangedSuffix();
@@ -80,13 +91,14 @@ public class RecoverySolver {
             if (selection != null && selection.globallyExcludedJumps() != null) {
                 selection.globallyExcludedJumps().forEach(j -> excluded.add(ScoringService.normalizeJumpCode(j)));
             }
-            List<GroupTemplate> groupPool = buildAllowedGroups(rules, selection, original, scenario, excluded);
+            List<GroupTemplate> groupPool = buildAllowedGroups(rules, selection, original, scenario, excluded, routeFirst);
             List<String> axelPool = buildAllowedAxels(rules, selection, excluded);
 
             // Strategy A: Upgrade a single remaining SOLO jump by attaching a combo/sequence starting with the SAME first jump
             for (int sIdx = 0; sIdx < unchangedSuffix.size(); sIdx++) {
                 Element target = unchangedSuffix.get(sIdx);
                 if (target.jumps() == null || target.jumps().isEmpty()) continue;
+                if (routeFirst && target.jumps().size() != 1) continue;
                 String firstJump = ScoringService.normalizeJumpCode(target.jumps().get(0));
 
                 for (GroupTemplate grp : groupPool) {
@@ -94,32 +106,36 @@ public class RecoverySolver {
                         if (ScoringService.elementKey(target).equals(grp.key())) continue;
                         Element upgraded = new Element(target.id(), grp.type(), grp.jumps(), target.plannedStartSeconds());
                         best = consider(best, prefix, unchangedSuffix, sIdx, upgraded, true,
-                                rules, selection, resolved, effectiveSplit);
+                                rules, selection, resolved, effectiveSplit, routeFirst);
                     }
                 }
             }
 
-            // Strategy B: Replace a single remaining slot with any allowed group (e.g. if same takeoff has no combo)
-            for (int sIdx = 0; sIdx < unchangedSuffix.size(); sIdx++) {
-                Element target = unchangedSuffix.get(sIdx);
-                for (GroupTemplate grp : groupPool) {
-                    if (ScoringService.elementKey(target).equals(grp.key())) continue;
-                    Element replaced = new Element(target.id(), grp.type(), grp.jumps(), target.plannedStartSeconds());
-                    best = consider(best, prefix, unchangedSuffix, sIdx, replaced,
-                            !target.jumps().isEmpty() && grp.jumps().get(0).equals(ScoringService.normalizeJumpCode(target.jumps().get(0))),
-                            rules, selection, resolved, effectiveSplit);
-                }
-            }
-
-            // Strategy C: If Axel requirement was lost (e.g. popped or failed Axel slot), rescue Axel on a remaining solo slot
-            boolean axelMissing = best.eval().zayakLedger() != null && !best.eval().zayakLedger().axelSatisfied();
-            if (axelMissing && !axelPool.isEmpty()) {
+            // An untimed missed-combination preview only adds a jump to the same takeoff.
+            // Do not trade a change of approach for BV. Leave the established timed/manual paths intact.
+            if (!routeFirst) {
+                // Strategy B: Replace a single remaining slot with any allowed group (e.g. if same takeoff has no combo)
                 for (int sIdx = 0; sIdx < unchangedSuffix.size(); sIdx++) {
                     Element target = unchangedSuffix.get(sIdx);
-                    for (String axel : axelPool) {
-                        Element replaced = new Element(target.id(), ElementType.SINGLE, List.of(axel), target.plannedStartSeconds());
-                        best = consider(best, prefix, unchangedSuffix, sIdx, replaced, false,
-                                rules, selection, resolved, effectiveSplit);
+                    for (GroupTemplate grp : groupPool) {
+                        if (ScoringService.elementKey(target).equals(grp.key())) continue;
+                        Element replaced = new Element(target.id(), grp.type(), grp.jumps(), target.plannedStartSeconds());
+                        best = consider(best, prefix, unchangedSuffix, sIdx, replaced,
+                                !target.jumps().isEmpty() && grp.jumps().get(0).equals(ScoringService.normalizeJumpCode(target.jumps().get(0))),
+                                rules, selection, resolved, effectiveSplit, routeFirst);
+                    }
+                }
+
+                // Strategy C: If Axel requirement was lost (e.g. popped or failed Axel slot), rescue Axel on a remaining solo slot
+                boolean axelMissing = best.eval().zayakLedger() != null && !best.eval().zayakLedger().axelSatisfied();
+                if (axelMissing && !axelPool.isEmpty()) {
+                    for (int sIdx = 0; sIdx < unchangedSuffix.size(); sIdx++) {
+                        Element target = unchangedSuffix.get(sIdx);
+                        for (String axel : axelPool) {
+                            Element replaced = new Element(target.id(), ElementType.SINGLE, List.of(axel), target.plannedStartSeconds());
+                            best = consider(best, prefix, unchangedSuffix, sIdx, replaced, false,
+                                    rules, selection, resolved, effectiveSplit, routeFirst);
+                        }
                     }
                 }
             }
@@ -136,7 +152,7 @@ public class RecoverySolver {
             delta = BigDecimal.ZERO.setScale(scale);
         }
 
-        String instruction = buildInstruction(scenario, mode, unchangedFull, best.elements(), best.changedIds(), delta);
+        String instruction = buildInstruction(scenario, mode, unchangedFull, best.elements(), best.changedIds(), routeFirst);
         return new SolveRecoveryResponse(
                 scenario,
                 instruction,
@@ -166,7 +182,7 @@ public class RecoverySolver {
     private CandidatePlan consider(CandidatePlan currentBest, List<Element> prefix, List<Element> suffix,
                                    int replaceIdx, Element replacement, boolean keptTakeoff,
                                    RuleSet rules, SelectionPolicy selection, ResolvedRule resolved,
-                                   Integer effectiveSplit) {
+                                   Integer effectiveSplit, boolean legalOnly) {
         List<Element> candidate = new ArrayList<>(prefix.size() + suffix.size());
         candidate.addAll(prefix);
         for (int i = 0; i < suffix.size(); i++) {
@@ -179,7 +195,7 @@ public class RecoverySolver {
         if (eval.evaluatedTotal() == null) return currentBest;
 
         // Ignore candidate if it introduces violations while currentBest is clean
-        if (eval.hasViolations() && !currentBest.eval().hasViolations()) return currentBest;
+        if (eval.hasViolations() && (legalOnly || !currentBest.eval().hasViolations())) return currentBest;
         // Prefer fixing violations over remaining violated
         boolean fixesViolations = !eval.hasViolations() && currentBest.eval().hasViolations();
 
@@ -279,7 +295,7 @@ public class RecoverySolver {
     }
 
     private List<GroupTemplate> buildAllowedGroups(RuleSet rules, SelectionPolicy selection,
-                                                   List<Element> original, FailureScenario scenario, Set<String> excluded) {
+                                                   List<Element> original, FailureScenario scenario, Set<String> excluded, boolean routeFirst) {
         Map<String, BigDecimal> sov = rules.baseValues();
         ZayakPolicy zp = rules.zayak();
         Map<String, GroupTemplate> pool = new LinkedHashMap<>();
@@ -296,7 +312,7 @@ public class RecoverySolver {
                 }
             }
             // If athlete selected 2A and singles, allow standard Axel sequences too when selectedSequences is empty
-            if (zp != null && !zp.shortProgram()
+            if (!routeFirst && zp != null && !zp.shortProgram()
                     && (selection.selectedSequences() == null || selection.selectedSequences().isEmpty())
                     && selection.selectedSingles() != null) {
                 Set<String> singles = new HashSet<>();
@@ -316,7 +332,7 @@ public class RecoverySolver {
             // No explicit selection supplied: allow re-attaching the missed combo tail onto remaining solo jumps
             List<String> plannedJumps = Arrays.stream(scenario.plannedElementKey().split("\\+"))
                     .map(ScoringService::normalizeJumpCode).filter(s -> !s.isBlank()).toList();
-            if (plannedJumps.size() >= 2) {
+            if (!routeFirst && plannedJumps.size() >= 2) {
                 List<String> tail = plannedJumps.subList(1, plannedJumps.size());
                 String tailKey = String.join("+", tail);
                 for (Element el : scenario.unchangedSuffix()) {
@@ -335,7 +351,7 @@ public class RecoverySolver {
         }
 
         return pool.values().stream()
-                .sorted(Comparator.comparing(GroupTemplate::bv).reversed())
+                .sorted(Comparator.comparing(GroupTemplate::bv).reversed().thenComparing(GroupTemplate::key))
                 .toList();
     }
 
@@ -378,7 +394,7 @@ public class RecoverySolver {
 
     private static String buildInstruction(FailureScenario scenario, String mode,
                                            List<Element> unchangedFull, List<Element> proposedFull,
-                                           List<String> changedIds, BigDecimal delta) {
+                                           List<String> changedIds, boolean routeFirst) {
         Element actualFailed = scenario.completedPrefix().get(scenario.completedPrefix().size() - 1);
         String actualKey = ScoringService.elementKey(actualFailed);
         String trigger = switch (mode) {
@@ -387,7 +403,7 @@ public class RecoverySolver {
             default -> "第 " + scenario.position() + " 跳 " + scenario.plannedElementKey() + " 漏接仅成 " + actualKey;
         };
         if (changedIds.isEmpty()) {
-            return trigger + " → 后续保持原安排";
+            return trigger + (routeFirst ? " → 没有可原路线补接的方案，后续保持原安排" : " → 后续保持原安排");
         }
         List<String> parts = new ArrayList<>();
         for (int i = 0; i < proposedFull.size(); i++) {
