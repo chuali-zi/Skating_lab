@@ -138,3 +138,5 @@ Windows 本机使用已存在的 `GLM_API_KEY` 或 `OPENAI_API_KEY` 做真实模
 禁用元素 `3S` 只禁止独立的 `3S`；若在 `forbiddenJumpCodes` 禁用则连跳中的 `3S` 也不能用。未选的动作不会推测为会做。默认生成程序只按前后半分段试算，不补逐跳秒数。分值以 `/scoring/evaluate` 可以复算的 BV 为准，不是比赛总分或兑现概率。
 
 最多比较 20,000 个搜索节点、回最多三套合法结果。返回 `FOUND`、`INPUT_CONFLICT`、`NO_LEGAL_LAYOUT`、`SEARCH_BUDGET_EXHAUSTED` 或 `RULES_UNRESOLVED`，其中 `FOUND + searchComplete=false` 意味着“找到了，但未搜完”，不能宣称全局最优。只在已明确规则和输入范围内且完整搜索后才报告确认无解。预览或生成不会替代用户选择。
+
+`POST /api/v1/plans/{id}/preview-edit` 只预览已保存草稿的单次操作。必须带 `expectedRevision` 和稳定动作 `elementId`；`MOVE` 提供从 1 开始的 `toPosition`，`REPLACE` 提供 `replacementType` 与 `replacementJumps`。结果包含改动、原/新 BV 试算及违规明细，不更新数据库；草稿或关联主方案已变更返回 `STALE_VERSION`。已完成的动作不能改，也不能被跨越。已有合乐秒数随动作保留，挪动后若时间顺序不合法会明确标注，不给出确定收益。预览不能代替用户确认保存。

@@ -147,6 +147,28 @@ try {
     assert(timedScore.ok);
     assert.equal((await timedScore.json()).evaluatedTotal,9.23, 'Explicit 20s/150s override the draft divider');
   });
+  await check('preview a saved program edit without overwriting it and reject stale drafts',async()=>{
+    const beforeRows=actionRows(mainPlan);
+    const endpoint=apiBase+'/plans/'+mainPlan.id+'/preview-edit';
+    const invoke=(expectedRevision)=>fetch(endpoint,{
+      method:'POST', headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({expectedRevision,action:'MOVE',elementId:beforeRows[1].id,toPosition:1}),
+    });
+    const response=await invoke(mainPlan.revision);
+    assert(response.ok,'Plan edit preview HTTP '+response.status);
+    const preview=await response.json();
+    assert.equal(preview.sourceRevision,mainPlan.revision);
+    assert.deepEqual(preview.proposedElements.map(e=>e.id),[beforeRows[1].id,beforeRows[0].id]);
+    assert.deepEqual(preview.proposedElements.map(e=>e.plannedStartSeconds),[150,20]);
+    assert(preview.after.hasViolations,'Moving exact timings out of order must be flagged');
+    assert.equal(preview.bvDelta,null);
+    const saved=await api('/plans/'+mainPlan.id);
+    assert.deepEqual(actionRows(saved),beforeRows);
+    assert.equal(saved.revision,mainPlan.revision);
+    const stale=await invoke(mainPlan.revision-1);
+    assert.equal(stale.status,409);
+    assert.equal((await stale.json()).code,'STALE_VERSION');
+  });
   await check('reorder and undo preserve persisted row identity and times',async()=>{
     const original=actionRows(mainPlan);
     const fixture=['3S+2T','2A'];
@@ -216,6 +238,13 @@ try {
     assert.deepEqual(recoveryPlan.body.elements.slice(0,recoveryPlan.body.completedPrefix.length), recoveryPlan.body.completedPrefix);
     assert(recoveryPlan.body.recoveryBaseline,'Expected historical solver comparison baseline');
     assert.deepEqual(recoveryPlan.body.elements[1].jumps,['2A'],'Rehearsal timing must not grant a new combination');
+    const frozenEdit=await fetch(apiBase+'/plans/'+recoveryPlan.id+'/preview-edit',{
+      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({expectedRevision:recoveryPlan.revision,action:'MOVE',
+        elementId:recoveryPlan.body.elements[1].id,toPosition:1}),
+    });
+    assert.equal(frozenEdit.status,409);
+    assert.equal((await frozenEdit.json()).code,'ACTUAL_PREFIX_LOCKED');
   });
   await check('reopen saved recovery with lock and historical BV labels',async()=>{
     await ui.tap('准备');

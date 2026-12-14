@@ -17,5 +17,9 @@ public class PlanController {
     @GetMapping("/{id}") public PlanView get(@PathVariable UUID id) { return plans.get(actors.requireActor(), id); }
     @PostMapping public PlanView create(@Valid @RequestBody PlanInput input) { return plans.create(actors.requireActor(), input); }
     @PatchMapping("/{id}") public PlanView update(@PathVariable UUID id, @Valid @RequestBody PlanInput input) { return plans.update(actors.requireActor(), id, input); }
+    @PostMapping("/{id}/preview-edit")
+    public PlanEditPreview.Result previewEdit(@PathVariable UUID id, @RequestBody PlanEditPreview.Input input) {
+        return plans.previewEdit(actors.requireActor(), id, input);
+    }
     @PostMapping("/{id}/recovery") public RecoveryView recovery(@PathVariable UUID id, @RequestBody RecoveryInput input) { return plans.recovery(actors.requireActor(), id, input); }
 }

@@ -1,6 +1,7 @@
 package com.skatingcoach.planning;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -53,6 +54,35 @@ public class PlanService {
     }
 
     public PlanView get(CurrentActor actor, UUID id) { return tenant.read(actor, () -> require(actor, id)); }
+
+    public PlanEditPreview.Result previewEdit(CurrentActor actor, UUID id, PlanEditPreview.Input input) {
+        if (input == null || input.expectedRevision() == null)
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VERSION_REQUIRED", "修改预览需要当前方案版本。");
+        return tenant.read(actor, () -> {
+            PlanView saved = require(actor, id);
+            if (saved.revision() != input.expectedRevision()) throw stale();
+            requireCurrentContext(saved);
+            JsonNode body = projector.project(saved.body());
+            if (!body.path("elements").isArray() || (saved.kind() == Kind.RECOVERY && !body.path("completedPrefix").isArray()))
+                throw new ApiException(HttpStatus.BAD_REQUEST, "PLAN_LAYOUT_INVALID", "原方案缺少可验证的动作。");
+            if (saved.kind() == Kind.RECOVERY) {
+                if (!body.path("sourcePlanId").isTextual())
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "RECOVERY_CONTEXT_REQUIRED", "原预案缺少主方案引用。");
+                PlanView source = requireMainSource(actor, UUID.fromString(body.path("sourcePlanId").asText()));
+                requireCurrentContext(source);
+                if (body.path("sourcePlanRevision").isIntegralNumber() &&
+                        body.path("sourcePlanRevision").asLong() != source.revision()) throw stale();
+            }
+            List<ScoringModels.Element> rows = mapper.convertValue(body.path("elements"), new TypeReference<>() {});
+            List<ScoringModels.Element> prefix = saved.kind() != Kind.RECOVERY ? List.of()
+                    : mapper.convertValue(body.path("completedPrefix"), new TypeReference<>() {});
+            var snapshot = body.path("ruleSet").isObject() ? mapper.convertValue(body.path("ruleSet"), ScoringModels.RuleSet.class) : null;
+            var selection = body.path("selection").isObject() ? mapper.convertValue(body.path("selection"), ScoringModels.SelectionPolicy.class) : null;
+            var resolved = ruleProfiles.resolveForScoring(body.path("ruleProfileId").asText(null), snapshot);
+            Integer split = body.path("secondHalfStartIndex").isIntegralNumber() ? body.path("secondHalfStartIndex").asInt() : null;
+            return PlanEditPreview.preview(id, saved.revision(), rows, prefix, resolved, selection, split, input);
+        });
+    }
 
     public PlanView create(CurrentActor actor, PlanInput input) {
         return tenant.write(actor, () -> {
