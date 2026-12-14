@@ -204,7 +204,7 @@ public final class ConstrainedLayoutSolver {
         if (values != null) for (var v : values) result.add(key(v, solo));
         return result;
     }
-    private static String key(String raw, boolean solo) {
+    static String key(String raw, boolean solo) {
         if (raw == null || raw.length() > 60) throw invalid(raw);
         var value = raw.strip().replace('＋','+').replaceFirst("(?i)\\+SEQ$", "");
         var parts = value.split("\\+", -1);

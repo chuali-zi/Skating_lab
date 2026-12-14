@@ -266,8 +266,17 @@ public final class ScoringModels {
             String failureMode,
             List<Element> completedPrefix,
             String customActualJumps,
-            String failureDescription
-    ) { }
+            String failureDescription,
+            Map<Integer, String> fixedPositions
+    ) {
+        public SolveRecoveryRequest(List<Element> elements, RuleSet ruleSet, String ruleProfileId,
+                                    Integer secondHalfStartIndex, SelectionPolicy selection, String failureElementId,
+                                    String failureMode, List<Element> completedPrefix, String customActualJumps,
+                                    String failureDescription) {
+            this(elements, ruleSet, ruleProfileId, secondHalfStartIndex, selection, failureElementId,
+                    failureMode, completedPrefix, customActualJumps, failureDescription, null);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record SolveRecoveryResponse(

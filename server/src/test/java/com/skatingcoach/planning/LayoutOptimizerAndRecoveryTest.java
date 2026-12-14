@@ -202,6 +202,31 @@ class LayoutOptimizerAndRecoveryTest {
     }
 
     @Test
+    void exactFuturePinBlocksOtherwiseValidComboRefillAndDoesNotRewriteHistory() {
+        var missed = new Element("missed", ElementType.COMBINATION, List.of("3S", "2T"));
+        var next = new Element("next", ElementType.SINGLE, List.of("2A"));
+        var actual = new Element("missed", ElementType.SINGLE, List.of("3S"));
+        var original = List.of(missed, next);
+        var selection = new SelectionPolicy(Set.of("3S", "2A"), Set.of("3S+2T", "2A+2T"), Set.of(), Set.of());
+        var control = recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, selection, null, "MISSED_COMBO", List.of(actual), null, null));
+        assertThat(control.proposedElements().get(1).jumps()).containsExactly("2A", "2T");
+        var pinned = recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, selection, null, "MISSED_COMBO", List.of(actual), null, null,
+                java.util.Map.of(1, "3S+2T", 2, "2A")));
+        assertThat(pinned.proposedElements()).containsExactly(actual, next);
+        assertThat(pinned.completedPrefix()).containsExactly(actual);
+        assertThat(pinned.changedElementIds()).isEmpty();
+        assertThat(pinned.recoveryDeltaBv()).isEqualByComparingTo("0.00");
+        assertThat(pinned.instruction()).contains("固定跳位", "保留实际记录");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, selection, null, "MISSED_COMBO", List.of(actual), null, null,
+                java.util.Map.of(2, "2A+2T"))))
+                .isInstanceOfSatisfying(com.skatingcoach.api.ApiException.class,
+                        ex -> assertThat(ex.code()).isEqualTo("FIXED_POSITION_CONFLICT"));
+    }
+
+    @Test
     void untimedRecoveryDoesNotGuessAnUnselectedComboOrChangeAnApproach() {
         var original = List.of(new Element("missed", ElementType.COMBINATION, List.of("3S", "2T")),
                 new Element("next", ElementType.SINGLE, List.of("2A")));

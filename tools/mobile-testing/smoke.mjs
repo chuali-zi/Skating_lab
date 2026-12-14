@@ -90,6 +90,29 @@ try {
     assert.equal(conflict.outcome,'INPUT_CONFLICT');
     assert.equal(conflict.issues[0].code,'REQUIRED_OR_FIXED_ACTION_NOT_SELECTED');
     assert.deepEqual(conflict.candidates,[]);
+
+    const recoveryLayout = await post('/scoring/solve-layout', {
+      ruleProfileId, slots: 2, secondHalfStartIndex,
+      selection: {selectedSingles:['3S','2A'],selectedCombinations:['3S+2T','2A+2T'],selectedSequences:[]},
+      conditions: {fixedPositions:{1:'3S+2T',2:'2A'}},
+    });
+    assert(recoveryLayout.ok);
+    const fromSolver = (await recoveryLayout.json()).candidates[0].elements;
+    const failure = {elements:fromSolver, ruleProfileId, secondHalfStartIndex, failureMode:'MISSED_COMBO',
+      selection:{selectedSingles:['3S','2A'],selectedCombinations:['3S+2T','2A+2T'],selectedSequences:[]}};
+    const free = await post('/scoring/solve-recovery', failure);
+    assert.equal(free.status,200);
+    assert.deepEqual((await free.json()).proposedElements[1].jumps,['2A','2T']);
+    const pinned = await post('/scoring/solve-recovery',{...failure,fixedPositions:{1:'3S+2T',2:'2A'}});
+    assert.equal(pinned.status,200);
+    const kept = await pinned.json();
+    assert.deepEqual(kept.completedPrefix[0].jumps,['3S']);
+    assert.deepEqual(kept.proposedElements[1].jumps,['2A']);
+    assert.deepEqual(kept.changedElementIds,[]);
+    assert.equal(kept.recoveryDeltaBv,0);
+    const inconsistent = await post('/scoring/solve-recovery',{...failure,fixedPositions:{2:'2A+2T'}});
+    assert.equal(inconsistent.status,409);
+    assert.equal((await inconsistent.json()).code,'FIXED_POSITION_CONFLICT');
   });
   await check('native login and live backend catalogue',async()=>{
     // A clean Actions install must actually reach the login button. A splash screen
