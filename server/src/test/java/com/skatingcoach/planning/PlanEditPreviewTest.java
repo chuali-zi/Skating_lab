@@ -52,6 +52,26 @@ class PlanEditPreviewTest {
         }
     }
 
+    @Test void editPreservesExactFuturePinsEvenWhenMovingAnotherJumpWouldShiftThem() {
+        var sal = new Element("sal", ElementType.SINGLE, List.of("3S"));
+        var ax = new Element("ax", ElementType.SINGLE, List.of("2A"));
+        var loop = new Element("loop", ElementType.SINGLE, List.of("2Lo"));
+        var original = List.of(sal, ax, loop);
+        var fixed = java.util.Map.of(2, "2A");
+        for (var command : List.of(
+                new Input(3L, Action.MOVE, "loop", 1, null, null, fixed),
+                new Input(3L, Action.REPLACE, "ax", null, ElementType.COMBINATION, List.of("2A","2T"), fixed))) {
+            assertThatThrownBy(() -> preview(ID, 3, original, List.of(), rules, null, 1, command))
+                    .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo("FIXED_POSITION_CONFLICT"));
+        }
+        var allowed = preview(ID, 3, original, List.of(sal), rules, null, 1,
+                new Input(3L, Action.REPLACE, "loop", null, ElementType.SINGLE, List.of("2S"),
+                        java.util.Map.of(1, "3S+2T", 2, "2A")));
+        assertThat(allowed.proposedElements().subList(0, 2)).containsExactly(sal, ax);
+        assertThat(allowed.proposedElements().get(2).jumps()).containsExactly("2S");
+        assertThat(original).containsExactly(sal, ax, loop);
+    }
+
     @Test void doesNotCallAViolatingMoveAConfirmedGain() {
         var a = new Element("sal", ElementType.SINGLE, List.of("3S"), new BigDecimal("20"));
         var b = new Element("ax", ElementType.SINGLE, List.of("2A"), new BigDecimal("150"));

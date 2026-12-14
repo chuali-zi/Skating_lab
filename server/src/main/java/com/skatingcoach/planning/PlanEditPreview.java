@@ -13,7 +13,13 @@ import org.springframework.http.HttpStatus;
 public final class PlanEditPreview {
     public enum Action { MOVE, REPLACE }
     public record Input(Long expectedRevision, Action action, String elementId, Integer toPosition,
-                        ElementType replacementType, List<String> replacementJumps) {}
+                        ElementType replacementType, List<String> replacementJumps,
+                        Map<Integer, String> fixedPositions) {
+        public Input(Long expectedRevision, Action action, String elementId, Integer toPosition,
+                     ElementType replacementType, List<String> replacementJumps) {
+            this(expectedRevision, action, elementId, toPosition, replacementType, replacementJumps, null);
+        }
+    }
     public record Change(String elementId, int beforePosition, int afterPosition, String beforeAction, String afterAction) {}
     public record Result(UUID planId, long sourceRevision, int frozenCount,
                          List<Element> proposedElements, Change change,
@@ -38,6 +44,8 @@ public final class PlanEditPreview {
         }
         if (from < 0) throw invalid("EDIT_ELEMENT_NOT_FOUND", "方案中没有这个动作编号。");
         if (from < prefix.size()) throw frozen();
+        var fixed = FixedJumpPositions.normalize(input.fixedPositions(), source.size());
+        FixedJumpPositions.validateFuture(source, prefix.size(), fixed);
         var proposed = new ArrayList<>(source);
         Element edited = source.get(from);
         int to = from;
@@ -65,6 +73,8 @@ public final class PlanEditPreview {
             edited = new Element(edited.id(), input.replacementType(), jumps, edited.plannedStartSeconds());
             proposed.set(from, edited);
         }
+        // A move can shift a pinned row without directly targeting that row.
+        FixedJumpPositions.validateFuture(proposed, prefix.size(), fixed);
         var scoring = new ScoringService();
         Evaluation before = evaluate(scoring, source, prefix, rules, selection, split);
         Evaluation after = evaluate(scoring, proposed, prefix, rules, selection, split);

@@ -191,6 +191,19 @@ try {
     const stale=await invoke(mainPlan.revision-1);
     assert.equal(stale.status,409);
     assert.equal((await stale.json()).code,'STALE_VERSION');
+    const pinOptions = {expectedRevision:mainPlan.revision,fixedPositions:{2:'2A'}};
+    for(const command of [
+      {action:'MOVE',elementId:beforeRows[0].id,toPosition:2},
+      {action:'REPLACE',elementId:beforeRows[1].id,replacementType:'COMBINATION',replacementJumps:['2A','2T']},
+    ]) {
+      const conflict=await fetch(endpoint,{
+        method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({...pinOptions,...command}),
+      });
+      assert.equal(conflict.status,409);
+      assert.equal((await conflict.json()).code,'FIXED_POSITION_CONFLICT');
+    }
+    assert.deepEqual(await api('/plans/'+mainPlan.id),saved);
   });
   await check('reorder and undo preserve persisted row identity and times',async()=>{
     const original=actionRows(mainPlan);

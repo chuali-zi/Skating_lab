@@ -2,7 +2,6 @@ package com.skatingcoach.planning;
 
 import static com.skatingcoach.scoring.ScoringModels.*;
 
-import com.skatingcoach.api.ApiException;
 import com.skatingcoach.scoring.RuleProfileRegistry;
 import com.skatingcoach.scoring.RuleProfileRegistry.ResolvedRule;
 import com.skatingcoach.scoring.ScoringService;
@@ -10,7 +9,6 @@ import java.math.BigDecimal;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.http.HttpStatus;
 
 /**
  * Deterministic Plan B (in-program failure recovery) solver.
@@ -41,7 +39,7 @@ public class RecoverySolver {
         ResolvedRule resolved = ruleProfiles.resolveForScoring(request.ruleProfileId(), request.ruleSet());
         RuleSet rules = resolved.ruleSet();
         SelectionPolicy selection = request.selection();
-        Map<Integer, String> fixed = normalizeFixedPositions(request.fixedPositions(), original.size());
+        Map<Integer, String> fixed = FixedJumpPositions.normalize(request.fixedPositions(), original.size());
 
         Evaluation originalEval = scoring.evaluate(new EvaluationRequest(
                 original, rules, selection, resolved.profile().id(), request.secondHalfStartIndex()))
@@ -68,7 +66,7 @@ public class RecoverySolver {
                 && (request.completedPrefix() == null || request.completedPrefix().isEmpty());
         if (routeFirst && automaticScenario
                 && original.stream().noneMatch(row -> row.jumps() != null && row.jumps().size() > 1)) {
-            validateFuturePins(original, 0, fixed);
+            FixedJumpPositions.validateFuture(original, 0, fixed);
             return new SolveRecoveryResponse(null, "当前没有连跳，不需要默认补跳预案。",
                     originalEval.evaluatedTotal(), originalEval.evaluatedTotal(), originalEval.evaluatedTotal(),
                     originalEval.evaluatedTotal() == null ? null : BigDecimal.ZERO.setScale(rules.scoreScale()),
@@ -77,10 +75,10 @@ public class RecoverySolver {
         FailureScenario scenario = buildScenario(original, originalEval, request, mode);
         List<Element> prefix = scenario.completedPrefix();
         List<Element> unchangedSuffix = scenario.unchangedSuffix();
-        validateFuturePins(original, prefix.size(), fixed);
+        FixedJumpPositions.validateFuture(original, prefix.size(), fixed);
         var departedPins = fixed.entrySet().stream()
                 .filter(pin -> pin.getKey() <= prefix.size())
-                .filter(pin -> !pin.getValue().equals(actionKey(prefix.get(pin.getKey() - 1))))
+                .filter(pin -> !pin.getValue().equals(FixedJumpPositions.actionKey(prefix.get(pin.getKey() - 1))))
                 .map(Map.Entry::getKey).toList();
 
         List<Element> unchangedFull = new ArrayList<>(prefix.size() + unchangedSuffix.size());
@@ -184,40 +182,6 @@ public class RecoverySolver {
                 List.copyOf(best.changedIds()),
                 best.eval()
         );
-    }
-
-    private static Map<Integer, String> normalizeFixedPositions(Map<Integer, String> raw, int slots) {
-        Map<Integer, String> result = new TreeMap<>();
-        if (raw == null) return result;
-        if (raw.size() > slots) throw new ApiException(HttpStatus.BAD_REQUEST,
-                "FIXED_POSITION_OUT_OF_RANGE", "固定跳位超出原编排范围。");
-        for (var pin : raw.entrySet()) {
-            var pos = pin.getKey();
-            if (pos == null || pos < 1 || pos > slots) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "FIXED_POSITION_OUT_OF_RANGE", "固定跳位超出原编排范围。");
-            }
-            try {
-                result.put(pos, ConstrainedLayoutSolver.key(pin.getValue(), false));
-            } catch (IllegalArgumentException ex) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_FIXED_ACTION", "第 " + pos + " 跳的固定动作格式无效。");
-            }
-        }
-        return result;
-    }
-
-    private static void validateFuturePins(List<Element> original, int completed, Map<Integer, String> fixed) {
-        for (var pin : fixed.entrySet()) {
-            int pos = pin.getKey();
-            if (pos > completed && !pin.getValue().equals(actionKey(original.get(pos - 1)))) {
-                throw new ApiException(HttpStatus.CONFLICT, "FIXED_POSITION_CONFLICT",
-                        "第 " + pos + " 跳与固定动作不一致，请重新确认编排。");
-            }
-        }
-    }
-
-    private static String actionKey(Element element) {
-        if (element == null || element.jumps() == null) return "";
-        return String.join("+", element.jumps().stream().map(ScoringService::normalizeJumpCode).toList());
     }
 
     private record GroupTemplate(String key, ElementType type, List<String> jumps, BigDecimal bv) { }
