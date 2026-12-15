@@ -2,25 +2,28 @@ package com.skatingcoach.planning;
 
 import static com.skatingcoach.scoring.ScoringModels.*;
 
+import com.skatingcoach.api.ApiException;
+import com.skatingcoach.scoring.PlannedJumpGroup;
 import com.skatingcoach.scoring.RuleProfileRegistry;
 import com.skatingcoach.scoring.RuleProfileRegistry.RuleProfile;
 import com.skatingcoach.scoring.ScoringService;
 import java.math.BigDecimal;
 import java.util.*;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 /**
- * Deterministic ISU Figure Skating Layout Optimizer (< 15ms).
- * Produces the strict Pareto-optimal 3-tier lineup (CONSERVATIVE / BALANCED / AGGRESSIVE)
- * enforcing hard competitive invariants: full slot utilization, full combo/sequence quota
- * utilization, exact Zayak repetition accounting, Axel requirement, and 1.1x divider-line placement.
+ * Deterministic search over a bounded repertoire, grouped by the number of late combinations.
+ * Candidates are re-scored with the selected rules before publication.
  */
 @Service
 public class LayoutOptimizer {
     private static final Pattern JUMP_TOKEN = Pattern.compile("(?i)(?<![a-z0-9])([1-4](?:lz|lo|[atsf])(?:\\s*\\+\\s*(?:1?eu|[1-4](?:lz|lo|[atsf])))*)(?![a-z0-9])");
+    private static final Pattern POSITION = Pattern.compile("第\\s*([0-9]{1,3}|[一二三四五六七八九十])\\s*[跳组]");
 
     private final RuleProfileRegistry ruleProfiles;
     private final RecoverySolver recoverySolver;
@@ -30,8 +33,13 @@ public class LayoutOptimizer {
             Set<String> mustInclude,
             Set<String> avoidJumps,
             Set<String> preferEarly,
-            Set<String> preferLate
+            Set<String> preferLate,
+            Map<Integer, String> fixedPositions
     ) {
+        public Constraints(Set<String> mustInclude, Set<String> avoidJumps, Set<String> preferEarly, Set<String> preferLate) {
+            this(mustInclude, avoidJumps, preferEarly, preferLate, Map.of());
+        }
+
         public static Constraints empty() {
             return new Constraints(Set.of(), Set.of(), Set.of(), Set.of());
         }
@@ -88,27 +96,33 @@ public class LayoutOptimizer {
 
         // Bound the optimizer's search, not the supplied rule or the editor's scoring limit.
         int maxElements = custom ? Math.min(activeProfile.maxElements(), 32) : activeProfile.maxElements();
-        if (maxElements == 0) return new OptimizationResult(activeProfile, List.of());
+        var pins = effectiveConstraints.fixedPositions();
+        if (maxElements == 0 || pins.keySet().stream().anyMatch(p -> p < 1 || p > maxElements)) {
+            return new OptimizationResult(activeProfile, List.of());
+        }
+        Set<String> available = new HashSet<>();
+        soloPool.forEach(s -> available.add(s.code()));
+        groupPool.forEach(g -> available.add(g.key()));
+        if (!available.containsAll(pins.values())) return new OptimizationResult(activeProfile, List.of());
+        groupPool.forEach(g -> available.addAll(g.jumps()));
+        if (!available.containsAll(effectiveConstraints.mustInclude())) return new OptimizationResult(activeProfile, List.of());
         int bonusWindow = Math.min(maxElements, activeProfile.bonusLastElements());
         int splitIndex = Math.max(0, maxElements - bonusWindow);
 
-        // Determine maximum legally achievable group count K_max (HARD INVARIANT: never waste a combo slot!)
+        // Prefer a full set of groups when the repertoire and pins allow one.
         int maxGroups = groupPool.isEmpty() ? 0 : Math.min(maxElements, activeProfile.maxGroups());
         List<TierSpec> specs = new ArrayList<>();
-        Solution conservativeSol = null;
         int chosenGroupCount = 0;
-
-        for (int k = maxGroups; k >= 0; k--) {
-            Solution probe = solveTier(k, 0, maxElements, splitIndex, bonusWindow,
-                    groupPool, soloPool, activeProfile, rules, selection, effectiveConstraints);
-            if (probe == null && k > 0) {
-                // In case k combos exceed first-half slots (e.g. 3 combos in 7-jump FS -> splitIndex=4 fits 3; in SP maxGroups=1, splitIndex=2 fits 1)
-                probe = solveTier(k, Math.min(k, bonusWindow), maxElements, splitIndex, bonusWindow,
-                        groupPool, soloPool, activeProfile, rules, selection, effectiveConstraints);
-            }
-            if (probe != null) {
-                chosenGroupCount = k;
-                break;
+        Solution probe = null;
+        // Opposite-half pins can leave only an intermediate tier feasible.
+        for (int k = maxGroups; k >= 0 && probe == null; k--) {
+            for (int late = Math.max(0, k - splitIndex); late <= Math.min(k, bonusWindow); late++) {
+                probe = solveTier(k, late, maxElements, splitIndex,
+                        groupPool, soloPool, rules, selection, effectiveConstraints);
+                if (probe != null) {
+                    chosenGroupCount = k;
+                    break;
+                }
             }
         }
 
@@ -126,17 +140,21 @@ public class LayoutOptimizer {
                     "连跳后置 · 吃满 1.1× 加成", 1));
         } else {
             String consTag = chosenGroupCount == 2 ? "双连跳前置 · 后半纯单跳" : "全连跳前置 · 后半纯单跳";
-            String aggTag = maxSecondHalfGroups == 2 ? "双连跳全后置 · 1.1× 最大化" : "三连跳全后置 · 1.1× 最大化";
+            String aggTag = "后半安排 " + maxSecondHalfGroups + " 组连跳 · 试算 1.1×";
+            int balanced = probe != null && probe.secondHalfGroupCount() > 0
+                    && probe.secondHalfGroupCount() < maxSecondHalfGroups ? probe.secondHalfGroupCount() : 1;
             specs.add(new TierSpec("cand-conservative", "CONSERVATIVE", "稳健版", "稳健兑现版", consTag, 0));
-            specs.add(new TierSpec("cand-balanced", "BALANCED", "均衡版", "均衡配置版", "一前一后 · 单连跳搏 1.1×", 1));
+            specs.add(new TierSpec("cand-balanced", "BALANCED", "均衡版", "均衡配置版",
+                    "前半 " + (chosenGroupCount - balanced) + " 组连跳 · 后半 " + balanced + " 组", balanced));
             specs.add(new TierSpec("cand-aggressive", "AGGRESSIVE", "进取版", "进取冲分版", aggTag, maxSecondHalfGroups));
         }
 
         List<SolvedTier> solvedTiers = new ArrayList<>();
         Set<String> seenSignatures = new HashSet<>();
         for (TierSpec spec : specs) {
-            Solution sol = solveTier(chosenGroupCount, spec.secondHalfGroups(), maxElements, splitIndex, bonusWindow,
-                    groupPool, soloPool, activeProfile, rules, selection, effectiveConstraints);
+            Solution sol = probe != null && probe.secondHalfGroupCount() == spec.secondHalfGroups() ? probe
+                    : solveTier(chosenGroupCount, spec.secondHalfGroups(), maxElements, splitIndex,
+                    groupPool, soloPool, rules, selection, effectiveConstraints);
             if (sol == null) continue;
             String sig = sol.elements().stream().map(ScoringService::elementKey).reduce((a, b) -> a + "|" + b).orElse("")
                     + "@" + sol.splitIndex();
@@ -146,9 +164,10 @@ public class LayoutOptimizer {
         }
 
         // Fallback if very tiny selection couldn't fill maxElements: fill whatever legal subset is possible
-        if (solvedTiers.isEmpty()) {
+        if (solvedTiers.isEmpty() && pins.isEmpty() && (zp == null || !zp.shortProgram())) {
             Solution fallback = buildMinimalFallback(soloPool, groupPool, activeProfile, rules, selection, maxElements);
-            if (fallback != null && (!custom || fallback.eval().scoreComplete() && !fallback.eval().hasViolations())) {
+            if (fallback != null && fallback.eval().scoreComplete() && fallback.eval().checksComplete()
+                    && !fallback.eval().hasViolations() && includesRequired(fallback.elements(), effectiveConstraints)) {
                 solvedTiers.add(new SolvedTier(
                         new TierSpec("cand-conservative", "CONSERVATIVE", "稳健版", "当前可用编排",
                                 "按已选动作生成", fallback.secondHalfGroupCount()),
@@ -164,14 +183,13 @@ public class LayoutOptimizer {
             BigDecimal delta = totalBv.subtract(baseBv).setScale(rules.scoreScale(), rules.roundingMode());
             String zayakSummary = sol.eval().zayakLedger() != null
                     ? sol.eval().zayakLedger().summaryLine() : "";
-            String oneLiner = custom ? "按本次规则与已选动作计算，后半程安排 " + sol.secondHalfGroupCount() + " 组连跳或连续跳。"
-                    : buildOneLiner(st.spec(), sol, delta, zp.shortProgram());
+            String oneLiner = buildOneLiner(sol, delta, solvedTiers.get(0).spec().tierLabel());
 
             SolveRecoveryResponse defaultRec = null;
             if (sol.elements().stream().anyMatch(e -> e.jumps().size() >= 2)) {
                 defaultRec = recoverySolver.solve(new SolveRecoveryRequest(
                         sol.elements(), rules, activeProfile.id(), sol.splitIndex(),
-                        selection, null, "MISSED_COMBO", null, null, null), excluded);
+                        selection, null, "MISSED_COMBO", null, null, null, pins), excluded);
             }
 
             candidates.add(new TierCandidate(
@@ -203,6 +221,7 @@ public class LayoutOptimizer {
         Set<String> avoid = new LinkedHashSet<>();
         Set<String> early = new LinkedHashSet<>();
         Set<String> late = new LinkedHashSet<>();
+        Map<Integer, String> pins = new TreeMap<>();
 
         for (String clause : text.split("[，。；！？\\n,;.!?]+")) {
             String c = clause.strip();
@@ -217,9 +236,22 @@ public class LayoutOptimizer {
                 }
                 continue;
             }
-            if (c.matches(".*(不要|禁用|排除|不用|别排|去掉|不想跳|不跳).*")) {
+            if (c.matches(".*(不要|禁用|禁止|排除|不用|别排|去掉|不想跳|不跳).*")) {
                 avoid.addAll(jumps);
-            } else if (c.matches(".*(必须|一定|必用|保留|务必).*")) {
+                continue;
+            }
+            Matcher position = POSITION.matcher(c);
+            if (jumps.size() == 1 && c.contains("固定") && !c.matches(".*(不固定|不必固定|不一定|希望|想要).*")
+                    && position.find()) {
+                String number = position.group(1);
+                int index = "一二三四五六七八九十".indexOf(number) + 1;
+                if (index == 0) index = Integer.parseInt(number);
+                String previous = pins.putIfAbsent(index, jumps.get(0));
+                if (previous != null && !previous.equals(jumps.get(0))) {
+                    throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
+                            "FIXED_POSITION_CONFLICT", "同一跳位指定了两个不同动作。");
+                }
+            } else if (c.matches(".*(必须|一定|必用|保留|务必).*") && !c.matches(".*(不一定|不必|不是必须).*")) {
                 must.addAll(jumps);
             }
             if (c.matches(".*(前半|开场|前置|放前面|第一跳).*")) {
@@ -229,7 +261,8 @@ public class LayoutOptimizer {
                 late.addAll(jumps);
             }
         }
-        return new Constraints(Set.copyOf(must), Set.copyOf(avoid), Set.copyOf(early), Set.copyOf(late));
+        return new Constraints(Set.copyOf(must), Set.copyOf(avoid), Set.copyOf(early), Set.copyOf(late),
+                Collections.unmodifiableMap(pins));
     }
 
     private static List<String> extractJumpTokens(String text) {
@@ -263,42 +296,62 @@ public class LayoutOptimizer {
             int secondHalfGroupCount,
             int distinctGroupCount,
             int distinctJumpCount,
-            int preferenceScore,
-            int mustMatchCount
+            int preferenceScore
     ) { }
 
-    private Solution solveTier(int kGroups, int secondHalfGroups, int maxElements, int splitIndex, int bonusWindow,
+    private Solution solveTier(int kGroups, int secondHalfGroups, int maxElements, int splitIndex,
                                List<GroupOption> groupPool, List<SingleOption> soloPool,
-                               RuleProfile profile, RuleSet rules, SelectionPolicy selection,
+                               RuleSet rules, SelectionPolicy selection,
                                Constraints constraints) {
         int firstHalfGroups = kGroups - secondHalfGroups;
         int firstHalfSlots = splitIndex;
         int secondHalfSlots = maxElements - splitIndex;
         if (firstHalfGroups > firstHalfSlots || secondHalfGroups > secondHalfSlots) return null;
+        int freeEarlyGroups = firstHalfGroups, freeLateGroups = secondHalfGroups;
+        int freeEarlySolos = firstHalfSlots - firstHalfGroups, freeLateSolos = secondHalfSlots - secondHalfGroups;
+        for (var pin : constraints.fixedPositions().entrySet()) {
+            if (pin.getKey() <= splitIndex) {
+                if (pin.getValue().contains("+")) freeEarlyGroups--; else freeEarlySolos--;
+            } else {
+                if (pin.getValue().contains("+")) freeLateGroups--; else freeLateSolos--;
+            }
+        }
+        if (freeEarlyGroups < 0 || freeLateGroups < 0 || freeEarlySolos < 0 || freeLateSolos < 0) return null;
         int solosNeeded = maxElements - kGroups;
         if (solosNeeded < 0) return null;
 
         ZayakPolicy zp = rules.zayak() != null && rules.zayak().enabled() ? rules.zayak() : null;
-        List<GroupOption> topGroups = groupPool.size() > 16 ? groupPool.subList(0, 16) : groupPool;
-        List<SingleOption> topSolos = selectSearchSolos(soloPool, 14);
+        Set<String> required = new HashSet<>(constraints.mustInclude());
+        required.addAll(constraints.fixedPositions().values());
+        if (required.stream().filter(s -> s.contains("+")).count() > kGroups) return null;
+        List<GroupOption> topGroups = new ArrayList<>(groupPool.subList(0, Math.min(16, groupPool.size())));
+        for (int i = 16; i < groupPool.size(); i++) {
+            if (required.contains(groupPool.get(i).key())) topGroups.add(groupPool.get(i));
+        }
+        List<SingleOption> topSolos = selectSearchSolos(soloPool, 14, required);
 
-        BestHolder best = new BestHolder();
+        BestHolder best = new BestHolder(scoring.layoutEvaluator(rules, selection, splitIndex));
         boolean custom = ruleProfiles.isCustomSnapshot(rules);
         if (custom) best.remainingNodes = 5000;
         List<GroupOption> pickedGroups = new ArrayList<>(kGroups);
         searchGroups(0, kGroups, custom, pickedGroups, topGroups, topSolos, solosNeeded,
-                secondHalfGroups, maxElements, splitIndex, profile, rules, selection, zp, constraints, best);
+                secondHalfGroups, maxElements, splitIndex, rules, zp, constraints, best);
         if (!custom && best.solution == null && kGroups > 0 && !topGroups.isEmpty()) {
             searchGroups(0, kGroups, true, pickedGroups, topGroups, topSolos, solosNeeded,
-                    secondHalfGroups, maxElements, splitIndex, profile, rules, selection, zp, constraints, best);
+                    secondHalfGroups, maxElements, splitIndex, rules, zp, constraints, best);
         }
         return best.solution;
     }
 
     private static final class BestHolder {
+        final Function<List<Element>, Evaluation> evaluate;
         Solution solution;
         double bestRawEstimate = -1.0;
         int remainingNodes = Integer.MAX_VALUE;
+
+        BestHolder(Function<List<Element>, Evaluation> evaluate) {
+            this.evaluate = evaluate;
+        }
 
         void offer(Solution candidate) {
             if (solution == null || isBetter(candidate, solution)) {
@@ -308,7 +361,6 @@ public class LayoutOptimizer {
         }
 
         private static boolean isBetter(Solution a, Solution b) {
-            if (a.mustMatchCount() != b.mustMatchCount()) return a.mustMatchCount() > b.mustMatchCount();
             int bvCmp = a.bv().compareTo(b.bv());
             if (bvCmp != 0) return bvCmp > 0;
             if (a.distinctGroupCount() != b.distinctGroupCount()) return a.distinctGroupCount() > b.distinctGroupCount();
@@ -320,17 +372,37 @@ public class LayoutOptimizer {
     private void searchGroups(int startIdx, int remainingGroups, boolean allowSameCombo, List<GroupOption> picked,
                               List<GroupOption> groupPool, List<SingleOption> soloPool, int solosNeeded,
                               int secondHalfGroups, int maxElements, int splitIndex,
-                              RuleProfile profile, RuleSet rules, SelectionPolicy selection,
+                              RuleSet rules,
                               ZayakPolicy zp, Constraints constraints, BestHolder best) {
         if (best.remainingNodes <= 0) return;
         best.remainingNodes--;
         if (remainingGroups == 0) {
+            for (String key : constraints.mustInclude()) {
+                if (key.contains("+") && picked.stream().noneMatch(g -> g.key().equals(key))) return;
+            }
+            for (String pin : constraints.fixedPositions().values()) {
+                if (pin.contains("+") && picked.stream().noneMatch(g -> g.key().equals(pin))) return;
+            }
             // Build initial Zayak counts from picked groups and branch-and-bound solos
             ZayakState state = ZayakState.fromGroups(picked, zp);
             if (state == null) return;
             List<SingleOption> pickedSolos = new ArrayList<>(solosNeeded);
-            searchSolos(0, solosNeeded, pickedSolos, picked, soloPool, state,
-                    secondHalfGroups, maxElements, splitIndex, profile, rules, selection, zp, constraints, best);
+            var requiredSolos = new ArrayList<String>();
+            for (String pin : constraints.fixedPositions().values()) if (!pin.contains("+")) requiredSolos.add(pin);
+            for (String key : constraints.mustInclude()) {
+                if (!key.contains("+") && !requiredSolos.contains(key) && picked.stream().noneMatch(g -> g.jumps().contains(key))) {
+                    requiredSolos.add(key);
+                }
+            }
+            if (requiredSolos.size() > solosNeeded) return;
+            for (String key : requiredSolos) {
+                var solo = soloPool.stream().filter(s -> s.code().equals(key)).findFirst().orElse(null);
+                if (solo == null || (zp != null && !state.canAddSolo(solo, zp))) return;
+                state.pushSolo(solo);
+                pickedSolos.add(solo);
+            }
+            searchSolos(0, solosNeeded - pickedSolos.size(), pickedSolos, picked, soloPool, state,
+                    secondHalfGroups, maxElements, splitIndex, rules, zp, constraints, best);
             return;
         }
         for (int i = startIdx; i < groupPool.size(); i++) {
@@ -338,7 +410,7 @@ public class LayoutOptimizer {
             picked.add(opt);
             if (zp == null || ZayakState.groupsCompatible(picked, zp)) {
                 searchGroups(allowSameCombo ? i : i + 1, remainingGroups - 1, allowSameCombo, picked, groupPool, soloPool, solosNeeded,
-                        secondHalfGroups, maxElements, splitIndex, profile, rules, selection, zp, constraints, best);
+                        secondHalfGroups, maxElements, splitIndex, rules, zp, constraints, best);
             }
             picked.remove(picked.size() - 1);
         }
@@ -347,19 +419,18 @@ public class LayoutOptimizer {
     private void searchSolos(int startIdx, int remainingSolos, List<SingleOption> pickedSolos,
                              List<GroupOption> pickedGroups, List<SingleOption> soloPool, ZayakState state,
                              int secondHalfGroups, int maxElements, int splitIndex,
-                             RuleProfile profile, RuleSet rules, SelectionPolicy selection,
+                             RuleSet rules,
                              ZayakPolicy zp, Constraints constraints, BestHolder best) {
         if (best.remainingNodes <= 0) return;
         best.remainingNodes--;
         if (remainingSolos == 0) {
             if (zp != null && zp.axelRequired() && !state.hasAxel) return;
-            evaluateArrangement(pickedGroups, pickedSolos, secondHalfGroups, splitIndex,
-                    profile, rules, selection, constraints, best);
+            evaluateArrangement(pickedGroups, pickedSolos, secondHalfGroups, splitIndex, constraints, best);
             return;
         }
 
         // Branch-and-bound upper bound check (with generous 1.1x margin)
-        if (best.bestRawEstimate > 0 && startIdx < soloPool.size() && constraints.mustInclude().isEmpty()) {
+        if (best.bestRawEstimate > 0 && startIdx < soloPool.size()) {
             double maxPossible = state.rawBvSum + remainingSolos * soloPool.get(startIdx).bv().doubleValue();
             double multiplier = rules.bonus().enabled() && rules.bonus().multiplier() != null
                     ? Math.max(1, rules.bonus().multiplier().doubleValue()) : 1;
@@ -379,7 +450,7 @@ public class LayoutOptimizer {
             // Allow repeating a solo code only if Zayak permits (rev <= 2 or already in a group)
             boolean canRepeatNext = zp == null || (!zp.shortProgram() && (s.rev() <= 2 || state.inGroupHighCodes.contains(s.code())));
             searchSolos(canRepeatNext ? i : i + 1, remainingSolos - 1, pickedSolos, pickedGroups, soloPool, state,
-                    secondHalfGroups, maxElements, splitIndex, profile, rules, selection, zp, constraints, best);
+                    secondHalfGroups, maxElements, splitIndex, rules, zp, constraints, best);
             pickedSolos.remove(pickedSolos.size() - 1);
             state.popSolo(s);
         }
@@ -387,21 +458,41 @@ public class LayoutOptimizer {
 
     private void evaluateArrangement(List<GroupOption> groups, List<SingleOption> solos,
                                      int secondHalfGroups, int splitIndex,
-                                     RuleProfile profile, RuleSet rules, SelectionPolicy selection,
                                      Constraints constraints, BestHolder best) {
         // Order groups descending by BV (prefer late-preferred groups in 2nd half, early-preferred in 1st half)
         List<GroupOption> orderedGroups = new ArrayList<>(groups);
         orderedGroups.sort(Comparator.comparing(GroupOption::bv).reversed()
                 .thenComparingInt(g -> constraints.preferLate().contains(g.key()) ? -1 : (constraints.preferEarly().contains(g.key()) ? 1 : 0)));
 
-        List<GroupOption> lateGroups = new ArrayList<>(orderedGroups.subList(0, secondHalfGroups));
-        List<GroupOption> earlyGroups = new ArrayList<>(orderedGroups.subList(secondHalfGroups, orderedGroups.size()));
-
+        int lateGroupCount = secondHalfGroups;
         int secondHalfSolosCount = (groups.size() + solos.size() - splitIndex) - secondHalfGroups;
         List<SingleOption> orderedSolos = new ArrayList<>(solos);
         orderedSolos.sort(Comparator.comparing(SingleOption::bv).reversed()
                 .thenComparingInt(s -> constraints.preferLate().contains(s.code()) ? -1 : (constraints.preferEarly().contains(s.code()) ? 1 : 0)));
 
+        // Reserve exact rows first, then distribute the remaining jumps within each half.
+        var pinned = new TreeMap<Integer, Element>();
+        for (var pin : constraints.fixedPositions().entrySet()) {
+            int slot = pin.getKey();
+            String key = pin.getValue();
+            if (key.contains("+")) {
+                var match = orderedGroups.stream().filter(g -> g.key().equals(key)).findFirst().orElse(null);
+                if (match == null) return;
+                orderedGroups.remove(match);
+                pinned.put(slot, new Element("e" + slot, match.type(), match.jumps()));
+                if (slot > splitIndex) lateGroupCount--;
+            } else {
+                var match = orderedSolos.stream().filter(s -> s.code().equals(key)).findFirst().orElse(null);
+                if (match == null) return;
+                orderedSolos.remove(match);
+                pinned.put(slot, new Element("e" + slot, ElementType.SINGLE, List.of(key)));
+                if (slot > splitIndex) secondHalfSolosCount--;
+            }
+        }
+        if (lateGroupCount < 0 || lateGroupCount > orderedGroups.size()
+                || secondHalfSolosCount < 0 || secondHalfSolosCount > orderedSolos.size()) return;
+        List<GroupOption> lateGroups = orderedGroups.subList(0, lateGroupCount);
+        List<GroupOption> earlyGroups = orderedGroups.subList(lateGroupCount, orderedGroups.size());
         List<SingleOption> lateSolos = new ArrayList<>(orderedSolos.subList(0, secondHalfSolosCount));
         List<SingleOption> earlySolos = new ArrayList<>(orderedSolos.subList(secondHalfSolosCount, orderedSolos.size()));
 
@@ -422,10 +513,17 @@ public class LayoutOptimizer {
         for (SingleOption s : lateSolos) {
             elements.add(new Element("e" + (idCounter++), ElementType.SINGLE, List.of(s.code()), null));
         }
+        if (!pinned.isEmpty()) {
+            pinned.forEach((position, row) -> elements.add(position - 1, row));
+            for (int i = 0; i < elements.size(); i++) {
+                Element row = elements.get(i);
+                elements.set(i, new Element("e" + (i + 1), row.type(), row.jumps()));
+            }
+        }
+        if (!includesRequired(elements, constraints)) return;
 
-        Evaluation eval = scoring.evaluate(new EvaluationRequest(
-                elements, rules, selection, profile.id(), splitIndex));
-        if (!eval.scoreComplete() || eval.evaluatedTotal() == null || eval.hasViolations()) {
+        Evaluation eval = best.evaluate.apply(elements);
+        if (!eval.scoreComplete() || !eval.checksComplete() || eval.evaluatedTotal() == null || eval.hasViolations()) {
             return;
         }
 
@@ -442,14 +540,17 @@ public class LayoutOptimizer {
             if (isLate && constraints.preferEarly().contains(key)) prefScore -= 2;
             if (!isLate && constraints.preferLate().contains(key)) prefScore -= 2;
         }
-        int mustMatches = 0;
-        for (String req : constraints.mustInclude()) {
-            boolean found = elements.stream().anyMatch(e -> ScoringService.elementKey(e).equals(req) || e.jumps().contains(req));
-            if (found) mustMatches++;
-        }
-
         best.offer(new Solution(List.copyOf(elements), eval, eval.evaluatedTotal(), splitIndex,
-                secondHalfGroups, distinctGroups, allJumps.size(), prefScore, mustMatches));
+                secondHalfGroups, distinctGroups, allJumps.size(), prefScore));
+    }
+
+    private static boolean includesRequired(List<Element> elements, Constraints constraints) {
+        for (String req : constraints.mustInclude()) {
+            if (elements.stream().noneMatch(e -> e.jumps().contains(req) || ScoringService.elementKey(e).equals(req))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Solution buildMinimalFallback(List<SingleOption> soloPool, List<GroupOption> groupPool,
@@ -473,7 +574,7 @@ public class LayoutOptimizer {
         for (int i = split; i < elements.size(); i++) {
             if (elements.get(i).jumps().size() >= 2) lateGroups++;
         }
-        return new Solution(List.copyOf(elements), eval, bv, split, lateGroups, 1, elements.size(), 0, 0);
+        return new Solution(List.copyOf(elements), eval, bv, split, lateGroups, 1, elements.size(), 0);
     }
 
     private static final class ZayakState {
@@ -498,7 +599,8 @@ public class LayoutOptimizer {
             if (seqCount > (zp.shortProgram() ? 0 : 1)) return false;
             if (eulerCount > zp.eulerMax()) return false;
             if (threeCount > zp.maxThreeJumpGroups()) return false;
-            if (zp.eulerSequenceExclusive() && eulerCount > 0 && seqCount > 0) return false;
+            if (zp.eulerSequenceExclusive() && seqCount > 0 &&
+                    groups.stream().anyMatch(g -> g.hasEuler() && g.type() != ElementType.SEQUENCE)) return false;
             return fromGroups(groups, zp) != null;
         }
 
@@ -511,11 +613,11 @@ public class LayoutOptimizer {
                     if (ScoringService.isEuler(code)) continue;
                     int rev = ScoringService.revolutionsOf(code);
                     String fam = ScoringService.familyOf(code);
-                    if ("A".equals(fam)) st.hasAxel = true;
                     if (zp.shortProgram()) {
                         st.spGroupCodes.add(code);
                         continue;
                     }
+                    if ("A".equals(fam)) st.hasAxel = true;
                     int occ = st.codeCount.merge(code, 1, Integer::sum);
                     int famOcc = st.familyCount.merge(fam, 1, Integer::sum);
                     if (zp.sameFamilyMax() != null && famOcc > zp.sameFamilyMax()) return null;
@@ -540,7 +642,8 @@ public class LayoutOptimizer {
             if (zp.shortProgram()) {
                 if (spGroupCodes.contains(s.code())) return false;
                 if (codeCount.getOrDefault(s.code(), 0) >= 1) return false;
-                if (hasAxel && "A".equals(s.family())) return false;
+                var sp = zp.shortProgramRequirements();
+                if (sp != null && !sp.axels().contains(s.code()) && !sp.otherSolos().contains(s.code())) return false;
                 return true;
             }
             int occ = codeCount.getOrDefault(s.code(), 0) + 1;
@@ -594,6 +697,7 @@ public class LayoutOptimizer {
         for (String raw : rawSet) {
             String code = ScoringService.normalizeJumpCode(raw);
             if (code.isBlank() || ScoringService.isEuler(code) || excluded.contains(code)) continue;
+            if (!custom && !ScoringService.isPlannedJump(code)) continue;
             BigDecimal bv = sov.get(code);
             if (bv == null) continue;
             int rev = ScoringService.revolutionsOf(code);
@@ -634,9 +738,10 @@ public class LayoutOptimizer {
     private void addGroupOption(Map<String, GroupOption> map, String raw, ElementType forcedType,
                                 Map<String, BigDecimal> sov, ZayakPolicy zp, Set<String> excluded) {
         if (raw == null || raw.isBlank()) return;
-        List<String> jumps = Arrays.stream(raw.replace('＋', '+').replaceAll("(?i)\\+?SEQ$", "").split("\\+"))
-                .map(ScoringService::normalizeJumpCode).filter(s -> !s.isBlank()).toList();
-        if (jumps.size() < 2) return;
+        var group = PlannedJumpGroup.parse(raw, forcedType);
+        List<String> jumps = group.jumps();
+        ElementType type = group.type();
+        if (jumps.size() < 2 || PlannedJumpGroup.issue(jumps, type, zp).isPresent()) return;
 
         boolean hasEuler = false;
         boolean hasAxel = false;
@@ -656,43 +761,28 @@ public class LayoutOptimizer {
                 if (ScoringService.isAxel(j)) hasAxel = true;
             }
         }
-        ElementType type = ScoringService.isSequenceJumps(jumps) ? ElementType.SEQUENCE
-                : (forcedType != null ? forcedType : ElementType.COMBINATION);
-        if (zp != null && zp.enabled()) {
-            if (zp.shortProgram() && (type == ElementType.SEQUENCE || jumps.size() > 2 || hasEuler)) return;
-            if (!zp.shortProgram() && listedCount > 3) return;
-            if (hasEuler && zp.eulerMax() == 0) return;
-            if (hasEuler && type == ElementType.SEQUENCE && zp.eulerSequenceExclusive()) return;
-        }
-
         String key = String.join("+", jumps);
         if (excluded.contains(key)) return;
         boolean isThree = listedCount >= 3;
         map.putIfAbsent(key, new GroupOption(key, type, List.copyOf(jumps), bv, hasEuler, isThree, hasAxel));
     }
 
-    private static List<SingleOption> selectSearchSolos(List<SingleOption> soloPool, int limit) {
+    private static List<SingleOption> selectSearchSolos(List<SingleOption> soloPool, int limit, Set<String> required) {
         if (soloPool.size() <= limit) return soloPool;
         List<SingleOption> trimmed = new ArrayList<>(soloPool.subList(0, limit));
         for (int i = limit; i < soloPool.size(); i++) {
-            if ("A".equals(soloPool.get(i).family())) {
+            if ("A".equals(soloPool.get(i).family()) || required.contains(soloPool.get(i).code())) {
                 trimmed.add(soloPool.get(i));
             }
         }
         return trimmed;
     }
 
-    private static String buildOneLiner(TierSpec spec, Solution sol, BigDecimal delta, boolean sp) {
-        if (sp) {
-            return switch (spec.tier()) {
-                case "CONSERVATIVE" -> "开场完成连跳保稳，末跳单跳吃满 ×1.1 加成。";
-                default -> "连跳压轴进后半 ×1.1 加成区，较稳健版多 +" + delta.toPlainString() + " BV。";
-            };
-        }
-        return switch (spec.tier()) {
-            case "CONSERVATIVE" -> "连跳全部前置保完成质量，后半纯单跳体能余量最足。";
-            case "BALANCED" -> "前后各排连跳兼顾稳定性与加成，较稳健版多 +" + delta.toPlainString() + " BV。";
-            default -> "高分连跳全置后半 ×1.1 加成区，理论 BV 较稳健版高 +" + delta.toPlainString() + "。";
-        };
+    private static String buildOneLiner(Solution sol, BigDecimal delta, String baseline) {
+        long groups = sol.elements().stream().filter(e -> e.type() != ElementType.SINGLE).count();
+        String placement = groups == 0 ? "全套为单跳" : "连跳或连续跳前半 " +
+                (groups - sol.secondHalfGroupCount()) + " 组、后半 " + sol.secondHalfGroupCount() + " 组";
+        if (delta.signum() == 0) return placement + "。";
+        return placement + "，试算 BV 比" + baseline + (delta.signum() > 0 ? "高 " : "低 ") + delta.abs().toPlainString() + "。";
     }
 }

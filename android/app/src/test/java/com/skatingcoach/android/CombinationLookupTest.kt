@@ -11,6 +11,44 @@ class CombinationLookupTest {
     private val profile = LocalSkatingReference.defaultRuleProfiles.first()
 
     @Test
+    fun offlineEulerCountingAndAxelSequencesRespectTheSeason() {
+        for (rules in LocalSkatingReference.defaultRuleProfiles.filter { it.segment == "FS" }) {
+            fun checkCode(code: String) = LocalSkatingReference.fallbackValidateCombo(code, rules.id)
+            val combined = checkCode("2A+2A+Eu+2S+SEQ")
+            assertEquals(rules.id, rules.season == "2026/27", combined.valid)
+            if (combined.valid) {
+                assertEquals("2A+2A+1Eu+2S+SEQ", combined.normalizedKey)
+                assertEquals(7.90, combined.baseValue!!, 0.0001)
+            }
+            val euler = checkCode("3Lz+1Eu+3S")
+            assertTrue(euler.valid)
+            assertEquals(if (rules.season == "2026/27") 10.20 else 10.70, euler.baseValue!!, 0.0001)
+            val turn = checkCode("3F+Eu+2A")
+            assertTrue(turn.valid)
+            assertEquals("3F+1Eu+2A", turn.normalizedKey)
+            assertEquals(if (rules.season == "2026/27") 8.60 else 9.10, turn.baseValue!!, 0.0001)
+            assertFalse(LocalSkatingReference.isSequenceKey("3F+Eu+2A"))
+            assertEquals("COMBINATION", LocalSkatingReference.elementTypeForJumps(listOf("3F", "1Eu", "2A")))
+            assertFalse(checkCode("3F+Eu+2A+SEQ").valid)
+            for (bad in listOf("3S+2T+SEQ", "2A+2T+2T+2Lo", "3Lz+1Eu+2T", "3Lz+1Eu+2S+1Eu", "3S++2T")) {
+                assertFalse(bad, checkCode(bad).valid)
+            }
+        }
+    }
+
+    @Test
+    fun offlineShortProgramCombinationsFollowLevelAndDiscipline() {
+        for (rules in LocalSkatingReference.defaultRuleProfiles.filter { it.segment == "SP" }) {
+            fun valid(code: String) = LocalSkatingReference.fallbackValidateCombo(code, rules.id).valid
+            assertEquals(rules.id, rules.level == "青年" && rules.discipline == "女单", valid("2S+2T"))
+            assertEquals(rules.id, rules.level == "成年" && rules.discipline == "男单", valid("4T+2T"))
+            assertTrue(rules.id, valid("3T+2T"))
+            assertFalse(rules.id, valid("4T+4T"))
+            assertFalse(rules.id, valid("3T+1T"))
+        }
+    }
+
+    @Test
     fun singleRotationRosterGivesFreeSkatingLeadsAndTailsAndNoShortProgramCandidates() {
         val singles = setOf("1S", "1T", "1Lo")
         val free = LocalSkatingReference.defaultRuleProfiles.first { it.segment == "FS" }

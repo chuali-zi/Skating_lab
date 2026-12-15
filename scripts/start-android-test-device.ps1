@@ -1,7 +1,8 @@
 param(
     [string]$SdkPath = '',
     [string]$AvdName = 'skating_api36',
-    [int]$Port = 5554
+    [int]$Port = 5554,
+    [ValidateRange(1,3600)][int]$BootTimeoutSeconds = 600
 )
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path $PSScriptRoot -Parent
@@ -39,7 +40,8 @@ if (!($devices | Where-Object { $_ -match "^$serial\s+device$" })) {
     $process = Start-Process -FilePath $emulator -ArgumentList @('-avd', $AvdName, '-port', $Port, '-no-window', '-no-audio', '-no-snapshot', '-gpu', 'software', '-memory', '2048', '-no-boot-anim') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $artifacts 'emulator.out.log') -RedirectStandardError (Join-Path $artifacts 'emulator.err.log')
     $process.Id | Set-Content -LiteralPath (Join-Path $artifacts 'emulator.pid')
 }
-$deadline = (Get-Date).AddMinutes(3)
+# A fresh API 36 image may take more than six minutes to initialize on Windows/WHPX.
+$deadline = (Get-Date).AddSeconds($BootTimeoutSeconds)
 do {
     # During cold boot the serial can be absent or offline for several polls.
     # Windows PowerShell otherwise promotes adb's redirected stderr to a terminating error.
@@ -48,7 +50,7 @@ do {
         & $adb -s $serial shell getprop sys.boot_completed 2>$null
     }
     if ($boot -eq '1') { break }
-    if ((Get-Date) -gt $deadline) { throw 'Emulator did not boot within three minutes. Inspect tmp/mobile-testing/emulator.*.log.' }
+    if ((Get-Date) -gt $deadline) { throw "Emulator did not boot within $BootTimeoutSeconds seconds. Inspect tmp/mobile-testing/emulator.*.log." }
     Start-Sleep -Seconds 2
 } while ($true)
 & $adb -s $serial reverse tcp:8080 tcp:8080

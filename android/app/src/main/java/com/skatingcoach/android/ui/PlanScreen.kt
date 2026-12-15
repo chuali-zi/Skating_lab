@@ -7,8 +7,6 @@ package com.skatingcoach.android.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -30,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -628,6 +625,7 @@ private fun MainTelemetryBar(
     onRename: () -> Unit,
     onShowChecks: () -> Unit,
 ) {
+    val ext = SkatingThemeTokens.colors
     // Compute authoritative BV (or instant local preview when offline / mid-drag)
     val localEstimatedBv = remember(rows, splitIndex, bonusLast, bonusMult, profile) {
         if (rows.isEmpty() || profile.segment == "CUSTOM" || rows.any { it.plannedStartSeconds != null }) null
@@ -647,78 +645,104 @@ private fun MainTelemetryBar(
 
     val zayakText = evaluation?.zayakLedger?.summaryLine?.takeIf { it.isNotBlank() }
         ?: activeCandidate?.zayakSummary?.takeIf { it.isNotBlank() }
-        ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 后半按分段试算"
+        ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 后半计分以开始时间为准"
 
-    Column(Modifier.fillMaxWidth()) {
-        ProgramCover {
+    SkatingCard(
+        cornerRadius = 14.dp,
+        containerColor = MaterialTheme.colorScheme.surface,
+        borderColor = if (violationsCount > 0) ext.rose.copy(alpha = 0.4f) else ext.cardBorder,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
             Row(
-                Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "重命名", onClick = onRename),
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onRename),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = title.ifBlank { "我的编排" },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        Icons.Outlined.Edit,
+                        contentDescription = "重命名",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (evaluating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp).padding(bottom = 3.dp),
+                            strokeWidth = 1.8.dp,
+                            color = ext.iceAccent,
+                        )
+                    }
+                    Text(
+                        text = if (isEstimated) "试算 BV" else "BV",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                    AnimatedContent(
+                        targetState = displayBv?.let(profile::formatBv) ?: "--.--",
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "totalBvAnim",
+                    ) { scoreStr ->
+                        Text(
+                            text = scoreStr,
+                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, lineHeight = 28.sp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
+            // Compact 1-line Zayak ledger / violation indicator
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = violationsCount > 0, onClick = onShowChecks),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(title.ifBlank { "我的编排" }, Modifier.weight(1f, fill = false),
-                    style = if (rows.isEmpty()) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Icon(Icons.Outlined.Edit, "重命名", Modifier.size(15.dp), tint = Rink.ice)
-            }
-            if (rows.isEmpty()) {
-                Text("点节目名修改", style = MaterialTheme.typography.bodySmall, color = Rink.secondary)
-                Spacer(Modifier.height(15.dp))
-            } else {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    AnimatedContent(
-                        targetState = displayBv?.let(profile::formatBv) ?: "—",
-                        transitionSpec = {
-                            val up = (targetState.toDoubleOrNull() ?: 0.0) > (initialState.toDoubleOrNull() ?: 0.0)
-                            val sign = if (up) 1 else -1
-                            (fadeIn(tween(130)) + slideInVertically(tween(130)) { it * sign / 3 }) togetherWith
-                                (fadeOut(tween(90)) + slideOutVertically(tween(100)) { -it * sign / 3 })
-                        },
-                        label = "totalBvAnim",
-                    ) { score ->
-                        Text(score, style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp, lineHeight = 36.sp))
-                    }
-                    Text(
-                        when {
-                            isEstimated -> "试算 BV"
-                            displayBv == null -> "BV 待核"
-                            else -> "BV"
-                        },
-                        Modifier.align(Alignment.CenterVertically),
-                        style = MaterialTheme.typography.labelLarge, color = Rink.ice,
-                    )
-                    if (evaluating) CircularProgressIndicator(
-                        Modifier.align(Alignment.CenterVertically).size(14.dp),
-                        strokeWidth = 2.dp, color = Rink.ice,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-        }
-        if (rows.isNotEmpty()) {
-            val ext = SkatingThemeTokens.colors
-            val problem = violationsCount > 0
-            val checked = evaluation?.checksComplete == true && evaluation.scoreComplete && !evaluating
-            Row(
-                Modifier.fillMaxWidth()
-                    .then(if (problem) Modifier.heightIn(min = 48.dp).clickable(onClick = onShowChecks) else Modifier)
-                    .padding(start = 4.dp, top = 9.dp, end = 3.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(when {
-                    problem -> Icons.Outlined.ErrorOutline
-                    checked -> Icons.Outlined.CheckCircle
-                    else -> Icons.Outlined.Info
-                }, null, Modifier.size(16.dp),
-                    tint = when { problem -> ext.rose; checked -> ext.validGreen; else -> ext.iceAccent })
-                Text(if (problem) "查看 $violationsCount 处待调整 · $zayakText" else zayakText,
-                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                    color = if (problem) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant)
-                if (problem) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(17.dp), tint = ext.rose)
+                val ok = evaluation?.evaluatedTotal != null && violationsCount == 0 && rows.isNotEmpty()
+                Icon(
+                    imageVector = when {
+                        violationsCount > 0 -> Icons.Outlined.ErrorOutline
+                        ok -> Icons.Outlined.CheckCircle
+                        else -> Icons.Outlined.DragIndicator
+                    },
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = when {
+                        violationsCount > 0 -> ext.rose
+                        ok -> ext.validGreen
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Text(
+                    text = if (violationsCount > 0) "发现 $violationsCount 处规则待调整（点此查看）· $zayakText" else zayakText,
+                    style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                    color = if (violationsCount > 0) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -844,119 +868,111 @@ private fun RecoveryTelemetryBar(
             confirmButton = { TextButton(onClick = { showHistory = false }) { Text("关闭") } },
         )
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        RinkBoard {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-                val baseline = recoveryBody?.recoveryBaseline
-                val currentEvaluation = evaluation ?: solved?.evaluation
-                val recovered = if (currentEvaluation?.scoreComplete == true) currentEvaluation.evaluatedTotal else null
-                val delta = if (baseline != null) savedRecoveryDelta(baseline, currentEvaluation) else recoveryDeltaForDisplay(solved, evaluation)
-                val originalLabel = if (baseline?.continuation == true) "失误前方案" else "原计划"
-                val originalValue = (baseline?.originalBv ?: solved?.originalBv)?.let(profile::formatBv) ?: "--"
-                val unchangedValue = (baseline?.unchangedFailureBv ?: solved?.unchangedFailureBv)?.let(profile::formatBv) ?: "--"
-                val recoveredValue = recovered?.let(profile::formatBv) ?: "--"
-                val fontScale = LocalDensity.current.fontScale
-                val shortAction = fontScale > 1.1f
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val flat = delta != null && kotlin.math.abs(delta) <= 0.005
-                    Text(
-                        text = when {
-                            delta == null -> "补救对照 · BV"
-                            flat -> "补救收益无明显变化"
-                            else -> "补救 " + profile.formatDeltaBv(delta)
-                        },
-                        style = (if (shortAction) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium)
-                            .merge(TabularNumStyle),
-                        fontWeight = FontWeight.Bold,
-                        color = when {
-                            delta == null || flat -> Rink.ink
-                            delta > 0 -> Rink.mint
-                            else -> Rink.rose
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (recoveryBody != null) {
-                        TextButton(
-                            onClick = { showHistory = true },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(2.dp),
-                        ) {
-                            Text(
-                                "已完成 ${recoveryBody.completedPrefix.size} 跳",
-                                style = MaterialTheme.typography.labelMedium, color = Rink.ice,
-                            )
-                            Icon(
-                                Icons.Outlined.ChevronRight,
-                                "查看情景记录",
-                                Modifier.size(16.dp), tint = Rink.ice,
-                            )
-                        }
+    SkatingCard(
+        cornerRadius = 14.dp,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            // Preserve all labels and values on narrower devices and with large accessibility text.
+            val baseline = recoveryBody?.recoveryBaseline
+            val currentEvaluation = evaluation ?: solved?.evaluation
+            val recovered = if (currentEvaluation?.scoreComplete == true) currentEvaluation.evaluatedTotal else null
+            val delta = if (baseline != null) savedRecoveryDelta(baseline, currentEvaluation) else recoveryDeltaForDisplay(solved, evaluation)
+            val originalLabel = if (baseline?.continuation == true) "失误前方案" else "原计划"
+            val originalValue = (baseline?.originalBv ?: solved?.originalBv)?.let(profile::formatBv) ?: "--"
+            val unchangedValue = (baseline?.unchangedFailureBv ?: solved?.unchangedFailureBv)?.let(profile::formatBv) ?: "--"
+            val recoveredValue = recovered?.let(profile::formatBv) ?: "--"
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (stackRecoveryMetrics(maxWidth.value, fontScale)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RecoveryMetricRow(originalLabel, originalValue, MaterialTheme.colorScheme.onSurfaceVariant)
+                        RecoveryMetricRow("失误照旧", unchangedValue, ext.amber)
+                        HorizontalDivider()
+                        RecoveryMetricRow("预案补救", recoveredValue, ext.iceAccent)
                     }
-                }
-                HorizontalDivider(color = Rink.secondary.copy(alpha = .3f))
-                BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    if (stackRecoveryMetrics(maxWidth.value, fontScale)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            RecoveryMetricRow(originalLabel, originalValue, Rink.ink)
-                            RecoveryMetricRow("失误照旧", unchangedValue, Rink.amber)
-                            RecoveryMetricRow("预案补救", recoveredValue, Rink.ice)
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MetricCol(originalLabel, originalValue, Rink.ink)
-                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(16.dp), tint = Rink.secondary)
-                            MetricCol("失误照旧", unchangedValue, Rink.amber)
-                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(16.dp), tint = Rink.secondary)
-                            MetricCol("预案补救", recoveredValue, Rink.ice)
-                        }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MetricCol(originalLabel, originalValue, MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        MetricCol("失误照旧", unchangedValue, ext.amber)
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        MetricCol("预案补救", recoveredValue, ext.iceAccent)
                     }
-                }
-                if (currentEvaluation?.isPositionEstimate() == true) {
-                    Text("后半加成按当前分段试算。", style = MaterialTheme.typography.bodySmall, color = Rink.amber)
-                }
-                if (evaluating) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp, color = Rink.ice)
-                        Text("正在更新预案分值…", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (currentEvaluation?.scoreComplete == false) {
-                    Text("分值尚不完整，不显示补救收益。", style = MaterialTheme.typography.bodySmall, color = Rink.amber)
-                }
-                if (baseline != null) {
-                    Text(
-                        if (currentEvaluation != null && !baseline.matches(currentEvaluation))
-                            "历史基线与当前计分口径不同，不比较收益。"
-                        else if (currentEvaluation == null) "已保留历史基线，补救分待核。"
-                        else "原计划和照旧分已存档，补救分随编辑更新。",
-                        style = MaterialTheme.typography.bodySmall, color = Rink.secondary,
-                    )
-                } else if (recoveryBody != null && solved == null) {
-                    Text("未保存可核对的历史基线，仅展示当前补救分值。",
-                        style = MaterialTheme.typography.bodySmall, color = Rink.secondary)
                 }
             }
-        }
+            if (currentEvaluation?.isPositionEstimate() == true) {
+                Text("后半按位置试算；填写开始时间后可按比赛阈值核对。",
+                    style = MaterialTheme.typography.bodySmall, color = ext.amber)
+            }
+            if (delta != null) {
+                when {
+                    kotlin.math.abs(delta) <= 0.005 -> Text("补救收益：无明显 BV 变化", style = MaterialTheme.typography.bodySmall)
+                    else -> {
+                        val improved = delta > 0
+                        StatusPill(
+                            text = "补救收益 " + profile.formatDeltaBv(delta),
+                            containerColor = if (improved) ext.validGreenSoft else ext.roseSoft,
+                            contentColor = if (improved) ext.validGreen else ext.rose,
+                        )
+                    }
+                }
+            }
 
-        if (description.isNotBlank() || hasMainPlan) {
-            Surface(onClick = onSwitchScenario, shape = RoundedCornerShape(12.dp), color = Color.Transparent) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (evaluating) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp)
+                    Text("正在更新预案分值…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (evaluation?.scoreComplete == false || (evaluation == null && solved?.evaluation?.scoreComplete == false)) {
+                Text("分值尚不完整，不显示补救收益。", style = MaterialTheme.typography.bodySmall, color = ext.amber)
+            }
+
+            if (recoveryBody?.recoveryBaseline != null) {
+                val baseline = recoveryBody.recoveryBaseline
+                val current = evaluation ?: solved?.evaluation
+                Text(if (current != null && !baseline.matches(current)) "历史基线与当前计分口径不同，不比较收益。" else "基线来自本次失误情景的历史求解；补救分以当前计算为准。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (recoveryBody != null && solved == null) {
+                Text("未保存可核对的历史基线，仅展示当前补救分值。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (recoveryBody != null) {
+                TextButton(onClick = { showHistory = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("已完成 ${recoveryBody.completedPrefix.size} 项 · 查看情景记录", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            // One-line actionable instruction strip
+            if (description.isNotBlank() || hasMainPlan) {
+                Surface(
+                    onClick = onSwitchScenario,
+                    shape = RoundedCornerShape(10.dp),
+                    color = ext.iceAccentSoft,
                 ) {
-                    Icon(Icons.AutoMirrored.Outlined.AltRoute, null, Modifier.size(20.dp), tint = ext.iceAccent)
-                    Text(
-                        text = description.ifBlank { "选择失误位置，计算补救方案" },
-                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(Icons.Outlined.ChevronRight, "选择失误情景", Modifier.size(18.dp), tint = ext.iceAccent)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Outlined.Bolt, null, Modifier.size(15.dp), tint = ext.iceAccent)
+                        Text(
+                            text = description.ifBlank { "点击选择失误位置，计算补救方案" },
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -979,8 +995,8 @@ private fun RecoveryMetricRow(label: String, value: String, color: Color) {
 @Composable
 private fun MetricCol(label: String, value: String, color: Color) {
     Column {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = Rink.secondary)
-        Text(value, style = MaterialTheme.typography.headlineMedium.merge(TabularNumStyle), fontWeight = FontWeight.Bold, color = color)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle), fontWeight = FontWeight.SemiBold, color = color)
     }
 }
 
@@ -1421,7 +1437,7 @@ private fun RecoveryScenarioSheet(
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text(if (mode != "CUSTOM" && connected) "立即求解最优补救" else "建立失误预案", style = MaterialTheme.typography.labelLarge)
+                    Text(if (mode != "CUSTOM" && connected) "计算补救方案" else "建立失误预案", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

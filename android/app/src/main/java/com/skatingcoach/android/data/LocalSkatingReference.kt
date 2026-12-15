@@ -109,17 +109,22 @@ object LocalSkatingReference {
         }
     }
 
+    // A same-foot turn from an Euler to an Axel remains a combination.
+    private fun hasSequenceAxel(parts: List<String>) = parts.zipWithNext().any { (previous, current) ->
+        current.endsWith("A", ignoreCase = true) &&
+            !previous.equals("1Eu", true) && !previous.equals("Eu", true)
+    }
+
     fun isSequenceKey(key: String): Boolean {
         val normalized = key.trim().uppercase()
         if (normalized.endsWith("+SEQ")) return true
         val parts = key.split('+').map(String::trim).filter(String::isNotBlank)
-        return parts.size > 1 && parts.drop(1).any { it.endsWith("A", ignoreCase = true) }
+        return hasSequenceAxel(parts)
     }
 
     fun elementTypeForJumps(jumps: List<String>, existingType: String = "SINGLE"): String {
         if (jumps.size <= 1) return "SINGLE"
-        val hasTrailingAxel = jumps.drop(1).any { it.endsWith("A", ignoreCase = true) }
-        return if (hasTrailingAxel || existingType == "SEQUENCE") "SEQUENCE" else "COMBINATION"
+        return if (hasSequenceAxel(jumps) || existingType == "SEQUENCE") "SEQUENCE" else "COMBINATION"
     }
 
     internal fun selectedComboLeads(selectedSingles: Set<String>, profile: RuleProfile?): List<String> {
@@ -188,58 +193,48 @@ object LocalSkatingReference {
     fun fallbackValidateCombo(rawInput: String, ruleProfileId: String? = null): ComboValidationResult {
         val cleaned = rawInput.trim().replace(" ", "").replace("＋", "+")
         if (cleaned.isBlank()) return ComboValidationResult(false, message = "请输入连跳或连续跳，如 3Lz+3T")
-        val rawParts = cleaned.split('+').filter { it.isNotBlank() }
+        val rawParts = cleaned.split('+')
+        if (rawParts.any { it.isBlank() }) return ComboValidationResult(false, message = "分隔符之间需要完整的动作代码")
         val hasExplicitSeq = rawParts.lastOrNull()?.equals("SEQ", ignoreCase = true) == true
         val jumpParts = if (hasExplicitSeq) rawParts.dropLast(1) else rawParts
-        if (jumpParts.size < 2 || jumpParts.size > 3) {
-            return ComboValidationResult(false, message = "连跳/连续跳需包含 2 或 3 个跳跃动作")
+        if (jumpParts.size !in 2..4) {
+            return ComboValidationResult(false, message = "连跳/连续跳需包含 2 或 3 个计数跳跃")
         }
         val allCodes = soloBaseValues.keys + "1Eu"
         val normalized = jumpParts.map { token ->
-            val match = allCodes.firstOrNull { it.equals(token, ignoreCase = true) }
+            val match = if (token.equals("Eu", ignoreCase = true)) "1Eu"
+                else allCodes.firstOrNull { it.equals(token, ignoreCase = true) }
             match ?: return ComboValidationResult(false, message = "未识别的动作代码：$token")
         }
         if (normalized.first() == "1Eu") {
-            return ComboValidationResult(false, message = "1Eu 不能作为第一跳，只能作为三连跳中间连接跳")
+            return ComboValidationResult(false, message = "1Eu 只能放在两个跳跃之间")
         }
         if (normalized.last() == "1Eu") {
-            return ComboValidationResult(false, message = "1Eu 不能作为最后一跳，需后接 S 或 F")
+            return ComboValidationResult(false, message = "1Eu 只能放在两个跳跃之间")
         }
-        val isSeq = hasExplicitSeq || normalized.drop(1).any { it.endsWith("A") }
+        val isSeq = hasSequenceAxel(normalized)
         val profile = defaultRuleProfiles.find { it.id == ruleProfileId }
         shortProgramIssue(profile, normalized, isSeq)?.let { return ComboValidationResult(false, message = it) }
-        if (isSeq) {
-            val tail = normalized.drop(1)
-            val validTail = tail.all { it.endsWith("A") || it.endsWith("T") || it.endsWith("Lo") || it == "1Eu" }
-            if (!tail.any { it.endsWith("A") } || !validTail) {
-                return ComboValidationResult(false, message = "连续跳（+SEQ）后续需包含 Axel（如 +2A+SEQ）")
-            }
-            val bv = baseValueOfElement(normalized, ruleProfileId) ?: 0.0
-            val key = normalized.joinToString("+") + "+SEQ"
-            return ComboValidationResult(true, key, "SEQUENCE", normalized, bv, "合法连续跳 · BV ${"%.2f".format(java.util.Locale.ROOT, bv)}")
+        val eulers = normalized.count { it == "1Eu" }
+        if (eulers > 1) return ComboValidationResult(false, message = "一组最多包含一个 1Eu")
+        val listed = normalized.size - if (profile?.season == "2025/26") 0 else eulers
+        if (listed > 3) return ComboValidationResult(false, message = "一组最多包含三个计数跳跃")
+        if (hasExplicitSeq && !isSeq) {
+            return ComboValidationResult(false, message = "连续跳（+SEQ）需要直接迈步接 Axel。1Eu 后同足三转接 Axel 属于连跳。")
         }
-        if (normalized.size == 2) {
-            val second = normalized[1]
-            if (!second.endsWith("T") && !second.endsWith("Lo")) {
-                return ComboValidationResult(false, message = "二连跳第二跳须为点冰（T）或外结环（Lo），例如 ${normalized[0]}+3T")
-            }
-        } else {
-            val second = normalized[1]
-            val third = normalized[2]
-            if (second == "1Eu") {
-                if (!third.endsWith("S") && !third.endsWith("F")) {
-                    return ComboValidationResult(false, message = "1Eu 后须接后内结环（S）或后内点冰（F）")
-                }
-            } else {
-                if ((!second.endsWith("T") && !second.endsWith("Lo")) || (!third.endsWith("T") && !third.endsWith("Lo"))) {
-                    return ComboValidationResult(false, message = "无 1Eu 的三连跳后续须为 T 或 Lo")
-                }
+        for ((prev, next) in normalized.zipWithNext()) {
+            if (prev == "1Eu") {
+                if (!next.endsWith("S") && !next.endsWith("F") && !next.endsWith("A"))
+                    return ComboValidationResult(false, message = "1Eu 后可接 S、F，或同足三转后接 Axel")
+            } else if (next != "1Eu" && !next.endsWith("T") && !next.endsWith("Lo") && !next.endsWith("A")) {
+                return ComboValidationResult(false, message = "直接连跳后续须为 T 或 Lo，或经 1Eu 连接")
             }
         }
         val bv = baseValueOfElement(normalized, ruleProfileId) ?: 0.0
-        val key = normalized.joinToString("+")
-        val tag = if (normalized.size == 3) "三连跳" else "二连跳"
-        return ComboValidationResult(true, key, "COMBINATION", normalized, bv, "合法$tag · BV ${"%.2f".format(java.util.Locale.ROOT, bv)}")
+        val key = normalized.joinToString("+") + if (isSeq) "+SEQ" else ""
+        val tag = if (isSeq) "连续跳" else if (normalized.size >= 3) "三连跳" else "二连跳"
+        return ComboValidationResult(true, key, if (isSeq) "SEQUENCE" else "COMBINATION", normalized, bv,
+            "合法$tag · BV ${"%.2f".format(java.util.Locale.ROOT, bv)}")
     }
 
     private fun shortProgramIssue(profile: RuleProfile?, jumps: List<String>, sequence: Boolean): String? {
@@ -248,6 +243,11 @@ object LocalSkatingReference {
         if (jumps.size != 2) return "当前短节目连跳须由两个动作组成"
         if (jumps.any { it.startsWith("4") } && (profile.level != "成年" || profile.discipline != "男单")) {
             return "当前短节目不允许四周跳"
+        }
+        val rotations = jumps.map { it.first().digitToInt() }.sorted()
+        if ("1Eu" in jumps || rotations.first() !in 2..3 ||
+            (rotations.last() == 2 && !(profile.level == "青年" && profile.discipline == "女单"))) {
+            return "连跳周数组合不满足本组短节目要求"
         }
         return null
     }

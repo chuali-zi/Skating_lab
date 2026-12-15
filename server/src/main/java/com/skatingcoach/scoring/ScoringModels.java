@@ -53,6 +53,24 @@ public final class ScoringModels {
         }
     }
 
+    /** Two distinct solo roles. In some divisions a triple Axel can fulfil either role. */
+    public record ShortProgramRequirements(Set<String> axels, Set<String> otherSolos, boolean allowTwoDoubles) {
+        static ShortProgramRequirements forDivision(boolean junior, boolean women, String requiredFamily) {
+            return new ShortProgramRequirements(
+                    junior && women ? Set.of("2A") : Set.of("2A", "3A"),
+                    junior ? Set.of("2" + requiredFamily, "3" + requiredFamily)
+                            : women ? Set.of("3T", "3S", "3Lo", "3F", "3Lz", "3A")
+                            : Set.of("3T", "3S", "3Lo", "3F", "3Lz", "3A", "4T", "4S", "4Lo", "4F", "4Lz", "4A"),
+                    junior && women);
+        }
+
+        public boolean permitsPair(int first, int second, boolean quadAllowed) {
+            int low = Math.min(first, second), high = Math.max(first, second);
+            return (low == 2 && high == 2 && allowTwoDoubles)
+                    || (low >= 2 && low <= 3 && (high == 3 || (quadAllowed && high == 4)));
+        }
+    }
+
     /** Deterministic ISU repetition, combination/sequence quota, Axel, Euler and SP constraints. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record ZayakPolicy(
@@ -71,20 +89,28 @@ public final class ScoringModels {
             boolean eulerSequenceExclusive,
             BigDecimal soloRepFactor,
             // Omitted in old snapshots, which looked ahead to later combinations.
-            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean repetitionByExecution
+            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean repetitionByExecution,
+            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean groupCallsByExecution,
+            @JsonInclude(JsonInclude.Include.NON_NULL) ShortProgramRequirements shortProgramRequirements
     ) {
         public static final BigDecimal DEFAULT_SOLO_REP_FACTOR = new BigDecimal("0.70");
 
-        public static final String REP_2026_27_VERSION = "-rep80-v1";
+        public static final String REP_2026_27_VERSION = "-rep80-v2";
 
         public static ZayakPolicy isu202627Fs() {
-            return new ZayakPolicy(true, false, true, true, 2, 1, 2, 1, 2, 3, 1, false, true, new BigDecimal("0.80"), true);
+            return new ZayakPolicy(true, false, true, true, 2, 1, 2, 1, 2, 3, 1, false, true, new BigDecimal("0.80"), true, true, null);
+        }
+
+        public ZayakPolicy previousGroupCalls() {
+            return new ZayakPolicy(enabled, shortProgram, axelRequired, quadAllowed, maxGroups, maxThreeJumpGroups,
+                    highRepeatMax, quadRepeatMax, sameJumpMax, sameFamilyMax, eulerMax, eulerCountsAsListedJump,
+                    eulerSequenceExclusive, soloRepFactor, repetitionByExecution, false, null);
         }
 
         public ZayakPolicy previousFreeSkating() {
             return new ZayakPolicy(enabled, shortProgram, axelRequired, quadAllowed, maxGroups, maxThreeJumpGroups,
                     highRepeatMax, quadRepeatMax, sameJumpMax, sameFamilyMax, eulerMax, eulerCountsAsListedJump,
-                    eulerSequenceExclusive, DEFAULT_SOLO_REP_FACTOR, false);
+                    eulerSequenceExclusive, DEFAULT_SOLO_REP_FACTOR, false, false, null);
         }
 
         public BigDecimal repFactor() {
@@ -96,11 +122,16 @@ public final class ScoringModels {
         }
 
         public static ZayakPolicy isu202526Fs() {
-            return new ZayakPolicy(true, false, true, true, 3, 1, 2, 1, 2, null, 1, true, false, DEFAULT_SOLO_REP_FACTOR, true);
+            return new ZayakPolicy(true, false, true, true, 3, 1, 2, 1, 2, null, 1, true, false, DEFAULT_SOLO_REP_FACTOR, true, true, null);
         }
 
         public static ZayakPolicy isuSp(boolean quadAllowed) {
-            return new ZayakPolicy(true, true, true, quadAllowed, 1, 0, 0, 0, 1, null, 0, true, true, DEFAULT_SOLO_REP_FACTOR, false);
+            return isuSp(quadAllowed, null);
+        }
+
+        public static ZayakPolicy isuSp(boolean quadAllowed, ShortProgramRequirements requirements) {
+            return new ZayakPolicy(true, true, true, quadAllowed, 1, 0, 0, 0, 1, null, 0, true, true,
+                    DEFAULT_SOLO_REP_FACTOR, false, false, requirements);
         }
     }
 

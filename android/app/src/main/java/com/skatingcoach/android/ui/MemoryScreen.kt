@@ -11,8 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -48,45 +47,64 @@ internal fun MemoryScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Athlete Profile Card with clean Connection Settings Gear (replaces ugly top-bar cloud icon!)
         item(key = "athlete-header") {
-            RinkBoard {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            SkatingCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(44.dp),
                     ) {
-                        Icon(Icons.Outlined.IceSkating, null, Modifier.size(26.dp), tint = Rink.ice)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
                             Text(
-                                state.displayName.ifBlank { "花滑选手档案" },
-                                style = MaterialTheme.typography.headlineSmall,
+                                text = (state.displayName.firstOrNull() ?: '滑').toString(),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimary,
                             )
-                            Text(state.activeRuleProfile.shortLabel, style = MaterialTheme.typography.labelMedium, color = Rink.secondary)
-                        }
-                        Surface(
-                            onClick = onOpenConnection, shape = RoundedCornerShape(12.dp),
-                            color = Rink.inset, contentColor = Rink.ice,
-                        ) {
-                            Row(
-                                Modifier.heightIn(min = 48.dp).padding(horizontal = 11.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(if (state.connected) Icons.Outlined.Settings else Icons.Outlined.CloudOff, "服务设置", Modifier.size(18.dp))
-                                Text(if (state.connected) "服务" else "连接", style = MaterialTheme.typography.labelLarge)
-                            }
                         }
                     }
-                    HorizontalDivider(color = Rink.secondary.copy(alpha = .3f))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        listOf("选手记录" to state.memories.size, "已存方案" to state.plans.size).forEach { (label, count) ->
-                            Column(Modifier.weight(1f)) {
-                                Text(label, style = MaterialTheme.typography.labelMedium, color = Rink.secondary)
-                                Text(count.toString(), style = MaterialTheme.typography.headlineMedium.merge(TabularNumStyle))
-                            }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            state.displayName.ifBlank { "花滑选手档案" },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            "${state.activeRuleProfile.shortLabel} · ${state.memories.size} 条画像 · ${state.plans.size} 套方案",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        onClick = onOpenConnection,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (state.connected) ext.validGreenSoft else MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Settings,
+                                contentDescription = "服务设置",
+                                modifier = Modifier.size(16.dp),
+                                tint = if (state.connected) ext.validGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                if (state.connected) "服务" else "连接",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (state.connected) ext.validGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -95,22 +113,13 @@ internal fun MemoryScreen(
 
         if (state.accountScope != GUEST_DRAFT) {
             item(key = "logout") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("退出后隐藏此账号在本机的编排和预案。",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (state.connected) {
-                            TextButton(onClick = vm::editOffline, modifier = Modifier.heightIn(min = 48.dp), enabled = state.busy == null) {
-                                Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("离线编辑")
-                            }
-                        }
-                        TextButton(onClick = vm::logout, modifier = Modifier.heightIn(min = 48.dp), enabled = state.busy == null) {
-                            Text("退出账号")
-                        }
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    if (state.connected) {
+                        TextButton(onClick = vm::editOffline, enabled = state.busy == null) { Text("离线编辑") }
                     }
-                    HorizontalDivider(color = ext.cardBorder)
+                    TextButton(onClick = vm::logout, enabled = state.busy == null) { Text("退出账号") }
                 }
             }
         }
@@ -130,19 +139,16 @@ internal fun MemoryScreen(
                         val active = cat == categoryFilter
                         Surface(
                             onClick = { categoryFilter = cat },
-                            modifier = Modifier.semantics { selected = active },
                             shape = RoundedCornerShape(999.dp),
                             color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else ext.cardBorder),
                         ) {
-                            Box(Modifier.defaultMinSize(minWidth = 52.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    cat, modifier = Modifier.padding(horizontal = 10.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
+                            Text(
+                                cat,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 }
@@ -150,7 +156,7 @@ internal fun MemoryScreen(
                 FilledTonalIconButton(
                     onClick = { showAddSheet = true },
                     enabled = state.connected && state.busy == null,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(Icons.Outlined.Add, "补充档案", Modifier.size(18.dp))
                 }
@@ -165,11 +171,9 @@ internal fun MemoryScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Outlined.EditNote, null, Modifier.size(30.dp), tint = ext.iceAccent)
-                        Text("暂无对应能力画像", style = MaterialTheme.typography.titleLarge)
+                        Text("暂无对应能力画像", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (state.connected) "点 + 记录哪组连跳最稳、后半程何时容易疲劳。之后可以修改或忘记。"
-                            else "连接服务后，可以记录跳跃稳定性、后半程体能和编排偏好。",
+                            "点击右上角 + 记录你的跳跃稳定性、后半程体能特点或长期偏好，可随时纠正或遗忘。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -226,7 +230,7 @@ internal fun MemoryScreen(
             onDismissRequest = { showAddSheet = false },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { SheetGrip() },
+            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
         ) {
             Column(
                 Modifier
@@ -253,7 +257,7 @@ internal fun MemoryScreen(
                         vm.addMemory(submitted.trim()) { if (newStatement == submitted) showAddSheet = false }
                     },
                     enabled = newStatement.isNotBlank() && state.busy == null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) { Text("保存至档案", fontWeight = FontWeight.SemiBold) }
             }

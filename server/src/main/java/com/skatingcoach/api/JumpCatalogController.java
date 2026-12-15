@@ -1,6 +1,7 @@
 package com.skatingcoach.api;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.skatingcoach.scoring.PlannedJumpGroup;
 import com.skatingcoach.scoring.RuleProfileRegistry;
 import com.skatingcoach.scoring.RuleProfileRegistry.RuleProfile;
 import com.skatingcoach.scoring.ScoringModels.ElementType;
@@ -61,7 +62,7 @@ public class JumpCatalogController {
         } else {
             for (String raw : selected) {
                 String norm = ScoringService.normalizeJumpCode(raw);
-                if (!norm.isBlank() && !ScoringService.isEuler(norm) && sov.containsKey(norm)) {
+                if (ScoringService.isPlannedJump(norm) && sov.containsKey(norm)) {
                     if (zp.quadAllowed() || ScoringService.revolutionsOf(norm) < 4) {
                         singles.add(norm);
                     }
@@ -110,7 +111,8 @@ public class JumpCatalogController {
                 // Keep biomechanically realistic combos: secondRev <= firstRev, or 2A+3T / 2A+3Lo, or SP 2+3
                 int maxSecondRev = "2A".equals(first) ? 3 : firstRev;
                 if (secondRev > maxSecondRev && !(zp.shortProgram() && firstRev == 2 && secondRev == 3)) continue;
-                if (zp.shortProgram() && firstRev == 2 && secondRev == 2) continue; // SP requires at least a 2+3 or 3+2
+                if (zp.shortProgramRequirements() != null &&
+                        !zp.shortProgramRequirements().permitsPair(firstRev, secondRev, zp.quadAllowed())) continue;
                 List<String> jumps = List.of(first, second);
                 addSuggestion(generated, jumps, ElementType.COMBINATION, "二连跳", sov);
             }
@@ -199,8 +201,8 @@ public class JumpCatalogController {
         }
 
         List<String> jumps = new ArrayList<>();
-        for (String part : cleaned.split("\\+")) {
-            if (part.isBlank()) continue;
+        for (String part : cleaned.split("\\+", -1)) {
+            if (part.isBlank()) return invalid("分隔符之间需要完整的动作代码。");
             jumps.add(ScoringService.normalizeJumpCode(part));
         }
 
@@ -209,7 +211,7 @@ public class JumpCatalogController {
         }
 
         for (String code : jumps) {
-            if (!sov.containsKey(code)) {
+            if (!sov.containsKey(code) || !(ScoringService.isPlannedJump(code) || "1Eu".equals(code))) {
                 return invalid("无法识别的跳跃代码「" + code + "」，请检查拼写（如 3Lz、3Lo、2A、1Eu）。");
             }
             if (!zp.quadAllowed() && ScoringService.revolutionsOf(code) >= 4) {
@@ -219,57 +221,12 @@ public class JumpCatalogController {
 
         boolean hasNonFirstAxel = ScoringService.isSequenceJumps(jumps);
         if (explicitSeq && !hasNonFirstAxel) {
-            return invalid("连续跳（+SEQ）的第二跳或第三跳必须为 Axel 类跳跃（如 2A）。");
+            return invalid("连续跳（+SEQ）需要直接迈步接 Axel。1Eu 后同足三转接 Axel 属于连跳。");
         }
 
         ElementType type = hasNonFirstAxel ? ElementType.SEQUENCE : ElementType.COMBINATION;
-        if (type == ElementType.SEQUENCE && zp.shortProgram()) {
-            return invalid("短节目不允许使用 Axel 连续跳（+SEQ），请使用标准二连跳。");
-        }
-
-        long eulerCount = jumps.stream().filter(ScoringService::isEuler).count();
-        if (eulerCount > 0) {
-            if (zp.shortProgram() || zp.eulerMax() == 0) {
-                return invalid("短节目不允许使用 1Eu 连接跳（最多 2 跳连跳）。");
-            }
-            if (type == ElementType.SEQUENCE && zp.eulerSequenceExclusive()) {
-                return invalid("2026/27 规则下 1Eu 不能与 Axel 连续跳组合在同一组中。");
-            }
-            if (eulerCount > 1) {
-                return invalid("一组连跳中最多只能包含 1 个 1Eu 连接跳。");
-            }
-            if (ScoringService.isEuler(jumps.get(0)) || ScoringService.isEuler(jumps.get(jumps.size() - 1))) {
-                return invalid("1Eu 只能作为中间连接跳，放在两个动作之间（例如 3F+1Eu+3S）。");
-            }
-        }
-
-        int listedCount = (int) jumps.stream()
-                .filter(j -> zp.eulerCountsAsListedJump() || !ScoringService.isEuler(j)).count();
-        if (zp.shortProgram() && jumps.size() > 2) {
-            return invalid("短节目连跳最多包含 2 个跳跃。");
-        }
-        if (!zp.shortProgram() && (listedCount > 3 || jumps.size() > 4)) {
-            return invalid("自由滑单组连跳最多包含 3 个计数跳跃。");
-        }
-
-        // Biomechanical ISU edge-to-takeoff transition checks
-        for (int i = 1; i < jumps.size(); i++) {
-            String prev = jumps.get(i - 1);
-            String curr = jumps.get(i);
-            String currFam = ScoringService.familyOf(curr);
-
-            if (ScoringService.isEuler(prev)) {
-                if (!"S".equals(currFam) && !"F".equals(currFam)) {
-                    return invalid("1Eu 落左后内刃，后接跳跃只能是 S 或 F（例如 " + jumps.get(0) + "+1Eu+3S）。");
-                }
-            } else if (type == ElementType.SEQUENCE && ScoringService.isAxel(curr)) {
-                // Direct step from landing edge into forward outside Axel takeoff is legal in SEQUENCE
-                continue;
-            } else if (!"T".equals(currFam) && !"Lo".equals(currFam) && !ScoringService.isEuler(curr)) {
-                return invalid(prev + " 落冰后不能直接接 " + curr
-                        + "，直接连跳后接须为 T 或 Lo，或经 1Eu 连接（如 " + prev + "+1Eu+" + curr + "）。");
-            }
-        }
+        var issue = PlannedJumpGroup.issue(jumps, type, zp);
+        if (issue.isPresent()) return invalid(issue.get());
 
         BigDecimal bv = BigDecimal.ZERO;
         for (String code : jumps) {

@@ -1276,6 +1276,10 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             error("所引用资料已撤回，请重新生成方案。")
         }
         if (run.status in setOf("FAILED", "CANCELLED", "STALE")) {
+            when (run.errorCode) {
+                "LAYOUT_CONSTRAINTS_UNSATISFIED" -> error("未找到符合要求的方案。请检查可用动作、比赛要求、必用或禁用动作及固定跳位。草稿已保留。")
+                "FIXED_POSITION_CONFLICT" -> error("同一跳位指定了不同动作，请核对后重新编排。")
+            }
             error("方案生成未完成（${run.errorCode ?: run.status}），请重试。")
         }
         check(run.status == "SUCCEEDED") { "方案尚未完成，请稍后重试。" }
@@ -1594,6 +1598,9 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             }
             val solved = client.post<SolvedRecovery>("/api/v1/scoring/solve-recovery", payload)
             check(version == localEditVersion) { "编排已在求解期间修改，请基于当前编排重新求解。" }
+            val scenario = checkNotNull(solved.scenario) {
+                solved.instruction.ifBlank { "无法自动确定失误情景，请手动选择动作。" }
+            }
             if (previous != null) {
                 check(solved.completedPrefix.size > frozen.size &&
                     solved.completedPrefix.take(frozen.size) == frozen &&
@@ -1609,9 +1616,9 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 sourcePlanRevision = previous?.sourcePlanRevision ?: draft.planRevision,
                 notes = listOfNotNull(previous?.notes?.takeIf { it.isNotBlank() },
                     previous?.failureDescription?.takeIf { it.isNotBlank() },
-                    solved.scenario?.description?.takeIf { it.isNotBlank() }).distinct().joinToString("；"),
+                    scenario.description.takeIf { it.isNotBlank() }).distinct().joinToString("；"),
                 videoReview = videoReview ?: previous?.videoReview,
-                failureDescription = solved.instruction.ifBlank { solved.scenario?.description.orEmpty() },
+                failureDescription = solved.instruction.ifBlank { scenario.description },
                 selection = sel,
                 ruleProfileId = profile.id,
                 secondHalfStartIndex = solved.secondHalfStartIndex ?: split,
@@ -1628,7 +1635,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                     recoveryManuallyEdited = continuation || videoReview != null,
                     recoveryReviewReasons = if (continuation) snapshot.recoveryReviewReasons else emptyList(),
                     recoveryFrozenCount = solved.completedPrefix.size,
-                    recoveryDescription = solved.instruction.ifBlank { solved.scenario?.description.orEmpty() },
+                    recoveryDescription = solved.instruction.ifBlank { scenario.description },
                     recoveryEvaluation = solved.evaluation,
                     recoverySaved = null,
                 )

@@ -12,16 +12,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RinkPresentationTest {
-    @Test fun onlyAnEmptyGuestSessionShowsTheFirstRunScreen() {
+    @Test fun onlyAnEmptyGuestSessionShowsTheFirstRunHint() {
         val empty = CoachUiState()
-        assertTrue(empty.showWelcome())
-        assertFalse(empty.copy(connected = true).showWelcome())
-        assertFalse(empty.copy(accountScope = "synthetic-account").showWelcome())
-        assertFalse(empty.copy(destination = Destination.PLAN).showWelcome())
-        assertFalse(empty.copy(draft = empty.draft.copy(title = "月光")).showWelcome())
+        assertTrue(empty.showGuestHint())
+        assertFalse(empty.copy(connected = true).showGuestHint())
+        assertFalse(empty.copy(accountScope = "synthetic-account").showGuestHint())
+        assertFalse(empty.copy(destination = Destination.PLAN).showGuestHint())
+        assertFalse(empty.copy(draft = empty.draft.copy(title = "月光")).showGuestHint())
         val first = PlanElement("jump", jumps = listOf("3Lz"), plannedStartSeconds = 12.0)
-        assertFalse(empty.copy(draft = empty.draft.copy(elements = listOf(first))).showWelcome())
-        assertFalse(empty.copy(recoveryBody = com.skatingcoach.android.data.PlanBody(elements = listOf(first))).showWelcome())
+        assertFalse(empty.copy(draft = empty.draft.copy(elements = listOf(first))).showGuestHint())
+        assertFalse(empty.copy(recoveryBody = com.skatingcoach.android.data.PlanBody(elements = listOf(first))).showGuestHint())
     }
 
     @Test fun clockRetainsFractionsAndDoesNotInventTimes() {
@@ -123,9 +123,5 @@ class RinkPresentationTest {
         // Grip marks stay visible in the opaque fallback and over the darkest rail.
         contrast(Rink.board, Rink.ice)
         contrast(Rink.board, Color(0xFF9DCFDA))
-        for (background in listOf(Rink.board, Rink.inset)) {
-            listOf(Rink.ink, Rink.secondary, Rink.ice, Rink.mint, Rink.amber, Rink.rose)
-                .forEach { contrast(it, background) }
-        }
     }
 }

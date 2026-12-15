@@ -3,11 +3,13 @@ package com.skatingcoach.planning;
 import static com.skatingcoach.scoring.ScoringModels.*;
 
 import com.skatingcoach.api.ApiException;
+import com.skatingcoach.scoring.PlannedJumpGroup;
 import com.skatingcoach.scoring.RuleProfileRegistry;
 import com.skatingcoach.scoring.RuleProfileRegistry.ResolvedRule;
 import com.skatingcoach.scoring.ScoringService;
 import java.math.BigDecimal;
 import java.util.*;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /** Opt-in structured solve tool. No model, network, account state or saved-plan mutation. */
@@ -126,10 +128,10 @@ public final class ConstrainedLayoutSolver {
 
     private final class Search {
         final ResolvedRule resolved;
-        final SelectionPolicy selection;
+        final Function<List<Element>, Evaluation> evaluate;
         final List<Option> options;
         final Map<Integer, String> locks;
-        final int slots, split, budget;
+        final int slots, budget;
         final List<Candidate> best = new ArrayList<>();
         boolean exhausted, incompleteScoring;
         int nodes;
@@ -137,11 +139,10 @@ public final class ConstrainedLayoutSolver {
         Search(ResolvedRule resolved, SelectionPolicy selection, List<Option> options,
                Map<Integer, String> locks, int slots, int split, int budget) {
             this.resolved = resolved;
-            this.selection = selection;
+            this.evaluate = scoring.layoutEvaluator(resolved.ruleSet(), selection, split);
             this.options = options;
             this.locks = locks;
             this.slots = slots;
-            this.split = split;
             this.budget = budget;
         }
 
@@ -155,8 +156,7 @@ public final class ConstrainedLayoutSolver {
             int size = rows.size();
             if (missing.size() > slots - size) return;
             if (size == slots) {
-                var eval = scoring.evaluate(new EvaluationRequest(rows, resolved.ruleSet(), selection,
-                        resolved.profile().id(), split)).withScoreMode(resolved.scoreMode());
+                var eval = evaluate.apply(rows).withScoreMode(resolved.scoreMode());
                 if (eval.hasViolations()) return;
                 if (!eval.scoreComplete() || !eval.checksComplete() || eval.evaluatedTotal() == null) {
                     incompleteScoring = true;
@@ -206,15 +206,18 @@ public final class ConstrainedLayoutSolver {
     }
     static String key(String raw, boolean solo) {
         if (raw == null || raw.length() > 60) throw invalid(raw);
-        var value = raw.strip().replace('＋','+').replaceFirst("(?i)\\+SEQ$", "");
+        var value = raw.strip().replace('＋','+');
+        boolean hasSequenceSuffix = value.toUpperCase(Locale.ROOT).endsWith("+SEQ");
+        if (hasSequenceSuffix) value = value.substring(0, value.length() - 4);
         var parts = value.split("\\+", -1);
-        if ((solo && parts.length != 1) || parts.length > 5) throw invalid(raw);
+        if ((solo && parts.length != 1) || (hasSequenceSuffix && parts.length < 2) || parts.length > 5) throw invalid(raw);
         var list = new ArrayList<String>();
         for (var part : parts) {
             var code = part.strip();
             if (!CODE.matcher(code).matches()) throw invalid(raw);
             list.add(ScoringService.normalizeJumpCode(code));
         }
+        if (hasSequenceSuffix && !ScoringService.isSequenceJumps(list)) throw invalid(raw);
         return String.join("+", list);
     }
     private static IllegalArgumentException invalid(String raw) {
@@ -225,6 +228,9 @@ public final class ConstrainedLayoutSolver {
             var jumps = List.of(code.split("\\+"));
             if ((jumps.size() == 1) != (type == ElementType.SINGLE) || ScoringService.isEuler(jumps.get(0))) throw invalid(code);
             if (type == ElementType.COMBINATION && ScoringService.isSequenceJumps(jumps)) throw invalid(code);
+            if (type != ElementType.SINGLE && PlannedJumpGroup.issue(jumps, type, rules.zayak()).isPresent()) {
+                throw invalid(code);
+            }
             if (jumps.stream().anyMatch(j -> !rules.baseValues().containsKey(j))) throw invalid(code);
             var base = jumps.stream().map(rules.baseValues()::get).reduce(BigDecimal.ZERO, BigDecimal::add);
             dest.add(new Option(type, code, jumps, base));

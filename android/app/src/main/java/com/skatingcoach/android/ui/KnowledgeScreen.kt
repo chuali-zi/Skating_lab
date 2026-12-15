@@ -40,7 +40,7 @@ internal fun KnowledgeScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             IcePillSwitch(
                 options = listOf("问教练", "我的资料", "视频观察"),
                 selectedIndex = subTab,

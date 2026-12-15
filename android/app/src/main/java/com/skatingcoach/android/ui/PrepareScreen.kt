@@ -12,14 +12,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,6 +37,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.skatingcoach.android.data.*
 import kotlinx.coroutines.launch
+
+internal fun CoachUiState.showGuestHint(): Boolean =
+    accountScope == GUEST_DRAFT && !connected && destination == Destination.PREPARE &&
+        draft == LocalDraft() && localRecoveries.isEmpty() && recoveryBody == null
 
 @Composable
 internal fun PrepareScreen(
@@ -78,56 +80,103 @@ internal fun PrepareScreen(
         }
     }
 
-    val listState = rememberLazyListState()
-    var history by rememberSaveable { mutableStateOf(false) }
-    if (history && state.plans.isNotEmpty()) {
-        androidx.activity.compose.BackHandler { history = false }
-        ProgramHistory(state.plans, onBack = { history = false }, onOpen = { plan ->
-            history = false
-            vm.openPlan(plan)
-        })
-        return
-    }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(
-            state = listState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "rule-strip") {
-                ProgramCover(Modifier.clickable(onClickLabel = "查看节目规则", onClick = onOpenRulePicker)) {
-                    Spacer(Modifier.height(15.dp))
-                    Text(profile.segmentLabel.ifBlank { profile.displayName.ifBlank { profile.shortLabel } },
-                        style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(profile.summary.ifBlank {
-                        "${profile.maxElements} 跳 · 至多 ${profile.maxGroups} 连跳 · 后 ${profile.bonusLastElements} 跳 ×${profile.bonusMultiplier}"
-                    }.replace(" · 后", "\n后"), style = MaterialTheme.typography.bodySmall, color = Rink.secondary)
-                    Spacer(Modifier.height(15.dp))
+            // Keep the draft accessible on first launch, including before connecting.
+            if (!state.connected) {
+                item(key = "offline-banner") {
+                    SkatingCard(
+                        containerColor = ext.iceAccentSoft,
+                        borderColor = ext.iceAccent.copy(alpha = 0.28f),
+                        cornerRadius = 14.dp,
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp), tint = ext.iceAccent)
+                            Column(Modifier.weight(1f)) {
+                                Text("离线草稿模式", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                Text(
+                                    if (state.showGuestHint()) "可先勾选动作，连接服务后实时求解与算分。"
+                                    else "草稿保存在本机，连接后可继续求解与算分。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = onConnect,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("连接", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
                 }
-                if (!state.connected) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp), tint = ext.iceAccent)
-                        Text("离线草稿 · 连接后可核对分值", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            // 1. Rule profile
+            item(key = "rule-strip") {
+                SkatingCard(
+                    onClick = onOpenRulePicker,
+                    cornerRadius = 14.dp,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ext.iceAccentSoft,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.EmojiEvents, null, Modifier.size(18.dp), tint = ext.iceAccent)
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                profile.displayName.ifBlank { profile.shortLabel },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                profile.summary.ifBlank { "${profile.maxElements}跳 · 至多${profile.maxGroups}连跳 · 后${profile.bonusLastElements}跳×${profile.bonusMultiplier}" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.iceAccent,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("切换", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                                Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
-                } else if (state.plans.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().clickable { history = true }.heightIn(min = 56.dp).padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Outlined.History, null, Modifier.size(20.dp), tint = ext.iceAccent)
-                        Text("查看已保存方案", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        Text("${state.plans.size} 份", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = ext.iceAccent)
-                    }
-                } else Spacer(Modifier.height(12.dp))
+                }
             }
 
             item(key = "singles-card") {
-                SkatingCard(modifier = Modifier.padding(bottom = 10.dp), borderColor = Color.Transparent) {
+                SkatingCard {
                     Column(
-                        Modifier.fillMaxWidth().padding(12.dp),
+                        Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
@@ -136,7 +185,7 @@ internal fun PrepareScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text("可用单跳", style = MaterialTheme.typography.titleLarge)
+                                Text("可用单跳", style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     "已选 ${state.draft.selectedSingles.size} 项",
                                     style = MaterialTheme.typography.bodySmall,
@@ -153,7 +202,7 @@ internal fun PrepareScreen(
                             }
                         }
                         Text(
-                            "选中会带上低周跳。取消整组会去掉高周跳，单独取消只影响这一跳。",
+                            "选高周会补选低周。取消整组会移除该组及更高周的单跳，单独取消只影响该动作。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -186,11 +235,15 @@ internal fun PrepareScreen(
                             val selectedInGroup = jumps.count { it.code in state.draft.selectedSingles }
                             val allSelected = jumps.isNotEmpty() && selectedInGroup == jumps.size
                             val expanded = expandedRev == rev
+                            val revColor = revolutionColor(rev)
 
-                            HorizontalDivider(color = ext.cardBorder)
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color.Transparent,
+                                color = if (expanded) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (expanded) ext.cardBorder else ext.cardBorder.copy(alpha = 0.6f),
+                                ),
                             ) {
                                 Column(Modifier.fillMaxWidth()) {
                                     Row(
@@ -220,15 +273,19 @@ internal fun PrepareScreen(
                                                 .heightIn(min = 48.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            Box(Modifier.size(7.dp).clip(CircleShape).background(revColor))
+                                            Spacer(Modifier.width(8.dp))
                                             Text(
                                                 "${rev}周跳",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.weight(1f),
                                             )
-                                            Text("$selectedInGroup / ${jumps.size}",
-                                                style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
-                                                color = if (selectedInGroup > 0) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant)
+                                            StatusPill(
+                                                text = "$selectedInGroup/${jumps.size}",
+                                                containerColor = if (selectedInGroup > 0) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = if (selectedInGroup > 0) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
                                             Spacer(Modifier.width(4.dp))
                                             Icon(
                                                 if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
@@ -240,20 +297,49 @@ internal fun PrepareScreen(
                                     }
 
                                     AnimatedVisibility(visible = expanded) {
-                                        Column(
-                                            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 8.dp),
+                                        FlowRow(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            jumps.chunked(2).forEach { pair ->
-                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    pair.forEach { jump ->
-                                                        JumpChoice(
-                                                            jump, profile, jump.code in state.draft.selectedSingles,
-                                                            onToggle = { vm.toggleSingle(jump.code) },
-                                                            modifier = Modifier.weight(1f),
+                                            jumps.forEach { jump ->
+                                                val chosen = jump.code in state.draft.selectedSingles
+                                                Surface(
+                                                    checked = chosen,
+                                                    onCheckedChange = { vm.toggleSingle(jump.code) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (chosen) MaterialTheme.colorScheme.primary else ext.cardBorder,
+                                                    ),
+                                                ) {
+                                                    Row(
+                                                        Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        Text(
+                                                            jump.code,
+                                                            style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                                         )
+                                                        Text(
+                                                            jump.label,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (chosen) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                        profile.catalogBv(jump.code, jump.baseValue)?.let { bv ->
+                                                            Text(
+                                                                profile.formatBv(bv),
+                                                                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
+                                                                color = if (chosen) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f) else ext.iceAccent,
+                                                            )
+                                                        }
                                                     }
-                                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                                                 }
                                             }
                                         }
@@ -304,9 +390,9 @@ internal fun PrepareScreen(
 
             // 3. Dynamic Combinations & Sequences Builder Card
             item(key = "combos-card") {
-                SkatingCard(modifier = Modifier.padding(bottom = 10.dp), borderColor = Color.Transparent) {
+                SkatingCard {
                     Column(
-                        Modifier.fillMaxWidth().padding(12.dp),
+                        Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
@@ -315,7 +401,7 @@ internal fun PrepareScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text("可用连跳与连续跳", style = MaterialTheme.typography.titleLarge)
+                                Text("可用连跳与连续跳", style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     if (state.draft.selectedCombinations.isEmpty() && profile.segment == "CUSTOM") "按已选单跳动态推荐"
                                     else if (state.draft.selectedCombinations.isEmpty()) "按已选单跳动态推荐，附基础分 BV"
@@ -326,7 +412,6 @@ internal fun PrepareScreen(
                             }
                             FilledTonalButton(
                                 onClick = { showComboSheet = true },
-                                modifier = Modifier.heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
@@ -465,12 +550,12 @@ internal fun PrepareScreen(
             item(key = "prefs-card") {
                 val quickNotes = listOf("后半程易疲劳", "连跳求稳", "开场放 2A", "不排 3Lo 连跳")
                 val notes = state.draft.situation.split('；')
-                SkatingCard(modifier = Modifier.padding(bottom = 10.dp), borderColor = Color.Transparent) {
+                SkatingCard {
                     Column(
-                        Modifier.fillMaxWidth().padding(12.dp),
+                        Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("状态与编排偏好（可选）", style = MaterialTheme.typography.titleLarge)
+                        Text("状态与编排偏好（可选）", style = MaterialTheme.typography.titleMedium)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -490,17 +575,12 @@ internal fun PrepareScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (included) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
                                 ) {
-                                    Row(
-                                        Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        if (included) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = ext.iceAccent)
-                                        Text(
-                                            text = tag, style = MaterialTheme.typography.labelMedium,
-                                            color = if (included) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                    Text(
+                                        text = tag,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (included) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
                         }
@@ -517,37 +597,83 @@ internal fun PrepareScreen(
                 }
             }
 
+            // 5. Saved plans strip
+            if (state.plans.isNotEmpty()) {
+                item(key = "saved-header") {
+                    Text(
+                        "已保存方案",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp, start = 2.dp),
+                    )
+                }
+                items(state.plans, key = { it.id }) { plan ->
+                    SkatingCard(
+                        onClick = { vm.openPlan(plan) },
+                        cornerRadius = 12.dp,
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            StatusPill(
+                                text = if (plan.kind == "RECOVERY") "预案" else "主方案",
+                                containerColor = if (plan.kind == "RECOVERY") ext.amberSoft else ext.iceAccentSoft,
+                                contentColor = if (plan.kind == "RECOVERY") ext.amber else ext.iceAccent,
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(plan.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${plan.body.elements.size} 跳 · 版本 ${plan.revision}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (plan.body.elements.isNotEmpty()) Text(
+                                    plan.body.elements.joinToString(" · ") { jumpNotation(it) },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(Icons.Outlined.ChevronRight, "打开", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
             item { Spacer(Modifier.height(4.dp)) }
         }
 
         // Clean Pinned Footer CTA (zero collision with bottom bar or keyboard)
         Surface(
             color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, ext.cardBorder),
         ) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(
+                OutlinedButton(
                     onClick = vm::newPlan,
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier.height(48.dp),
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp),
                 ) {
-                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
                     Text("空白编写", style = MaterialTheme.typography.labelLarge)
                 }
-                FilledTonalButton(
+                Button(
                     onClick = { if (state.connected) vm.recommend(false) else onConnect() },
                     enabled = state.busy == null,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
+                    Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     val actionLabel = when {
                         !state.connected -> "连接服务以生成编排"
                         state.runId != null -> "继续查看编排"
@@ -565,33 +691,6 @@ internal fun PrepareScreen(
             vm = vm,
             onDismiss = { showComboSheet = false },
         )
-    }
-}
-
-@Composable
-private fun JumpChoice(jump: JumpOption, profile: RuleProfile, chosen: Boolean, onToggle: () -> Unit, modifier: Modifier) {
-    val ext = SkatingThemeTokens.colors
-    Surface(
-        checked = chosen,
-        onCheckedChange = { onToggle() },
-        modifier = modifier,
-        shape = RoundedCornerShape(11.dp),
-        color = if (chosen) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = if (chosen) BorderStroke(1.dp, ext.iceAccent) else null,
-    ) {
-        Column(Modifier.heightIn(min = 54.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(jump.code, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge.merge(TabularNumStyle),
-                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                profile.catalogBv(jump.code, jump.baseValue)?.let { bv ->
-                    Text(profile.formatBv(bv), style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle), color = ext.iceAccent)
-                }
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(jump.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (chosen) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = ext.iceAccent)
-            }
-        }
     }
 }
 
@@ -641,7 +740,7 @@ private fun ComboBuilderBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { SheetGrip() },
+        dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
     ) {
         Column(
             modifier = Modifier
@@ -665,7 +764,7 @@ private fun ComboBuilderBottomSheet(
                 shape = RoundedCornerShape(12.dp),
                 trailingIcon = {
                     if (input.isNotBlank()) {
-                        IconButton(onClick = { input = "" }, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = { input = "" }) {
                             Icon(Icons.Outlined.Close, "清空", Modifier.size(18.dp))
                         }
                     }
@@ -836,53 +935,6 @@ private fun ComboBuilderBottomSheet(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-
-@Composable
-private fun ProgramHistory(plans: List<PlanView>, onBack: () -> Unit, onOpen: (PlanView) -> Unit) {
-    val ext = SkatingThemeTokens.colors
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 18.dp, top = 6.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "回到准备")
-            }
-            Text("已保存方案", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-            Text("${plans.size} 份", style = MaterialTheme.typography.labelLarge, color = muted)
-        }
-        LazyColumn(contentPadding = PaddingValues(bottom = 18.dp)) {
-            itemsIndexed(plans, key = { _, plan -> plan.id }) { _, plan ->
-                val recovery = plan.kind == "RECOVERY"
-                val rows = plan.body.elements
-                val color = if (recovery) ext.amber else ext.iceAccent
-                HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = ext.cardBorder)
-                Row(Modifier.fillMaxWidth().clickable(onClickLabel = "打开方案") { onOpen(plan) }
-                    .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Icon(if (recovery) Icons.AutoMirrored.Outlined.CallSplit else Icons.Outlined.IceSkating, null,
-                                Modifier.size(16.dp), tint = color)
-                            Text(if (recovery) "失误预案" else "主编排", color = color, style = MaterialTheme.typography.labelMedium)
-                            Text("${rows.size} 跳 · 版本 ${plan.revision}", color = muted, style = MaterialTheme.typography.bodySmall)
-                            Spacer(Modifier.weight(1f))
-                            Text(formatFriendlyDate(plan.updatedAt), color = muted, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text(plan.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (rows.isNotEmpty()) Text(
-                            rows.joinToString("   ·   ") { if (it.jumps.isEmpty()) "待定" else jumpNotation(it) },
-                            style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
-                            color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(19.dp), tint = muted)
                 }
             }
         }

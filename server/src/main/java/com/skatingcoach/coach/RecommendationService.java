@@ -172,7 +172,7 @@ public class RecommendationService {
         WorkRequest work = new WorkRequest(input, message.id(), message.sessionRevision());
         ObjectNode initialProgress = mapper.createObjectNode()
                 .put("stage", "queued")
-                .put("stageLabel", "正在求解最优跳跃编排…")
+                .put("stageLabel", "正在按所选动作和规则计算编排…")
                 .put("elapsedMs", 0);
         StoredRun created = tenant.write(actor, () -> {
             StoredRun existing = findByRequest(actor, input.requestId());
@@ -283,10 +283,7 @@ public class RecommendationService {
         }
     }
 
-    /**
-     * Deterministic Solver Core (<15ms) + optional single thin LLM one-liner polish (<=6s timeout).
-     * Never blocks on memory extraction, never dumps 222 coaching blogs, never produces "待核算" or Zayak hallucinations.
-     */
+    /** Score with the deterministic solver before optionally polishing the candidate explanations. */
     private void executeSolverBackedFlow(CurrentActor actor, UUID id, Instant lease, WorkRequest work, RecommendationInput input) {
         long startedNs = System.nanoTime();
         String userSituation = extractUserSituation(input);
@@ -318,7 +315,7 @@ public class RecommendationService {
 
         saveProgress(actor, id, lease, mapper.createObjectNode()
                 .put("stage", "solving")
-                .put("stageLabel", "正在计算帕累托最优编排与重复名额…")
+                .put("stageLabel", "正在试算编排并检查重复名额…")
                 .put("elapsedMs", (System.nanoTime() - startedNs) / 1_000_000L));
 
         ObjectNode result = mapper.createObjectNode();
@@ -344,9 +341,13 @@ public class RecommendationService {
             // Deterministic Main Program Layout Optimization (CONSERVATIVE / BALANCED / AGGRESSIVE)
             Constraints constraints = LayoutOptimizer.parseConstraintsFromText(userSituation);
             OptimizationResult opt = layoutOptimizer.optimize(profile, input.selection(), constraints);
+            if (opt.candidates().isEmpty()) {
+                finish(actor, id, lease, "FAILED", null, "LAYOUT_CONSTRAINTS_UNSATISFIED");
+                return;
+            }
             Map<String, String> polishedOneLiners = Map.of();
 
-            if (!userSituation.isBlank() && gateway.available() && !opt.candidates().isEmpty()) {
+            if (!userSituation.isBlank() && gateway.available()) {
                 saveProgress(actor, id, lease, mapper.createObjectNode()
                         .put("stage", "coaching_notes")
                         .put("stageLabel", "正在结合你的状态润色教练短评…")
@@ -388,11 +389,11 @@ public class RecommendationService {
         ArrayNode steps = summary.putArray("steps");
         steps.add("校验规则与重复名额：" + profile.shortLabel());
         steps.add("CUSTOM_RULES".equals(resolved.scoreMode()) ? "按自定义规则计算候选编排（" + elapsedMs + "ms）"
-                : "精确求解三档帕累托最优编排（" + elapsedMs + "ms）");
+                : "按已选动作和规则试算候选编排（" + elapsedMs + "ms）");
 
         ObjectNode doneProgress = mapper.createObjectNode()
                 .put("stage", "completed")
-                .put("stageLabel", "已完成最优编排与分值核算")
+                .put("stageLabel", "已完成编排与分值核算")
                 .put("elapsedMs", elapsedMs);
         doneProgress.set("steps", steps);
 
@@ -453,10 +454,15 @@ public class RecommendationService {
         node.put("id", "cand-recovery");
         node.put("tier", "RECOVERY");
         node.put("tierLabel", "补救预案");
-        node.put("title", "最优失误补救方案");
+        node.put("title", "失误补救方案");
         node.put("kind", "RECOVERY");
-        node.put("shortTag", rec.recoveryDeltaBv().signum() > 0
-                ? "补回 +" + rec.recoveryDeltaBv().toPlainString() + " BV" : "保持原安排");
+        var delta = rec.recoveryDeltaBv();
+        String shortTag;
+        if (delta == null) shortTag = "分差待核算";
+        else if (delta.signum() > 0) shortTag = "补回 +" + delta.toPlainString() + " BV";
+        else if (delta.signum() < 0) shortTag = "调整 " + delta.toPlainString() + " BV";
+        else shortTag = rec.changedElementIds().isEmpty() ? "保持原安排" : "调整后 BV 不变";
+        node.put("shortTag", shortTag);
         node.put("oneLiner", rec.instruction());
         node.put("rationale", rec.instruction());
         node.put("totalBv", rec.recoveredBv());

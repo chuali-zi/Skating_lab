@@ -3,6 +3,7 @@ package com.skatingcoach.scoring;
 import static com.skatingcoach.scoring.ScoringModels.*;
 
 import java.math.BigDecimal;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -25,8 +27,14 @@ public final class ScoringService {
 
     public Evaluation evaluate(EvaluationRequest request) {
         Objects.requireNonNull(request, "evaluation request");
-        return evaluateInternal(safe(request.elements()), request.ruleSet(), request.selection(),
+        return evaluateInternal(safe(request.elements()), request.ruleSet(), indexSelection(request.selection()),
                 0, request.secondHalfStartIndex());
+    }
+
+    /** One normalized roster per search. Keep it local to that search and use the same checks as a direct evaluation. */
+    public Function<List<Element>, Evaluation> layoutEvaluator(RuleSet rules, SelectionPolicy selection, int split) {
+        var indexed = indexSelection(selection);
+        return rows -> evaluateInternal(safe(rows), rules, indexed, 0, split);
     }
 
     public RecoveryEvaluation evaluateRecovery(RecoveryRequest request) {
@@ -38,7 +46,7 @@ public final class ScoringService {
         for (int i = 0; preserved && i < prefix.size(); i++) {
             preserved = sameElement(prefix.get(i), proposed.get(i));
         }
-        Evaluation evaluation = evaluateInternal(proposed, request.ruleSet(), request.selection(),
+        Evaluation evaluation = evaluateInternal(proposed, request.ruleSet(), indexSelection(request.selection()),
                 prefix.size(), request.secondHalfStartIndex());
         List<CheckResult> checks = new ArrayList<>(evaluation.checks());
         if (!preserved) {
@@ -154,12 +162,18 @@ public final class ScoringService {
 
     public static String familyOf(String rawCode) {
         String norm = normalizeJumpCode(rawCode);
+        if ("A".equals(norm)) return "A"; // Axel attempt called without a revolution number
         Matcher m = MARKED_CODE.matcher(norm);
         return m.matches() ? canonicalFamily(m.group(2)) : "";
     }
 
     public static boolean isEuler(String rawCode) {
-        return "1Eu".equals(normalizeJumpCode(rawCode));
+        String code = normalizeJumpCode(rawCode);
+        return "1Eu".equals(code) || "1Eu<<".equals(code);
+    }
+
+    public static boolean isPlannedJump(String code) {
+        return code != null && STANDARD_CODE.matcher(code).matches() && !isEuler(code);
     }
 
     public static boolean isAxel(String rawCode) {
@@ -167,9 +181,15 @@ public final class ScoringService {
     }
 
     public static boolean isSequenceJumps(List<String> jumps) {
+        return hasSequenceAxel(jumps, true);
+    }
+
+    private static boolean hasSequenceAxel(List<String> jumps, boolean distinguishEulerTurn) {
         if (jumps == null || jumps.size() < 2) return false;
         for (int i = 1; i < jumps.size(); i++) {
-            if (isAxel(jumps.get(i))) return true;
+            // Both TP handbooks call jump + Euler + same-foot three turn + Axel
+            // a combination. A separate step into an Axel is a sequence.
+            if (isAxel(jumps.get(i)) && (!distinguishEulerTurn || !isEuler(jumps.get(i - 1)))) return true;
         }
         return false;
     }
@@ -180,7 +200,7 @@ public final class ScoringService {
 
     private record BonusComputation(List<Boolean> decisions, Integer effectiveStartIndex) { }
 
-    private Evaluation evaluateInternal(List<Element> elements, RuleSet rules, SelectionPolicy selection,
+    private Evaluation evaluateInternal(List<Element> elements, RuleSet rules, SelectionIndex selection,
                                         int frozenPrefixLength, Integer requestedSecondHalfStartIndex) {
         List<CheckResult> checks = new ArrayList<>();
         String ref = rules == null ? null : rules.sourceReference();
@@ -210,8 +230,9 @@ public final class ScoringService {
             add(checks, "ROUNDING_RULE_UNKNOWN", CheckStatus.UNKNOWN, null, "分值保留位数或舍入方式尚未明确。", ref);
         }
 
+        ZayakPolicy zp = isuZayakActive ? rules.zayak() : null;
         BonusComputation bonusComp = computeBonuses(elements, rules == null ? null : rules.bonus(),
-                requestedSecondHalfStartIndex, isuZayakActive, checks, ref);
+                requestedSecondHalfStartIndex, zp, checks, ref);
         List<Boolean> bonuses = bonusComp.decisions();
 
         // Replay the previous algorithm as well as its factor. New profiles count in
@@ -230,7 +251,6 @@ public final class ScoringService {
         BigDecimal previousKnownTime = null;
 
         // ISU Zayak tracking state
-        ZayakPolicy zp = isuZayakActive ? rules.zayak() : null;
         int maxEl = maxElementsOf(rules);
         int groupCount = 0;
         int seqCount = 0;
@@ -249,13 +269,14 @@ public final class ScoringService {
         // SP solo vs combo duplicate tracking
         Set<String> spSoloCodes = new HashSet<>();
         Set<String> spComboCodes = new HashSet<>();
+        ShortProgramRequirements sp = zp == null ? null : zp.shortProgramRequirements();
 
         for (int i = 0; i < elements.size(); i++) {
             Element element = elements.get(i);
             String id = idOf(element, i);
             List<String> jumps = safeJumps(element);
             ElementType rawType = typeOf(element);
-            ElementType evalType = isuZayakActive ? effectiveType(element) : rawType;
+            ElementType evalType = isuZayakActive ? effectiveType(element, zp) : rawType;
 
             if (element == null || blank(element.id())) {
                 add(checks, "ELEMENT_ID_MISSING", CheckStatus.UNKNOWN, id, "动作行缺少稳定标识。", ref);
@@ -300,10 +321,23 @@ public final class ScoringService {
             boolean isGroup = evalType == ElementType.COMBINATION || evalType == ElementType.SEQUENCE;
             boolean overGroupLimit = false;
             boolean elementHasEuler = jumps.stream().anyMatch(ScoringService::isEuler);
+            int firstInvalidIndex = jumps.size();
+            int invalidPairIndex = -1;
+            if (isuZayakActive && (zp.groupCallsByExecution() || sp != null)) {
+                if (evalType == ElementType.SEQUENCE && !isSequenceJumps(jumps)) {
+                    add(checks, "SEQUENCE_AXEL_REQUIRED", CheckStatus.VIOLATED, id, "连续跳须在首跳后包含 Axel。", ref);
+                    allScoresKnown = false;
+                }
+                if (elementHasEuler && (isEuler(jumps.get(0)) || isEuler(jumps.get(jumps.size() - 1)))) {
+                    add(checks, "EULER_POSITION", CheckStatus.VIOLATED, id, "Euler 只能置于两个计数跳跃之间。", ref);
+                    allScoresKnown = false;
+                }
+            }
             int maxSeq = rules != null && rules.limits() != null && rules.limits().sequences() != null
                     && rules.limits().sequences().maximum() != null ? rules.limits().sequences().maximum() : 1;
 
             if (isuZayakActive && !overElementLimit && isGroup) {
+                boolean previousSequence = seqUsed;
                 groupCount++;
                 if (groupCount > zp.maxGroups()) {
                     overGroupLimit = true;
@@ -315,9 +349,11 @@ public final class ScoringService {
                     if (seqCount > maxSeq) {
                         add(checks, "SEQUENCE_COUNT", CheckStatus.VIOLATED, id,
                                 zp.shortProgram() ? "短节目不允许使用连续跳（+SEQ）。" : "全套最多仅允许 " + maxSeq + " 组连续跳。", ref);
+                        if (zp.groupCallsByExecution()) overGroupLimit = true;
                     }
                     if (zp.eulerSequenceExclusive() && eulerUsed) {
                         eulerSeqConflict = true;
+                        if (zp.groupCallsByExecution()) overGroupLimit = true;
                         add(checks, "EULER_SEQUENCE_CONFLICT", CheckStatus.VIOLATED, id,
                                 "2026/27 规则下 1Eu 连跳与 Axel 连续跳不可同时使用。", ref);
                     }
@@ -327,14 +363,42 @@ public final class ScoringService {
                     if (zp.eulerMax() == 0) {
                         add(checks, "EULER_NOT_ALLOWED", CheckStatus.VIOLATED, id, "当前赛制不允许使用 Euler（1Eu）连跳。", ref);
                     } else if (eulerUsed) {
+                        if (zp.groupCallsByExecution()) overGroupLimit = true;
                         add(checks, "EULER_LIMIT", CheckStatus.VIOLATED, id, "全套最多仅允许使用 1 次 Euler（1Eu）连接跳。", ref);
                     }
-                    if (zp.eulerSequenceExclusive() && seqUsed) {
+                    // A sequence may itself contain an Euler. It cannot coexist with a separate Euler combination.
+                    if (zp.eulerSequenceExclusive() && (zp.groupCallsByExecution() ? previousSequence : seqUsed)) {
                         eulerSeqConflict = true;
+                        if (zp.groupCallsByExecution()) overGroupLimit = true;
                         add(checks, "EULER_SEQUENCE_CONFLICT", CheckStatus.VIOLATED, id,
                                 "2026/27 规则下 1Eu 连跳与 Axel 连续跳不可同时使用。", ref);
                     }
+                    if (zp.groupCallsByExecution()) {
+                        boolean seen = false;
+                        for (int j = 0; j < jumps.size(); j++) {
+                            if (!isEuler(jumps.get(j))) continue;
+                            if (seen) {
+                                firstInvalidIndex = j;
+                                add(checks, "EULER_LIMIT", CheckStatus.VIOLATED, id, "同组第二次 Euler 后的跳跃不计值。", ref);
+                                break;
+                            }
+                            seen = true;
+                        }
+                    }
                     eulerUsed = true;
+                }
+                if (sp != null && jumps.size() == 2 && evalType == ElementType.COMBINATION) {
+                    int a = revolutionsOf(jumps.get(0)), b = revolutionsOf(jumps.get(1));
+                    if (!sp.permitsPair(a, b, zp.quadAllowed())) {
+                        add(checks, "SP_COMBINATION_ROTATIONS", CheckStatus.VIOLATED, id, "连跳周数组合不满足本组短节目要求。", ref);
+                        if (a == 2 && b == 2) {
+                            var left = values.get(normalizeJumpCode(jumps.get(0)));
+                            var right = values.get(normalizeJumpCode(jumps.get(1)));
+                            if (left != null && right != null) invalidPairIndex = left.compareTo(right) < 0 ? 0 : 1;
+                        } else if (a == 1 || b == 1) {
+                            invalidPairIndex = a == 1 ? 0 : 1;
+                        } else if (zp.quadAllowed()) allScoresKnown = false;
+                    }
                 }
                 int listedInGroup = (int) jumps.stream()
                         .filter(j -> zp.eulerCountsAsListedJump() || !isEuler(j)).count();
@@ -378,17 +442,24 @@ public final class ScoringService {
                 if (overElementLimit) {
                     continue; // whole element 0
                 }
-                if (isEuler(code)) {
+                if (jIdx >= firstInvalidIndex || jIdx == invalidPairIndex) continue;
+                if (zp.groupCallsByExecution() && overGroupLimit && jIdx > 0) continue;
+                boolean euler = isEuler(code);
+                if (!euler || zp.eulerCountsAsListedJump()) listedIndexInGroup++;
+                if (zp.groupCallsByExecution() && listedIndexInGroup > 3) continue;
+                if (overThreeJumpCap && listedIndexInGroup >= 3) continue;
+                if (zp.shortProgram() && isGroup && jIdx >= 2) continue;
+                if (euler) {
                     if (zp.eulerMax() > 0 && effectiveBase != null) {
                         effectiveBase = effectiveBase.add(value);
                     }
-                    if (zp.eulerCountsAsListedJump()) listedIndexInGroup++;
                     continue;
                 }
 
-                listedIndexInGroup++;
                 int rev = revolutionsOf(code);
                 String fam = familyOf(code);
+                // A technical call changes the BASE entry but not the attempted jump's identity.
+                String repeatKey = (ordered || sp != null) && !fam.isEmpty() ? rev + fam : code;
 
                 if ("A".equals(fam)) {
                     axelSatisfied = true;
@@ -403,7 +474,7 @@ public final class ScoringService {
                     continue;
                 }
 
-                if (overGroupLimit) {
+                if (overGroupLimit && !zp.groupCallsByExecution()) {
                     if (jIdx == 0 && effectiveBase != null) {
                         BigDecimal factor = zp.repFactor();
                         effectiveBase = effectiveBase.add(value.multiply(factor));
@@ -412,21 +483,18 @@ public final class ScoringService {
                     continue;
                 }
 
-                if (overThreeJumpCap && listedIndexInGroup >= 3) {
-                    continue; // 3rd jump in 2nd three-jump combo gets 0 BV
-                }
-                if (zp.shortProgram() && isGroup && jIdx >= 2) {
-                    continue; // SP combo max 2 jumps
-                }
-
                 if (zp.shortProgram()) {
                     boolean dup;
                     if (evalType == ElementType.SINGLE) {
-                        dup = spSoloCodes.contains(code) || spComboCodes.contains(code);
-                        spSoloCodes.add(code);
+                        dup = spSoloCodes.contains(repeatKey) || spComboCodes.contains(repeatKey);
+                        spSoloCodes.add(repeatKey);
+                        if (sp != null && !sp.axels().contains(repeatKey) && !sp.otherSolos().contains(repeatKey)) {
+                            add(checks, "SP_SOLO_NOT_ALLOWED", CheckStatus.VIOLATED, id, "该单跳不符合本组短节目要求，计 0 分。", ref);
+                            continue;
+                        }
                     } else {
-                        dup = spSoloCodes.contains(code);
-                        spComboCodes.add(code);
+                        dup = spSoloCodes.contains(repeatKey);
+                        spComboCodes.add(repeatKey);
                     }
                     if (dup) {
                         add(checks, "SP_REPETITION", CheckStatus.VIOLATED, id,
@@ -438,8 +506,11 @@ public final class ScoringService {
                 }
 
                 // Free Skating Zayak repetition accounting
-                // The "<" call changes this row's BV, not its jump name or intended rotation count.
-                String repeatKey = ordered && rev >= 3 && code.equals(rev + fam + "<") ? rev + fam : code;
+                // Only the first jump survives an extra group. Count it against repetition limits as well.
+                if (overGroupLimit) {
+                    value = value.multiply(zp.repFactor());
+                    repPenaltyElementIds.add(id);
+                }
                 int occ = codeOccurrences.merge(repeatKey, 1, Integer::sum);
                 int famOcc = familyOccurrences.merge(fam, 1, Integer::sum);
 
@@ -457,7 +528,7 @@ public final class ScoringService {
                     }
                     if (effectiveBase != null) effectiveBase = effectiveBase.add(value);
                 } else if (rev >= 3) {
-                    if (ordered && isGroup) highJumpAppearsInGroup.add(repeatKey);
+                    if (ordered && isGroup && !overGroupLimit) highJumpAppearsInGroup.add(repeatKey);
                     if (occ > zp.sameJumpMax()) {
                         add(checks, "JUMP_REPETITION", CheckStatus.VIOLATED, id,
                                 code + " 最多出现 " + zp.sameJumpMax() + " 次，超额计 0 分。", ref);
@@ -496,6 +567,14 @@ public final class ScoringService {
                 }
             }
 
+            // In FS an empty final box stays empty. Only a filled last box loses
+            // credit when an Axel was never attempted (TP Handbooks 2025/26 and 2026/27).
+            if (zp != null && zp.groupCallsByExecution() && !zp.shortProgram() && zp.axelRequired()
+                    && i + 1 == maxEl && !axelSatisfied && effectiveBase != null && allBaseKnown) {
+                effectiveBase = BigDecimal.ZERO;
+                add(checks, "FS_FINAL_BOX_NO_AXEL", CheckStatus.VIOLATED, id,
+                        "自由滑已用完跳跃名额且未尝试 Axel，最后一组计 0 分。", ref);
+            }
             if (base == null) allBaseKnown = false;
             else rawTotal = rawTotal.add(base);
 
@@ -550,6 +629,19 @@ public final class ScoringService {
                         (zp.shortProgram() ? "短节目" : "自由滑") + "必须包含至少 1 个 Axel 类跳跃（如 2A）。", ref);
             }
             if (zp.shortProgram() && !elements.isEmpty()) {
+                if (sp != null) {
+                    boolean hasSoloAxel = spSoloCodes.stream().anyMatch(sp.axels()::contains);
+                    boolean matchesBoth = spSoloCodes.stream().filter(sp.axels()::contains)
+                            .anyMatch(axel -> spSoloCodes.stream().anyMatch(j -> !j.equals(axel) && sp.otherSolos().contains(j)));
+                    if (!hasSoloAxel) {
+                        add(checks, "SP_AXEL_SOLO_REQUIRED", CheckStatus.VIOLATED, null,
+                                "本组短节目须有独立 " + (sp.axels().size() == 1 ? "2A" : "2A 或 3A") + "。", ref);
+                    }
+                    if (elements.size() >= 3 && !matchesBoth) {
+                        add(checks, "SP_SECOND_SOLO_REQUIRED", CheckStatus.VIOLATED, null,
+                                "短节目还须安排一个不同的指定单跳，可选 " + String.join("、", new java.util.TreeSet<>(sp.otherSolos())) + "。", ref);
+                    }
+                }
                 if (groupCount == 0 && elements.size() >= 3) {
                     add(checks, "SP_COMBO_REQUIRED", CheckStatus.VIOLATED, null,
                             "短节目必须包含 1 组二连跳。", ref);
@@ -616,7 +708,7 @@ public final class ScoringService {
         int count = Math.min(elements.size(), maxElementsOf(rules));
         for (int i = 0; i < count && remaining > 0; i++) {
             Element element = elements.get(i);
-            ElementType type = effectiveType(element);
+            ElementType type = effectiveType(element, rules.zayak());
             if (type != ElementType.COMBINATION && type != ElementType.SEQUENCE) continue;
             remaining--;
             for (String raw : safeJumps(element)) {
@@ -633,18 +725,21 @@ public final class ScoringService {
         return rules.limits().elements().maximum();
     }
 
-    private static ElementType effectiveType(Element element) {
+    private static ElementType effectiveType(Element element, ZayakPolicy policy) {
         if (element == null) return null;
         List<String> jumps = safeJumps(element);
         if (jumps.size() <= 1) return element.type() == null ? ElementType.SINGLE : element.type();
-        if (isSequenceJumps(jumps)) return ElementType.SEQUENCE;
+        if (hasSequenceAxel(jumps, policy.groupCallsByExecution() || policy.shortProgramRequirements() != null)) {
+            return ElementType.SEQUENCE;
+        }
         return element.type() == null ? ElementType.COMBINATION : element.type();
     }
 
     private BonusComputation computeBonuses(List<Element> elements, BonusRule rule,
                                             Integer requestedSecondHalfStartIndex,
-                                            boolean isuZayakActive,
+                                            ZayakPolicy policy,
                                             List<CheckResult> checks, String ref) {
+        boolean isuZayakActive = policy != null;
         List<Boolean> result = new ArrayList<>(Collections.nCopies(elements.size(), null));
         if (rule == null) {
             add(checks, "BONUS_RULE_UNKNOWN", CheckStatus.UNKNOWN, null, "后半程计值规则尚未明确。", ref);
@@ -683,7 +778,7 @@ public final class ScoringService {
 
             for (int i = 0; i < elements.size(); i++) {
                 Element el = elements.get(i);
-                ElementType t = isuZayakActive ? effectiveType(el) : typeOf(el);
+                ElementType t = isuZayakActive ? effectiveType(el, policy) : typeOf(el);
                 if (i < effectiveStart) {
                     result.set(i, false);
                 } else if (i < windowStart) {
@@ -727,7 +822,7 @@ public final class ScoringService {
         Integer firstSecondHalfIdx = null;
         for (int i = 0; i < elements.size(); i++) {
             Element element = elements.get(i);
-            ElementType t = isuZayakActive ? effectiveType(element) : typeOf(element);
+            ElementType t = isuZayakActive ? effectiveType(element, policy) : typeOf(element);
             BigDecimal time = timeOf(element);
             if (time != null && time.signum() >= 0) {
                 int cmp = time.compareTo(rule.startsAtSeconds());
@@ -770,7 +865,20 @@ public final class ScoringService {
         return new BonusComputation(result, firstSecondHalfIdx != null ? firstSecondHalfIdx : elements.size());
     }
 
-    private void checkSelection(Element element, ElementType evalType, String id, SelectionPolicy selection,
+    private record SelectionIndex(Set<String> selectedSingles, Set<String> selectedCombinations,
+                                  Set<String> selectedSequences, Set<String> globallyExcludedJumps) {}
+
+    private static SelectionIndex indexSelection(SelectionPolicy selection) {
+        if (selection == null) return null;
+        // An absent category means unspecified. An explicitly empty category means no candidates.
+        return new SelectionIndex(
+                selection.selectedSingles() == null ? null : normalizeKeys(selection.selectedSingles()),
+                selection.selectedCombinations() == null ? null : normalizeKeys(selection.selectedCombinations()),
+                selection.selectedSequences() == null ? null : normalizeKeys(selection.selectedSequences()),
+                normalizeCodes(selection.globallyExcludedJumps()));
+    }
+
+    private void checkSelection(Element element, ElementType evalType, String id, SelectionIndex selection,
                                 boolean isuZayakActive, List<CheckResult> checks) {
         if (selection == null) {
             if (!isuZayakActive) {
@@ -778,9 +886,9 @@ public final class ScoringService {
             }
             return;
         }
-        Set<String> excluded = normalizeCodes(selection.globallyExcludedJumps());
+        Set<String> excluded = selection.globallyExcludedJumps();
         for (String jump : safeJumps(element)) {
-            if (excluded.contains(normalizeJumpCode(jump))) {
+            if (!excluded.isEmpty() && excluded.contains(normalizeJumpCode(jump))) {
                 add(checks, "GLOBAL_JUMP_EXCLUSION", CheckStatus.VIOLATED, id,
                         "该行包含本次明确全局排除的动作 " + normalizeJumpCode(jump) + "。", "athlete-selection");
             }
@@ -797,7 +905,7 @@ public final class ScoringService {
                     || (singles != null && !singles.isEmpty()
                         && safeJumps(element).stream()
                                 .filter(j -> !isEuler(j))
-                                .allMatch(j -> normalizeCodes(singles).contains(normalizeJumpCode(j)))));
+                                .allMatch(j -> singles.contains(normalizeJumpCode(j)))));
             boolean allowed = inSeqs || allowedByFallback;
             if (!allowed || !isuZayakActive) {
                 add(checks, "SELECTED_CANDIDATE", allowed ? CheckStatus.SATISFIED : CheckStatus.VIOLATED, id,
@@ -816,7 +924,7 @@ public final class ScoringService {
                         "该类型的本次可选范围尚未提供。", "athlete-selection");
             }
         } else {
-            boolean allowed = normalizeKeys(selected).contains(key);
+            boolean allowed = selected.contains(key);
             if (!allowed || !isuZayakActive) {
                 add(checks, "SELECTED_CANDIDATE", allowed ? CheckStatus.SATISFIED : CheckStatus.VIOLATED, id,
                         allowed ? "该完整动作候选在本次选择范围内。" : "该完整动作候选未在本次选择范围内。", "athlete-selection");
@@ -886,7 +994,27 @@ public final class ScoringService {
                 "当前数量 " + count + "，已提供上限 " + limit.maximum() + "。", ref);
     }
 
+    // Only the registry can hand us these immutable, canonicalized scales. JSON snapshots
+    // always deserialize to ordinary maps, so custom rules still get full conflict checks.
+    static final class VerifiedScale extends AbstractMap<String, BigDecimal> {
+        private final Map<String, BigDecimal> values;
+
+        VerifiedScale(Map<String, BigDecimal> values) {
+            values.forEach((code, value) -> {
+                if (blank(code) || !code.equals(normalizeJumpCode(code)) || value == null || value.signum() < 0) {
+                    throw new IllegalArgumentException("Invalid official scale entry: " + code);
+                }
+            });
+            this.values = Collections.unmodifiableMap(new LinkedHashMap<>(values));
+        }
+
+        @Override public Set<Entry<String, BigDecimal>> entrySet() { return values.entrySet(); }
+        @Override public BigDecimal get(Object key) { return values.get(key); }
+        @Override public boolean containsKey(Object key) { return values.containsKey(key); }
+    }
+
     private Map<String, BigDecimal> canonicalValues(RuleSet rules, List<CheckResult> checks) {
+        if (rules != null && rules.baseValues() instanceof VerifiedScale) return rules.baseValues();
         Map<String, BigDecimal> result = new HashMap<>();
         if (rules == null || rules.baseValues() == null) return result;
         Set<String> conflicts = new HashSet<>();
@@ -923,8 +1051,7 @@ public final class ScoringService {
     private static boolean containsSequenceKey(Set<String> selected, String key) {
         if (selected == null || selected.isEmpty()) return false;
         String marked = key + "+SEQ";
-        return normalizeKeys(selected).stream()
-                .anyMatch(candidate -> candidate.equals(key) || candidate.equalsIgnoreCase(marked));
+        return selected.contains(key) || selected.stream().anyMatch(candidate -> candidate.equalsIgnoreCase(marked));
     }
 
     private static Map<String, Integer> positions(List<Element> elements) {

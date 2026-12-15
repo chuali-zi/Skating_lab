@@ -2,18 +2,20 @@ package com.skatingcoach.planning;
 
 import static com.skatingcoach.scoring.ScoringModels.*;
 
+import com.skatingcoach.api.ApiException;
+import com.skatingcoach.scoring.PlannedJumpGroup;
 import com.skatingcoach.scoring.RuleProfileRegistry;
 import com.skatingcoach.scoring.RuleProfileRegistry.ResolvedRule;
 import com.skatingcoach.scoring.ScoringService;
 import java.math.BigDecimal;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 /**
  * Deterministic Plan B (in-program failure recovery) solver.
- * Freezes completedPrefix identically and finds the highest-BV legal suffix adjustment
- * with minimal on-ice disruption in < 15ms.
+ * Freezes the actual prefix and compares one-slot changes to the remaining jumps.
  */
 @Service
 public class RecoverySolver {
@@ -36,6 +38,17 @@ public class RecoverySolver {
     SolveRecoveryResponse solve(SolveRecoveryRequest request, Set<String> additionalExclusions) {
         Objects.requireNonNull(request, "solve recovery request");
         List<Element> original = request.elements() == null ? List.of() : request.elements();
+        validateRows(original);
+        if (request.completedPrefix() != null) {
+            validateRows(request.completedPrefix());
+            if (request.completedPrefix().size() > original.size()) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_COMPLETED_PREFIX", "已完成动作超过原编排长度。");
+            }
+        }
+        if (request.failureElementId() != null && !request.failureElementId().isBlank()
+                && original.stream().noneMatch(e -> request.failureElementId().equals(e.id()))) {
+            throw new ApiException(HttpStatus.CONFLICT, "FAILURE_ELEMENT_NOT_FOUND", "所选失误动作已不存在，请重新选择。");
+        }
         ResolvedRule resolved = ruleProfiles.resolveForScoring(request.ruleProfileId(), request.ruleSet());
         RuleSet rules = resolved.ruleSet();
         SelectionPolicy selection = request.selection();
@@ -47,8 +60,6 @@ public class RecoverySolver {
         Integer effectiveSplit = originalEval.effectiveSecondHalfStartIndex() != null
                 ? originalEval.effectiveSecondHalfStartIndex()
                 : Math.max(0, original.size() - resolved.profile().bonusLastElements());
-        BigDecimal originalBv = originalEval.evaluatedTotal() != null
-                ? originalEval.evaluatedTotal() : originalEval.knownSubtotal();
 
         if (original.isEmpty()) {
             return new SolveRecoveryResponse(
@@ -64,6 +75,13 @@ public class RecoverySolver {
         boolean routeFirst = "MISSED_COMBO".equals(mode);
         boolean automaticScenario = (request.failureElementId() == null || request.failureElementId().isBlank())
                 && (request.completedPrefix() == null || request.completedPrefix().isEmpty());
+        if (routeFirst && automaticScenario && originalEval.elements().stream()
+                .anyMatch(row -> row.jumps().size() > 1 && row.evaluatedValue() == null)) {
+            FixedJumpPositions.validateFuture(original, 0, fixed);
+            return new SolveRecoveryResponse(null, "连跳分值尚未确定，请手动选择失误动作。",
+                    originalEval.evaluatedTotal(), null, null, null,
+                    List.of(), List.copyOf(original), effectiveSplit, List.of(), originalEval);
+        }
         if (routeFirst && automaticScenario
                 && original.stream().noneMatch(row -> row.jumps() != null && row.jumps().size() > 1)) {
             FixedJumpPositions.validateFuture(original, 0, fixed);
@@ -185,6 +203,17 @@ public class RecoverySolver {
     }
 
     private record GroupTemplate(String key, ElementType type, List<String> jumps, BigDecimal bv) { }
+
+    private static void validateRows(List<Element> rows) {
+        var ids = new HashSet<String>();
+        for (var row : rows) {
+            if (row == null || row.id() == null || row.id().isBlank() || !ids.add(row.id()) ||
+                    row.jumps() == null || row.jumps().isEmpty() ||
+                    row.jumps().stream().anyMatch(j -> j == null || j.isBlank())) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_RECOVERY_LAYOUT", "请检查动作编号和跳跃内容。");
+            }
+        }
+    }
 
     private record CandidatePlan(
             List<Element> elements,
@@ -374,16 +403,14 @@ public class RecoverySolver {
     private void addGroup(Map<String, GroupTemplate> out, String rawKey, ElementType explicitType,
                           Map<String, BigDecimal> sov, ZayakPolicy zp, Set<String> excluded) {
         if (rawKey == null || rawKey.isBlank()) return;
-        List<String> jumps = Arrays.stream(rawKey.replace('＋', '+').replaceAll("(?i)\\+?SEQ$", "").split("\\+"))
-                .map(ScoringService::normalizeJumpCode).filter(s -> !s.isBlank()).toList();
-        if (jumps.size() < 2) return;
+        var group = PlannedJumpGroup.parse(rawKey, explicitType);
+        List<String> jumps = group.jumps();
+        ElementType type = group.type();
+        if (jumps.size() < 2 || PlannedJumpGroup.issue(jumps, type, zp).isPresent()) return;
         for (String j : jumps) {
             if (excluded.contains(j) || !sov.containsKey(j)) return;
             if (zp != null && !zp.quadAllowed() && ScoringService.revolutionsOf(j) >= 4) return;
         }
-        ElementType type = ScoringService.isSequenceJumps(jumps) ? ElementType.SEQUENCE
-                : (explicitType != null ? explicitType : ElementType.COMBINATION);
-        if (zp != null && zp.shortProgram() && (type == ElementType.SEQUENCE || jumps.size() > 2)) return;
         String key = String.join("+", jumps);
         if (excluded.contains(key) || out.containsKey(key)) return;
         BigDecimal bv = BigDecimal.ZERO;
@@ -397,7 +424,8 @@ public class RecoverySolver {
         if (selection != null && selection.selectedSingles() != null) {
             for (String s : selection.selectedSingles()) {
                 String norm = ScoringService.normalizeJumpCode(s);
-                if (ScoringService.isAxel(norm) && !excluded.contains(norm) && sov.containsKey(norm)) {
+                if (ScoringService.isAxel(norm) && ScoringService.isPlannedJump(norm)
+                        && !excluded.contains(norm) && sov.containsKey(norm)) {
                     axels.add(norm);
                 }
             }

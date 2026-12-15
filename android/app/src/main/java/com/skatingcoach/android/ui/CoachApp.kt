@@ -8,15 +8,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.*
@@ -26,7 +25,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,14 +41,13 @@ fun CoachApp(vm: CoachViewModel) {
 private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
     val ext = SkatingThemeTokens.colors
     var showConnection by rememberSaveable { mutableStateOf(false) }
-    var offlineStart by rememberSaveable { mutableStateOf(false) }
-    val welcome = !offlineStart && state.showWelcome()
     var showRulePicker by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
-    // Hide navigation while the keyboard owns the bottom inset.
+    // Keep the current action above the keyboard.
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val largeText = density.fontScale > 1.25f
 
     BackHandler(
         enabled = state.destination != Destination.PREPARE ||
@@ -76,85 +73,147 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            if (!welcome) Surface(color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp)
-                        .heightIn(min = 50.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BladeMark(Modifier.size(28.dp))
-                    val compact = density.fontScale > 1.15f
-                    Text(
-                        "花滑编排台", modifier = Modifier.weight(1f),
-                        style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Surface(
-                        onClick = { if (state.connected) showRulePicker = true else showConnection = true },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        contentColor = ext.iceAccent,
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 0.dp,
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .heightIn(min = 50.dp)
+                            .padding(horizontal = if (largeText) 10.dp else 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
-                            Modifier.widthIn(max = 172.dp).heightIn(min = 48.dp),
+                            modifier = Modifier.padding(end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            if (state.connected) {
-                                Text(
-                                    state.activeRuleProfile.shortLabel.ifBlank { "ISU 规则" },
-                                    modifier = Modifier.weight(1f, fill = false),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Icon(Icons.Outlined.KeyboardArrowDown, "切换规则", Modifier.size(18.dp))
-                            } else {
-                                Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp))
-                                Text("连接服务", style = MaterialTheme.typography.labelLarge)
+                            Icon(
+                                Icons.Outlined.AcUnit,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                                tint = ext.iceAccent,
+                            )
+                            Text(
+                                text = "Skating Lab",
+                                style = if (largeText) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+
+                        // Right top-bar action: active rule pill when connected, subtle connect button when offline
+                        if (state.connected) {
+                            Surface(
+                                onClick = { showRulePicker = true },
+                                modifier = Modifier.weight(1f, fill = false),
+                                shape = RoundedCornerShape(999.dp),
+                                color = ext.iceAccentSoft,
+                                border = BorderStroke(1.dp, ext.iceAccent.copy(alpha = 0.25f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = if (largeText) 6.dp else 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = state.activeRuleProfile.shortLabel.ifBlank { "ISU 规则" },
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ext.iceAccent,
+                                        maxLines = if (largeText) 2 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = "切换规则",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = ext.iceAccent,
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                onClick = { showConnection = true },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, ext.cardBorder),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.CloudOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "连接服务",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
+                    HorizontalDivider(color = ext.cardBorder, thickness = 1.dp)
                 }
             }
         },
         bottomBar = {
             AnimatedVisibility(
-                visible = !imeVisible && !welcome,
+                visible = !imeVisible,
                 enter = slideInVertically { it } + fadeIn(),
                 exit = slideOutVertically { it } + fadeOut(),
             ) {
                 Surface(color = ext.navBarBg) {
-                    Row(Modifier.fillMaxWidth().navigationBarsPadding().selectableGroup()) {
-                        Destination.entries.forEach { destination ->
-                            val selected = state.destination == destination
-                            val color = if (selected) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                            Column(
-                                Modifier.weight(1f).heightIn(min = 56.dp)
-                                    .selectable(selected, role = Role.Tab) { vm.destination(destination) }
-                                    .padding(bottom = 5.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Box(
-                                    Modifier.width(22.dp).height(3.dp)
-                                        .background(if (selected) color else ext.navBarBg, RoundedCornerShape(8.dp)),
-                                )
-                                Icon(
-                                    when (destination) {
-                                        Destination.PREPARE -> Icons.Outlined.Tune
-                                        Destination.PLAN -> Icons.Outlined.IceSkating
-                                        Destination.KNOWLEDGE -> Icons.AutoMirrored.Outlined.MenuBook
-                                        Destination.MEMORY -> Icons.Outlined.PersonOutline
+                    Column {
+                        HorizontalDivider(color = ext.cardBorder, thickness = 1.dp)
+                        NavigationBar(
+                            containerColor = ext.navBarBg,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier.heightIn(min = 62.dp),
+                        ) {
+                            Destination.entries.forEach { destination ->
+                                val selected = state.destination == destination
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { vm.destination(destination) },
+                                    label = {
+                                        Text(
+                                            destination.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
                                     },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(22.dp),
-                                    tint = color,
-                                )
-                                Text(
-                                    destination.label, style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = color,
+                                    icon = {
+                                        Icon(
+                                            when (destination) {
+                                                Destination.PREPARE -> Icons.Outlined.Tune
+                                                Destination.PLAN -> Icons.Outlined.ViewAgenda
+                                                Destination.KNOWLEDGE -> Icons.AutoMirrored.Outlined.MenuBook
+                                                Destination.MEMORY -> Icons.Outlined.PersonOutline
+                                            },
+                                            contentDescription = destination.label,
+                                            modifier = Modifier.size(21.dp),
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = ext.iceAccent,
+                                        selectedTextColor = ext.iceAccent,
+                                        indicatorColor = ext.iceAccentSoft,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
                                 )
                             }
                         }
@@ -162,11 +221,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                 }
             }
         },
-        snackbarHost = {
-            // A previous edit's notice must not eat a second tap on undo, add or save.
-            val hasActionRow = !welcome && (state.destination == Destination.PLAN || state.destination == Destination.PREPARE)
-            SnackbarHost(snackbar, Modifier.padding(bottom = if (hasActionRow) 64.dp else 0.dp))
-        },
+        snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -174,7 +229,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                 .padding(padding)
                 .imePadding(),
         ) {
-            // Keep network activity out of the controls.
+            // Compact clean loading strip
             if (state.busy != null) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.5.dp),
@@ -216,7 +271,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                             style = MaterialTheme.typography.bodySmall,
                             color = ext.rose,
                         )
-                        IconButton(onClick = vm::clearError, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = vm::clearError, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Outlined.Close, "关闭提示", Modifier.size(16.dp), tint = ext.rose)
                         }
                     }
@@ -224,15 +279,9 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             }
 
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                DestinationFrame(state.destination) {
+                Box(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
                     when (state.destination) {
-                        Destination.PREPARE -> if (welcome) {
-                            WelcomePage(
-                                onConnect = { showConnection = true },
-                                onOffline = { offlineStart = true },
-                                enabled = state.busy == null,
-                            )
-                        } else PrepareScreen(
+                        Destination.PREPARE -> PrepareScreen(
                             state = state,
                             vm = vm,
                             onConnect = { showConnection = true },
@@ -284,7 +333,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             onDismissRequest = vm::closeMemorySource,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { SheetGrip() },
+            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
         ) {
             Column(
                 Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp).verticalScroll(rememberScrollState()),
@@ -303,7 +352,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             onDismissRequest = vm::closeEvidence,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { SheetGrip() },
+            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
         ) {
             Column(
                 Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp).verticalScroll(rememberScrollState()),
@@ -324,7 +373,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             onDismissRequest = vm::closeKnowledgeDetail,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { SheetGrip() },
+            dragHandle = { BottomSheetDefaults.DragHandle(color = ext.cardBorder) },
         ) {
             LazyColumn(
                 modifier = Modifier.navigationBarsPadding(),

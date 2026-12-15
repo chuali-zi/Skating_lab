@@ -279,6 +279,38 @@ class KnowledgeMemoryIntegrationTest {
         return run;
     }
 
+    @Test void solverDoesNotPublishALooserLayoutAfterConflictingInstructions() throws Exception {
+        for (var attempt : Map.of("第一跳固定2A，第一跳固定3F", "FIXED_POSITION_CONFLICT",
+                "必须使用4T", "LAYOUT_CONSTRAINTS_UNSATISFIED").entrySet()) {
+            var input = new RecommendationInput(UUID.randomUUID().toString(), conversations.create(alice).id(),
+                    attempt.getKey(), null, null, null,
+                    new SelectionPolicy(Set.of("3F", "2A", "3S"), Set.of("3F+2T"), Set.of(), Set.of()), null);
+            var run = runRecommendation(input);
+            assertThat(run.status()).isEqualTo("FAILED");
+            assertThat(run.errorCode()).isEqualTo(attempt.getValue());
+            assertThat(run.result()).isNull();
+        }
+    }
+
+    @Test void recoveryRecommendationWithIncompleteTimingKeepsUnknownTotalsAndLeavesSourceAlone() throws Exception {
+        var id = RuleProfileRegistry.DEFAULT_PROFILE_ID;
+        var rows = List.of(new Element("a", ElementType.COMBINATION, List.of("3S", "2T"), BigDecimal.TEN),
+                new Element("b", ElementType.SINGLE, List.of("2A")));
+        var body = mapper.createObjectNode().put("ruleProfileId", id);
+        body.set("elements", mapper.valueToTree(rows));
+        var source = plans.create(alice, new PlanInput("Incomplete timing", Kind.MAIN, body, null));
+        var actual = List.of(new Element("a", ElementType.SINGLE, List.of("3S"), BigDecimal.TEN));
+        var run = runRecommendation(new RecommendationInput(UUID.randomUUID().toString(), conversations.create(alice).id(),
+                "", source.id(), null, actual, null, id));
+        assertThat(run.status()).as("Recommendation error %s", run.errorCode()).isEqualTo("SUCCEEDED");
+        var candidate = run.result().at("/candidates/0");
+        assertThat(candidate.path("totalBv").isNull()).isTrue();
+        assertThat(candidate.path("deltaBvFromConservative").isNull()).isTrue();
+        assertThat(candidate.path("shortTag").asText()).contains("待核算");
+        assertThat(candidate.at("/body/completedPrefix/0/jumps/0").asText()).isEqualTo("3S");
+        assertThat(plans.get(alice, source.id()).revision()).isEqualTo(source.revision());
+    }
+
     @Test void customRuleSnapshotControlsGenerationSavedLegacyPlansAndRecoveryScoring() throws Exception {
         var limits = new Limits(CountLimit.atMost(3), CountLimit.atMost(1), CountLimit.atMost(0),
                 CountLimit.atMost(2), Map.of("2S", 2), true, Set.of("2S"));

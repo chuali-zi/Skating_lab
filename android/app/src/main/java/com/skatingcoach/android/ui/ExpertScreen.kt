@@ -88,7 +88,7 @@ internal fun ExpertScreen(
                         quickPrompts.forEach { sample ->
                             Surface(
                                 onClick = { question = sample; reply = null },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(999.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                             ) {
                                 Box(

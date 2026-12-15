@@ -117,22 +117,21 @@ try {
   await check('native login and live backend catalogue',async()=>{
     // A clean Actions install must actually reach the login button. A splash screen
     // or system window with zero app nodes is never evidence of an authenticated app.
-    const initial=process.env.GITHUB_ACTIONS==='true' ? await ui.waitFor('登录并开始',60000) : await ui.read();
-    const welcome=initial.some(n=>n.text==='登录并开始');
-    if(welcome || initial.some(n=>n.text==='连接服务')) {
-      if(welcome) await ui.capture('welcome');
-      await ui.tap(welcome ? '登录并开始' : '连接服务');
+    const initial=await ui.waitFor('Skating Lab',60000);
+    if(process.env.GITHUB_ACTIONS==='true' || initial.some(n=>n.text==='连接服务')) {
+      await ui.waitFor('离线草稿模式');
+      await ui.waitFor('可用单跳');
+      await ui.capture('welcome');
+      await ui.tap('连接服务');
       // The test emulator uses the displayed default localhost address, and no credential.
-      await ui.waitFor('登录编排台');
-      await ui.waitFor('本机练习账号');
-      await ui.capture('login');
-      await ui.tap('连接设置');
+      await ui.waitFor('连接 Skating Lab 服务');
+      await ui.waitFor('访问凭据（本机练习可留空）');
       await ui.waitFor('http://127.0.0.1:8080');
-      await ui.tap('连接设置');
-      await ui.tap('登录',{last:true});
+      await ui.capture('login');
+      await ui.tap('连接',{last:true});
     }
     await ui.waitFor('切换规则',60000);
-    await ui.waitFor('花滑编排台');
+    await ui.waitFor('Skating Lab');
     await ui.waitFor('可用单跳');
     await ui.capture('prepare');
     assert((await api('/catalog/jumps')).length>=20);
@@ -151,7 +150,18 @@ try {
     await editRow('02','2A');
     const untimedScreen=await ui.waitFor('2A');
     assert(!untimedScreen.some(n=>['调时间','起跳分布','时间未填'].includes(n.text)));
+    const divider='后半程试算 ×1.1（2/3跳），按住可上下拖动';
+    await ui.waitFor(divider);
+    await ui.find('9.79');
     await ui.capture('untimed-program');
+    await ui.drag(divider,'拖动调整第1跳顺序');
+    await ui.waitFor('后半程试算 ×1.1（1/3跳）');
+    await ui.find('9.23');
+    await awaitRenderedOrder(['3S+2T','2A'],'Moving the divider must preserve the jump order');
+    await ui.capture('divider-moved');
+    await ui.tap('撤销');
+    await ui.waitFor(divider);
+    await ui.find('9.79');
     await ui.tap('保存方案');
     const untimedPlan=await awaitPlan(p=>p.title===testName);
     assert(untimedPlan.body.elements.every(e=>e.plannedStartSeconds==null));
@@ -284,7 +294,7 @@ try {
   });
   await check('reopen saved recovery with lock and historical BV labels',async()=>{
     await ui.tap('准备');
-    await ui.tap('查看已保存方案');
+    await ui.scrollTo('已保存方案');
     await ui.scrollTo(recoveryPlan.title);
     await ui.capture('history');
     await ui.tap(recoveryPlan.title);
@@ -341,8 +351,8 @@ try {
     };
     const connect = async () => {
       await ui.tap('连接服务');
-      await ui.waitFor('登录编排台');
-      await ui.tap('登录',{last:true});
+      await ui.waitFor('连接 Skating Lab 服务');
+      await ui.tap('连接',{last:true});
       await ui.waitFor('切换规则');
       await ui.waitFor(pending);
     };
@@ -397,14 +407,12 @@ try {
       assert.equal(untouched.body.elements[1].plannedStartSeconds,160);
       await ui.tap('档案');
       await ui.tap('退出账号');
-      await ui.waitFor('登录并开始');
-      await ui.waitFor('离线编辑');
-      await ui.tap('离线编辑');
+      await ui.waitFor('连接服务');
+      await ui.waitFor('离线草稿模式');
       await ui.waitFor('可用单跳');
-      await openApp('登录并开始');
-      const welcome=await ui.waitFor('离线编辑');
+      await openApp();
+      const welcome=await ui.waitFor('离线草稿模式');
       assert(!welcome.some(n=>n.text.includes(testName) || n.text.includes('本机预案草稿')));
-      await ui.tap('离线编辑');
       const loggedOut=await ui.waitFor('可用单跳');
       assert(!loggedOut.some(n=>n.text.includes(testName) || n.text.includes('本机预案草稿')));
       await ui.tap('编排');
@@ -436,8 +444,8 @@ try {
     assert.equal(latest.zayak.soloRepFactor,0.8);
     assert.equal(previous.zayak.soloRepFactor,0.7);
     const legacy = structuredClone(latest);
-    assert(legacy.version.endsWith('-rep80-v1'));
-    legacy.version=legacy.version.slice(0,-'-rep80-v1'.length);
+    assert(legacy.version.endsWith('-rep80-v2'));
+    legacy.version=legacy.version.slice(0,-'-rep80-v2'.length);
     legacy.zayak.soloRepFactor=0.7;
     delete legacy.zayak.repetitionByExecution;
     for(const code of Object.keys(legacy.baseValues)) if(code.endsWith('<')) delete legacy.baseValues[code];
@@ -458,12 +466,12 @@ try {
       s.plan=await response.json();
     }
     await ui.tap('连接服务');
-    await ui.waitFor('登录编排台');
-    await ui.tap('登录',{last:true});
+    await ui.waitFor('连接 Skating Lab 服务');
+    await ui.tap('连接',{last:true});
     await ui.waitFor('切换规则');
     for(const s of scenarios) {
       await ui.tap('准备');
-      await ui.tap('查看已保存方案');
+      await ui.scrollTo('已保存方案');
       await ui.scrollTo(s.plan.title);
       await ui.tap(s.plan.title);
       await ui.waitFor('+REP');

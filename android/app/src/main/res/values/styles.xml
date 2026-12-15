@@ -1,12 +1,8 @@
 <resources>
-    <style name="Base.SkatingLab" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="Theme.SkatingLab" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">@drawable/opening</item>
-        <item name="android:windowLightStatusBar">@bool/light_system_bar</item>
-        <item name="android:statusBarColor">@color/opening_paper</item>
-        <item name="android:navigationBarColor">@color/launcher_background</item>
+        <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
     </style>
-    <style name="Theme.SkatingLab" parent="Base.SkatingLab" />
 </resources>

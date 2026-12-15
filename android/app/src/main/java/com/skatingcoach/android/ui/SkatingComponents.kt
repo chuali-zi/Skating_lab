@@ -6,18 +6,8 @@
 package com.skatingcoach.android.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,16 +20,19 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.skatingcoach.android.BuildConfig
 import com.skatingcoach.android.data.*
 
@@ -115,31 +108,45 @@ internal fun IcePillSwitch(
     modifier: Modifier = Modifier,
 ) {
     val ext = SkatingThemeTokens.colors
-    BoxWithConstraints(modifier.fillMaxWidth().selectableGroup()) {
-        val width = maxWidth / options.size
-        val start by animateDpAsState(width * selectedIndex, tween(150), label = "selection")
-        Row(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { index, label ->
-                val selected = index == selectedIndex
-                Box(
-                    Modifier.weight(1f).heightIn(min = 48.dp)
-                        .selectable(selected, role = Role.Tab) { onSelect(index) }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
+    Surface(
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, ext.cardBorder),
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            options.forEachIndexed { idx, label ->
+                val selected = idx == selectedIndex
+                val bg by animateColorAsState(
+                    if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                    label = "pillBg",
+                )
+                val fg by animateColorAsState(
+                    if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    label = "pillFg",
+                )
+                Surface(
+                    onClick = { onSelect(idx) },
+                    modifier = Modifier.weight(1f).fillMaxHeight().semantics { this.selected = selected },
+                    shape = RoundedCornerShape(9.dp),
+                    color = bg,
+                    shadowElevation = if (selected) 1.dp else 0.dp,
                 ) {
-                    Text(
-                        label, style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (selected) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
-        Box(
-            Modifier.align(Alignment.BottomStart).offset { IntOffset(start.roundToPx(), 0) }
-                .width(width).padding(horizontal = 10.dp)
-                .height(3.dp).background(ext.iceAccent, RoundedCornerShape(4.dp)),
-        )
     }
 }
 
@@ -296,22 +303,28 @@ internal fun RuleProfilePickerSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                val actionStyle = if (LocalDensity.current.fontScale > 1.25f) {
+                    MaterialTheme.typography.labelMedium
+                } else MaterialTheme.typography.labelLarge
                 if (onGoToCustomRules != null) {
                     OutlinedButton(
                         onClick = { onDismiss(); onGoToCustomRules() },
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(8.dp),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text("上传自定义规则")
+                        Text("上传自定义规则", style = actionStyle, textAlign = TextAlign.Center)
                     }
                 }
                 Button(
                     onClick = { onSelect(matched); onDismiss() },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(8.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("应用此规则")
+                    Text("应用此规则", style = actionStyle, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -335,7 +348,7 @@ private fun DimensionRow(
                 val active = opt == selected
                 Surface(
                     onClick = { onSelect(opt) },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    modifier = Modifier.weight(1f).height(40.dp),
                     shape = RoundedCornerShape(11.dp),
                     color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else ext.cardBorder),
@@ -358,7 +371,7 @@ private fun DimensionRow(
 /**
  * Tap-to-edit BottomSheet for editing a jump row on Plan / Recovery screen.
  * Keeps the main PPC list ultra-clean (zero inline TextFields) and hides optional
- * music timestamp under a collapsed "起跳时间" toggle.
+ * music timestamp under a collapsed "高级 · 合乐时间点（可选）" toggle.
  */
 @Composable
 internal fun JumpEditBottomSheet(
@@ -657,7 +670,7 @@ internal fun JumpEditBottomSheet(
                             onDismiss()
                         }
                     },
-                    enabled = jumpText.isNotBlank(),
+                    enabled = jumpText.isNotBlank() && (timeText.isBlank() || parsePlanTime(timeText) != null),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
@@ -676,57 +689,53 @@ internal fun ConnectionDialog(
 ) {
     var url by rememberSaveable { mutableStateOf(state.baseUrl) }
     var token by remember { mutableStateOf("") }
-    val localPractice = BuildConfig.DEBUG && url == "http://127.0.0.1:8080" && token.isBlank()
-    var settings by rememberSaveable { mutableStateOf(false) }
-    ModalBottomSheet(
+    AlertDialog(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { SheetGrip() },
-    ) {
-        Column(Modifier.navigationBarsPadding().imePadding()) {
-            Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("连接 Skating Lab 服务", style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "连接后同步 ISU 规则库、精确计分求解、个人档案与资料。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("服务地址") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text(if (BuildConfig.DEBUG) "访问凭据（本机练习可留空）" else "访问凭据") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                if (BuildConfig.DEBUG) {
+                    Text(
+                        "本机练习账号可留空，连接其他服务请填写访问凭据。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConnect(url, token) },
+                enabled = url.isNotBlank() && state.busy == null,
+                shape = RoundedCornerShape(10.dp),
             ) {
-                Text("登录编排台", style = MaterialTheme.typography.headlineLarge)
-                Text("同步保存的节目，核对跳跃分值和补救预案。",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (localPractice) {
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 48.dp)
-                        .clickable { settings = !settings },
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.PersonOutline, null, Modifier.size(21.dp),
-                            tint = SkatingThemeTokens.colors.iceAccent)
-                        Spacer(Modifier.width(8.dp))
-                        Text("本机练习账号", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        Text("连接设置", style = MaterialTheme.typography.labelLarge, color = SkatingThemeTokens.colors.iceAccent)
-                        Icon(if (settings) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp))
-                    }
-                }
-                if (settings || !localPractice) {
-                    OutlinedTextField(
-                        value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth(),
-                        label = { Text("服务地址") }, singleLine = true, shape = RoundedCornerShape(12.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    )
-                    OutlinedTextField(
-                        value = token, onValueChange = { token = it }, modifier = Modifier.fillMaxWidth(),
-                        label = { Text(if (BuildConfig.DEBUG) "访问凭据（练习账号可留空）" else "访问凭据") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true, shape = RoundedCornerShape(12.dp),
-                    )
-                }
+                Text("连接")
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 50.dp)) { Text("取消") }
-                Button(onClick = { onConnect(url, token) },
-                    enabled = url.isNotBlank() && state.busy == null, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
-                    shape = RoundedCornerShape(15.dp)) { Text("登录") }
-            }
-        }
-    }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

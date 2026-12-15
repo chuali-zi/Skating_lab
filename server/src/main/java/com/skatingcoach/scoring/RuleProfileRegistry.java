@@ -54,33 +54,59 @@ public class RuleProfileRegistry {
     ) { }
 
     private final Map<String, BigDecimal> sov202627;
+    private final Map<String, BigDecimal> calls202627;
     private final Map<String, BigDecimal> sov202526;
+    private final Map<String, BigDecimal> calls202526;
     private final List<RuleProfile> profiles;
     private final Map<String, RuleProfile> byId = new LinkedHashMap<>();
     private final Map<String, RuleProfile> byAlias = new HashMap<>();
-    private final Map<String, RuleProfile> previousFreeSkating = new HashMap<>();
+    private final Map<String, Map<String, RuleProfile>> historical = new HashMap<>();
 
     @Autowired
     public RuleProfileRegistry(ExpertCorpus expert) {
-        this(buildSovFromCorpus(expert), expert != null ? expert.revision() : "isu-2026-27");
+        this(expert == null ? Standalone.CORPUS : expert, expert != null ? expert.revision() : "isu-2026-27");
     }
 
     /** Standalone constructor for pure unit tests without loading full Spring context. */
     public RuleProfileRegistry() {
-        this(defaultCleanSov202627(), "isu-2026-27");
+        this(Standalone.CORPUS, "isu-2026-27");
     }
 
-    private RuleProfileRegistry(Map<String, BigDecimal> verified202627, String version202627) {
-        Map<String, BigDecimal> bv2627 = new LinkedHashMap<>(defaultCleanSov202627());
-        if (verified202627 != null) {
-            bv2627.putAll(verified202627);
+    private static final class Standalone {
+        static final ExpertCorpus CORPUS = load();
+        private static ExpertCorpus load() {
+            try {
+                return new ExpertCorpus(new com.fasterxml.jackson.databind.ObjectMapper());
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("Could not load the verified ISU scale", e);
+            }
         }
+    }
+
+    private RuleProfileRegistry(ExpertCorpus expert, String version202627) {
+        Map<String, BigDecimal> bv2627 = new LinkedHashMap<>(defaultCleanSov202627());
+        bv2627.putAll(CorpusData.verifiedJumpBaseValues(expert));
         bv2627.put("1Eu", new BigDecimal("0.00"));
         this.sov202627 = Collections.unmodifiableMap(bv2627);
+        // Keep execution calls out of the planning repertoire. The 160 singles entries
+        // (1 to 4 rotations, excluding Euler) agree across SOV 2707 and 2786.
+        // SeasonRepeatTest independently pins the 2707 table, including both Euler rows.
+        Map<String, BigDecimal> calls = new LinkedHashMap<>(bv2627);
+        expert.verifiedBaseValues().forEach((raw, value) -> {
+            String code = ScoringService.normalizeJumpCode(raw);
+            int rotations = ScoringService.revolutionsOf(code);
+            if (rotations >= 1 && rotations <= 4 && !ScoringService.isEuler(code)) calls.put(code, value);
+        });
+        // "A" is the technical panel's Axel attempt with no value (e.g. 3A+A+SEQ).
+        calls.put("A", BigDecimal.ZERO);
+        this.calls202627 = new ScoringService.VerifiedScale(calls);
 
         Map<String, BigDecimal> bv2526 = new LinkedHashMap<>(this.sov202627);
         bv2526.put("1Eu", new BigDecimal("0.50"));
         this.sov202526 = Collections.unmodifiableMap(bv2526);
+        calls.put("1Eu", bv2526.get("1Eu"));
+        calls.put("1Eu<<", BigDecimal.ZERO);
+        this.calls202526 = new ScoringService.VerifiedScale(calls);
 
         List<RuleProfile> built = new ArrayList<>();
 
@@ -186,13 +212,18 @@ public class RuleProfileRegistry {
         RuleSet prior = new RuleSet(id, version, "ISU " + season + " Singles Rules & SOV",
                 sov, bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(),
                 zayak.previousFreeSkating());
-        previousFreeSkating.put(id, new RuleProfile(id, season, level, discipline, "FS", "自由滑",
+        remember(new RuleProfile(id, season, level, discipline, "FS", "自由滑",
                 displayName, shortLabel, summary + " · 历史 +REP 70%", maxElements, maxGroups, bonusLastElements, BONUS_MULTIPLIER, prior));
 
         boolean current = "2026/27".equals(season);
-        String scoringVersion = current ? version + ZayakPolicy.REP_2026_27_VERSION : "isu-2025-26-comm-2707-rep70-v1";
+        String scoringVersion = current ? version + ZayakPolicy.REP_2026_27_VERSION : "isu-2025-26-comm-2707-rep70-v2";
         String reference = current ? "ISU 2026/27 Rule 612 p.71 & SOV 2786" : "ISU 2025/26 TP Handbook p.21 & SOV 2707";
-        RuleSet ruleSet = new RuleSet(id, scoringVersion, reference, withUnderRotations(sov),
+        String priorVersion = current ? version + "-rep80-v1" : "isu-2025-26-comm-2707-rep70-v1";
+        RuleSet v1 = new RuleSet(id, priorVersion, reference, withUnderRotations(sov),
+                bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(), zayak.previousGroupCalls());
+        remember(new RuleProfile(id, season, level, discipline, "FS", "自由滑", displayName, shortLabel,
+                summary + " · 历史 +REP " + zayak.repPercentage(), maxElements, maxGroups, bonusLastElements, BONUS_MULTIPLIER, v1));
+        RuleSet ruleSet = new RuleSet(id, scoringVersion, reference, current ? calls202627 : calls202526,
                 bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(), zayak);
         RuleProfile profile = new RuleProfile(id, season, level, discipline, "FS", "自由滑",
                 displayName, shortLabel, summary + " · +REP " + zayak.repPercentage(), maxElements, maxGroups,
@@ -210,7 +241,7 @@ public class RuleProfileRegistry {
                 values.put(code + "<", value.multiply(new BigDecimal("0.80")).setScale(2, RoundingMode.UNNECESSARY));
             }
         });
-        return Collections.unmodifiableMap(values);
+        return new ScoringService.VerifiedScale(values);
     }
 
     private RuleProfile spProfile(String id, String season, String level, String discipline,
@@ -231,9 +262,19 @@ public class RuleProfileRegistry {
         );
         BonusRule bonus = new BonusRule(true, BigDecimal.valueOf(80), true, BONUS_MULTIPLIER,
                 SP_JUMP_TYPES, Set.of(), 1, 1, AwardOrder.LAST);
-        RuleSet ruleSet = new RuleSet(id, version, "ISU " + season + " Singles SP Rules & SOV",
+        RuleSet previous = new RuleSet(id, version, "ISU " + season + " Singles SP Rules & SOV",
                 sov, bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(),
                 ZayakPolicy.isuSp(quadAllowed));
+        remember(new RuleProfile(id, season, level, discipline, "SP", "短节目", displayName, shortLabel,
+                summary, 3, 1, 1, BONUS_MULTIPLIER, previous));
+        boolean current = "2026/27".equals(season);
+        var requirements = ShortProgramRequirements.forDivision("青年".equals(level), "女单".equals(discipline),
+                current ? "Lz" : "Lo");
+        String source = current ? "ISU 2026/27 Rule 611 & SOV 2786" : "ISU 2025/26 Rule 611 & SOV 2707";
+        String spVersion = current ? version + "-sp-v2" : "isu-2025-26-comm-2707-sp-v2";
+        RuleSet ruleSet = new RuleSet(id, spVersion, source,
+                current ? calls202627 : calls202526, bonus, BigDecimal.ONE, limits, 2, RoundingMode.HALF_UP, true, List.of(),
+                ZayakPolicy.isuSp(quadAllowed, requirements));
         RuleProfile profile = new RuleProfile(id, season, level, discipline, "SP", "短节目",
                 displayName, shortLabel, summary, 3, 1, 1, BONUS_MULTIPLIER, ruleSet);
         register(profile, aliases);
@@ -248,6 +289,11 @@ public class RuleProfileRegistry {
         for (String alias : aliases) {
             putAlias(alias, profile);
         }
+    }
+
+    private void remember(RuleProfile profile) {
+        historical.computeIfAbsent(profile.id(), ignored -> new HashMap<>())
+                .put(profile.ruleSet().version(), profile);
     }
 
     private void putAlias(String raw, RuleProfile profile) {
@@ -337,9 +383,9 @@ public class RuleProfileRegistry {
     }
 
     private ResolvedRule official(RuleProfile live, RuleSet snapshot) {
-        RuleProfile prior = previousFreeSkating.get(live.id());
-        if (prior != null && snapshot != null && live.id().equals(snapshot.id()) &&
-                prior.ruleSet().version().equals(snapshot.version()) && isCompleteExecutable(snapshot)) {
+        RuleProfile prior = snapshot == null || snapshot.version() == null ? null
+                : historical.getOrDefault(live.id(), Map.of()).get(snapshot.version());
+        if (prior != null && live.id().equals(snapshot.id()) && isCompleteExecutable(snapshot)) {
             // Only a known ID/version pair selects history. Never accept a client-provided
             // percentage, base table or limits as official scoring data.
             return new ResolvedRule(prior, prior.ruleSet(), "HISTORICAL_RULES");
@@ -403,18 +449,16 @@ public class RuleProfileRegistry {
     public static boolean isCompleteExecutable(RuleSet ruleSet) {
         return ruleSet != null
                 && ruleSet.baseValues() != null && !ruleSet.baseValues().isEmpty()
+                && ruleSet.baseValues().values().stream().allMatch(value -> value != null && value.signum() >= 0)
                 && ruleSet.bonus() != null
-                && ruleSet.sequenceMultiplier() != null
-                && ruleSet.scoreScale() != null && ruleSet.roundingMode() != null
+                && (!ruleSet.bonus().enabled() || (ruleSet.bonus().multiplier() != null
+                    && ruleSet.bonus().multiplier().signum() >= 0 && ruleSet.bonus().eligibleTypes() != null
+                    && ruleSet.bonus().awardOrder() != null))
+                && ruleSet.sequenceMultiplier() != null && ruleSet.sequenceMultiplier().signum() >= 0
+                && ruleSet.scoreScale() != null && ruleSet.scoreScale() >= 0 && ruleSet.scoreScale() <= 15
+                && ruleSet.roundingMode() != null
                 && ruleSet.allApplicableRulesRepresented()
                 && (ruleSet.unresolvedClauses() == null || ruleSet.unresolvedClauses().isEmpty());
-    }
-
-    private static Map<String, BigDecimal> buildSovFromCorpus(ExpertCorpus expert) {
-        if (expert == null) return defaultCleanSov202627();
-        Map<String, BigDecimal> map = new LinkedHashMap<>(defaultCleanSov202627());
-        map.putAll(CorpusData.verifiedJumpBaseValues(expert));
-        return map;
     }
 
     public static Map<String, BigDecimal> defaultCleanSov202627() {

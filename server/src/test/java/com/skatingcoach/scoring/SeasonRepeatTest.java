@@ -9,7 +9,11 @@ import com.skatingcoach.api.ScoringController;
 import com.skatingcoach.knowledge.ExpertCorpus;
 import com.skatingcoach.planning.RecoverySolver;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 
 class SeasonRepeatTest {
@@ -66,14 +70,37 @@ class SeasonRepeatTest {
         var table = corpus.verifiedBaseValues();
         for (var profile : live.list()) {
             if (!profile.segment().equals("FS")) continue;
-            var calls = profile.ruleSet().baseValues().entrySet().stream().filter(e -> e.getKey().endsWith("<")).toList();
+            var calls = profile.ruleSet().baseValues().entrySet().stream()
+                    .filter(e -> e.getKey().matches("[34](T|S|Lo|F|Lz|A)<")).toList();
             assertThat(calls).hasSize(12);
             for (var entry : calls) {
                 assertThat(entry.getValue()).as(entry.getKey()).isEqualByComparingTo(table.get(entry.getKey()));
             }
         }
         assertThat(live.sov202627()).doesNotContainKey("3T<");
+        table.forEach((raw, expected) -> {
+            var code = ScoringService.normalizeJumpCode(raw);
+            if (ScoringService.revolutionsOf(code) <= 4) {
+                assertThat(live.defaultProfile().ruleSet().baseValues().get(code)).as(raw).isEqualByComparingTo(expected);
+            }
+        });
         assertThat(live.defaultProfile().ruleSet().version()).isNotEqualTo(corpus.revision());
+    }
+
+    @Test void previousSeasonSinglesValuesRemainPinnedToCommunication2707() throws Exception {
+        // Independently extracted from the 2707 BASE column for 1–4 rotation singles
+        // including q, !, e, <, << and Euler. The PDF uses Cyrillic А in 3A and 3Aq.
+        for (var profile : registry.list()) {
+            if (!profile.season().equals("2025/26")) continue;
+            var table = new TreeMap<>(profile.ruleSet().baseValues());
+            assertThat(table.remove("A")).isEqualByComparingTo("0"); // no-value attempt, not a SOV entry
+            assertThat(table).hasSize(162);
+            var text = new StringBuilder();
+            table.forEach((k, v) -> text.append(k).append('=').append(v.setScale(2).toPlainString()).append('\n'));
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.toString().getBytes(StandardCharsets.UTF_8));
+            assertThat(HexFormat.of().formatHex(digest)).as(profile.id())
+                    .isEqualTo("b5ff20e2f71fac30f415ba10349476dca5139222e00376453a7512ff79f61f62");
+        }
     }
 
     @Test void extraThirdAttemptCannotRemoveEarlierPenaltyAndShortProgramStaysSeparate() {

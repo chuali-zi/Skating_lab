@@ -1,4 +1,56 @@
-# Java 计分模块首版实现
+# Java 跳跃计分与验证
+
+## 2026-12-15 计分、编排和失误预案复核
+
+当前服务端通过 [RuleProfileRegistry](../server/src/main/java/com/skatingcoach/scoring/RuleProfileRegistry.java) 选择两个赛季、16 个男女单组别的规则。下方 11 月的章节记录初版契约。当前内置规则及验证范围以本节和 12 月的版本记录为准。
+
+### 计分依据
+
+- [ISU 2026/27 技术手册](<https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Sports-Rules/Figure-Skating-Rules/Handbooks-Single-%26-Pair-Skating/TP-HandbookSingles-26-27-15-July-2026-1784641784-3364.pdf#page=27>) 和 [2025/26 技术手册](<https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Sports-Rules/Figure-Skating-Rules/Handbooks-Single-%26-Pair-Skating/TP-Handbook-Singles-25-26-FINAL-21-July-2025-1753258145-8689.pdf#page=21>) 是组别要求和动作计数的对照来源。短节目分别检查单独 Axel、另一项规定单跳和两跳连跳。青年组另一项规定单跳在 2025/26 为 Lo，在 2026/27 为 Lz。不同组别允许的周数和组合见 [IsuRuleAuditTest](../server/src/test/java/com/skatingcoach/scoring/IsuRuleAuditTest.java)。
+- 两季自由滑都区分 Euler 后的同足三转和直接迈步接 Axel。手册示例 `3F+Eu+2A` 属于连跳，`3F+Eu+3S+2A+SEQ` 在 2026/27 属于连续跳。2026/27 另起一组触发 Euler 互斥或超过连续跳名额时，按执行顺序处理超额组。没有尝试 Axel 且用满名额时，最后一个跳跃元素计零。
+- 技术标记用于读取分值，判定重复时按跳种和计划周数合并。编排候选只含可主动选择的动作。未被分值表覆盖的标记仍保留为未知。核对 [2707](<https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Governance/Transparency/ISU-Communications/2707-ISU-SOV-SinglesPairs-2025-26-25-05-01-1747377995-9986.pdf#page=2>) 和 [2786](<https://isu-d8g8b4b7ece7aphs.a03.azurefd.net/isudamcontainer/CMS/Corporate-Site/Governance/Transparency/ISU-Communications/2786-SinglesPairs-SOV-Update-260602-1780481099-6311.pdf#page=2>) 的单人滑 BASE 列后，确认系统收录的一至四周 160 个条目一致。2025/26 另有 `1Eu` 及 `1Eu<<` 两项。按代码排序并统一为两位小数后，[SeasonRepeatTest](../server/src/test/java/com/skatingcoach/scoring/SeasonRepeatTest.java) 核验 2707 的 162 项摘要。裁判记录的空跳 Axel `A` 单独按尝试处理，分值为零。
+- 在 80 秒、105 秒、120 秒各自适用的规则下，测试阈值前后各 0.001 秒和恰好达到阈值的情况。完全没有输入时间时可以拖动分界线试算。有实际起跳时间时由时间、窗口和名额决定加成。
+- 两季当前自由滑包分别使用 `-rep80-v2` 和 `-rep70-v2`，短节目使用 `-sp-v2`。已识别的早期完整快照（含第一版 `-rep80-v1`、`-rep70-v1`）使用服务器保存的对应算法，打开时不改写历史方案。
+
+### 独立对照
+
+| 对照 | 验证方式 | 能说明的范围 |
+| --- | --- | --- |
+| 比赛官方分表 | [CanadaProtocolTest](../server/src/test/java/com/skatingcoach/scoring/CanadaProtocolTest.java) 每次构建重放加拿大站女单自由滑的 12 套、72 行。另用[核验脚本](../scripts/verify-official-protocol.ps1)直接提取 20 份 PDF 中的动作，调用打包后的服务 | 16 个规则组、144 套、672 行的 BV、逐套跳跃合计、加成和重复标记均吻合。用合成时间重现表中 `x` 标记，未从视频测量真实起跳时刻 |
+| 小规模完整搜索 | [LayoutAuditTest](../server/src/test/java/com/skatingcoach/planning/LayoutAuditTest.java) 在 4 个可选动作、3 个位置的集合中组合动作范围、固定位置和分界线，独立用整数百分位求出前 3 名分值 | 覆盖 124 种输入，逐一比较候选分值、无解判断和搜索是否结束。大规模结构化搜索有 20,000 节点上限 |
+| 推荐与补救 | 16 组规则各用默认、常用和全部单跳生成候选，检查动作库返回的连跳，再逐一重新计分 | 48 组输入全部有解，120 个候选的动作数量、规则检查和分值均通过。另测 2025/26 前半 1 组、后半 2 组的固定位置约束 |
+| 不完整或矛盾的请求 | 覆盖必用、禁用、位置冲突、缺失分值、过期目标、未来固定位置及已完成前缀 | 找不到符合要求的候选时保留原稿。默认失误动作无法确定时提示手选，已指定失误但时间不齐时保留动作、分差待核算。异步任务也用独立数据库复核 |
+
+结果只覆盖已表达的跳跃 BV 和编排条件。裁判的 GOE、节目内容分 PCS、非跳跃元素、个人疲劳和落冰概率不在本次校验范围内。推荐的稳健、均衡、进取标签描述连跳所在的位置。常规推荐会筛选候选池，结构化搜索返回 `searchComplete=false` 时也没有全局最优保证。
+
+### 20 份原始分表的 HTTP 验证
+
+| 赛事 | 组别 | 分表 | 节目 | 跳跃行 | 其中标记 x |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [2025 总决赛](<https://www.isuresults.com/results/season2526/gpf2025/>) | 成年、青年男女单短节目和自由滑 | 8 | 48 | 240 | 92 |
+| [2026 总决赛](<https://results.isu.org/results/season2627/gpf2026/>) | 成年、青年男女单短节目和自由滑 | 8 | 48 | 216 | 96 |
+| [2026 加拿大站](<https://www.isuresults.com/results/season2627/gpcan2026/>) | 成年男女单短节目和自由滑 | 4 | 48 | 216 | 93 |
+| 合计 | | 20 | 144 | 672 | 281 |
+
+总决赛页面按组别下载 Judges Scores。加拿大站的四份分表还用于核验资料库的 BASE 引用。
+
+| 原始分表 | 节目 | 跳跃行 | 其中标记 x | 可单独查表的单跳 |
+| --- | ---: | ---: | ---: | ---: |
+| [女单自由滑](<https://www.isuresults.com/results/season2627/gpcan2026/FSKWSINGLES-----------FNL-000100--_JudgesDetailsperSkater.pdf>) | 12 | 72 | 35 | 48 |
+| [女单短节目](<https://www.isuresults.com/results/season2627/gpcan2026/FSKWSINGLES-----------QUAL000100--_JudgesDetailsperSkater.pdf>) | 12 | 36 | 12 | 23 |
+| [男单自由滑](<https://www.isuresults.com/results/season2627/gpcan2026/FSKMSINGLES-----------FNL-000100--_JudgesDetailsperSkater.pdf>) | 12 | 72 | 34 | 46 |
+| [男单短节目](<https://www.isuresults.com/results/season2627/gpcan2026/FSKMSINGLES-----------QUAL000100--_JudgesDetailsperSkater.pdf>) | 12 | 36 | 12 | 22 |
+| 合计 | 48 | 216 | 93 | 139 |
+
+核验脚本先校验原件的 SHA-256。逐套按对应组别提交动作，去掉裁判给出的 `*` 和 `+REP`，由引擎重新判定。短节目 `+COMBO` 表示已知连跳漏接，只提交一个已完成跳跃并保留动作类型。技术判定如 `!`、`<`、`q` 直接取自原表。加拿大站另用资料库的 2026/27 成年女单自由滑资料包查询同赛季单人滑通用分值表 2786，核对 139 行可单独查表的单跳及来源页码。这 139 行包含在 该站 216 行内。
+
+用 JDK 17 在 `server` 目录执行 `./mvnw -B verify`，Windows 使用 `mvnw.cmd`。数据库测试使用独立 Docker 容器。可通过 `SKATING_BGE_DIR` 指定本地向量模型。PDF 核验另需 Poppler 的 `pdftotext` 和本机启动的隔离开发服务。将上表原件保存至本地后，按下例逐份执行。
+
+```powershell
+./scripts/verify-official-protocol.ps1 -BaseUrl http://127.0.0.1:8080 -ProtocolFile ./women-fs.pdf
+```
+
+## 2026-11-14 初版记录
 
 2026-11-14。实现位置：[ScoringModels](../server/src/main/java/com/skatingcoach/scoring/ScoringModels.java)、[ScoringService](../server/src/main/java/com/skatingcoach/scoring/ScoringService.java)。产品语义依照 [PRD](PRD.md) 和[架构设计](architecture.md)。
 
