@@ -27,13 +27,21 @@ public final class ConstrainedLayoutSolver {
     }
 
     public record Input(String ruleProfileId, RuleSet ruleSet, SelectionPolicy selection,
-                        Integer slots, Integer secondHalfStartIndex, Conditions conditions) {}
+                        Integer slots, Integer secondHalfStartIndex, Conditions conditions, Preferences preferences) {
+        public Input(String ruleProfileId, RuleSet ruleSet, SelectionPolicy selection,
+                     Integer slots, Integer secondHalfStartIndex, Conditions conditions) {
+            this(ruleProfileId, ruleSet, selection, slots, secondHalfStartIndex, conditions, null);
+        }
+    }
+    /** Exact action groups rated by the skater, not inferred probabilities. */
+    public record Preferences(Set<String> lessStableActions, Set<String> avoidInSecondHalf) {}
+    public record PreferenceFit(int lessStableCount, int avoidedActionInSecondHalfCount) {}
     /** Positions are 1-based; elements describe a solo or full group, never a substring. */
     public record Conditions(Set<String> requiredElements, Set<String> forbiddenElements,
                              Set<String> forbiddenJumpCodes, Map<Integer, String> fixedPositions) {}
     public enum Outcome { FOUND, INPUT_CONFLICT, NO_LEGAL_LAYOUT, SEARCH_BUDGET_EXHAUSTED, RULES_UNRESOLVED }
     public record Issue(String code, String subject) {}
-    public record Candidate(List<Element> elements, Evaluation evaluation) {}
+    public record Candidate(List<Element> elements, Evaluation evaluation, PreferenceFit preferenceFit) {}
     public record Result(Outcome outcome, boolean searchComplete, int visitedNodes,
                          Integer secondHalfStartIndex, List<Issue> issues, List<Candidate> candidates) {}
     private record Option(ElementType type, String key, List<String> jumps, BigDecimal base) {}
@@ -115,10 +123,25 @@ public final class ConstrainedLayoutSolver {
             return issue(Outcome.INPUT_CONFLICT, "NOT_ENOUGH_FREE_POSITIONS", "");
         if (options.isEmpty()) return issue(Outcome.INPUT_CONFLICT, "NO_CONFIRMED_ACTIONS", "");
 
+        var preferences = input.preferences();
+        final Set<String> lessStable, avoidLate;
+        try {
+            if (preferences != null && (size(preferences.lessStableActions()) > MAX_CHOICES
+                    || size(preferences.avoidInSecondHalf()) > MAX_CHOICES))
+                return issue(Outcome.INPUT_CONFLICT, "PREFERENCES_TOO_LARGE", "");
+            lessStable = normalized(preferences == null ? null : preferences.lessStableActions(), false);
+            avoidLate = normalized(preferences == null ? null : preferences.avoidInSecondHalf(), false);
+        } catch (IllegalArgumentException malformed) {
+            return issue(Outcome.INPUT_CONFLICT, "INVALID_PREFERENCE_ACTION", malformed.getMessage());
+        }
+        // Preferences can describe the athlete's full repertoire. They do not unlock actions.
+        lessStable.retainAll(allowed);
+        avoidLate.retainAll(allowed);
+        if (split == slots) avoidLate.clear();
         options.sort(Comparator.comparing((Option o) -> !notPinned.contains(o.key()))
                 .thenComparing(Option::base, Comparator.reverseOrder()).thenComparing(Option::key)
                 .thenComparing(o -> o.type().name()));
-        var worker = new Search(resolved, confirmed, options, locked, slots, split, Math.max(0, Math.min(MAX_NODES, budget)));
+        var worker = new Search(resolved, confirmed, options, locked, slots, split, lessStable, avoidLate, Math.max(0, Math.min(MAX_NODES, budget)));
         worker.visit(new ArrayList<>(), notPinned, options.stream().anyMatch(o -> o.jumps().stream().anyMatch(ScoringService::isAxel)), 0);
         boolean complete = !worker.exhausted;
         Outcome outcome = !worker.best.isEmpty() ? Outcome.FOUND : !complete ? Outcome.SEARCH_BUDGET_EXHAUSTED
@@ -129,21 +152,50 @@ public final class ConstrainedLayoutSolver {
     private final class Search {
         final ResolvedRule resolved;
         final Function<List<Element>, Evaluation> evaluate;
-        final List<Option> options;
+        final List<Option> earlyOptions, lateOptions;
+        final Set<String> lessStable, avoidLate;
+        final Comparator<Candidate> rank;
         final Map<Integer, String> locks;
-        final int slots, budget;
+        final int slots, split, budget;
         final List<Candidate> best = new ArrayList<>();
         boolean exhausted, incompleteScoring;
         int nodes;
 
         Search(ResolvedRule resolved, SelectionPolicy selection, List<Option> options,
-               Map<Integer, String> locks, int slots, int split, int budget) {
+               Map<Integer, String> locks, int slots, int split, Set<String> lessStable, Set<String> avoidLate, int budget) {
             this.resolved = resolved;
             this.evaluate = scoring.layoutEvaluator(resolved.ruleSet(), selection, split);
-            this.options = options;
+            this.split = split;
+            this.lessStable = lessStable;
+            this.avoidLate = avoidLate;
+            this.earlyOptions = ordered(options, Set.of());
+            this.lateOptions = ordered(options, avoidLate);
+            this.rank = Comparator.comparingInt((Candidate c) -> c.preferenceFit() == null ? 0 : c.preferenceFit().lessStableCount())
+                    .thenComparingInt(c -> c.preferenceFit() == null ? 0 : c.preferenceFit().avoidedActionInSecondHalfCount())
+                    .thenComparing(c -> c.evaluation().evaluatedTotal(), Comparator.reverseOrder())
+                    .thenComparing(c -> c.elements().stream().map(e -> e.type().name() + ":" + ScoringService.elementKey(e))
+                            .reduce("", (a, b) -> a + "/" + b));
             this.locks = locks;
             this.slots = slots;
             this.budget = budget;
+        }
+
+        private List<Option> ordered(List<Option> options, Set<String> phaseAvoid) {
+            if (lessStable.isEmpty() && phaseAvoid.isEmpty()) return options;
+            return options.stream().sorted(Comparator
+                    .comparing((Option o) -> lessStable.contains(o.key()))
+                    .thenComparing(o -> phaseAvoid.contains(o.key()))).toList();
+        }
+
+        private PreferenceFit fit(List<Element> rows) {
+            if (lessStable.isEmpty() && avoidLate.isEmpty()) return null;
+            int unstable = 0, late = 0;
+            for (int i = 0; i < rows.size(); i++) {
+                var action = ScoringService.elementKey(rows.get(i));
+                if (lessStable.contains(action)) unstable++;
+                if (i >= split && avoidLate.contains(action)) late++;
+            }
+            return new PreferenceFit(unstable, late);
         }
 
         void visit(List<Element> rows, Set<String> missing, boolean repertoireHasAxel, int groupCount) {
@@ -162,12 +214,10 @@ public final class ConstrainedLayoutSolver {
                     incompleteScoring = true;
                     return;
                 }
-                if (best.size() == MAX_RESULT && eval.evaluatedTotal().compareTo(best.get(MAX_RESULT-1).evaluation().evaluatedTotal()) < 0)
-                    return;
-                best.add(new Candidate(List.copyOf(rows), eval));
-                best.sort(Comparator.comparing((Candidate c) -> c.evaluation().evaluatedTotal(), Comparator.reverseOrder())
-                        .thenComparing(c -> c.elements().stream().map(e -> e.type().name() + ":" + ScoringService.elementKey(e))
-                                                        .reduce("", (a, b) -> a + "/" + b)));
+                var candidate = new Candidate(List.copyOf(rows), eval, fit(rows));
+                if (best.size() == MAX_RESULT && rank.compare(candidate, best.get(MAX_RESULT - 1)) >= 0) return;
+                best.add(candidate);
+                best.sort(rank);
                 if (best.size() > MAX_RESULT) best.remove(MAX_RESULT);
                 return;
             }
@@ -178,7 +228,7 @@ public final class ConstrainedLayoutSolver {
             // First try actions not already in the prefix; cap only monotonic, proven violations.
             Set<String> taken = new HashSet<>();
             for (var row : rows) taken.add(ScoringService.elementKey(row));
-            for (int pass = 0; pass < 2; pass++) for (var option : options) {
+            for (int pass = 0; pass < 2; pass++) for (var option : size >= split ? lateOptions : earlyOptions) {
                 if (taken.contains(option.key()) != (pass == 1)) continue;
                 if (lock != null && !lock.equals(option.key())) continue;
                 if (needsAxelAtLast && option.jumps().stream().noneMatch(ScoringService::isAxel)) continue;

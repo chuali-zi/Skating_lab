@@ -83,6 +83,20 @@ try {
       assert(rescore.ok);
       assert.equal((await rescore.json()).evaluatedTotal,candidate.evaluation.evaluatedTotal);
     }
+    // This preference must affect selection before a BV-only top-three cut.
+    const pinnedOnly={...request,conditions:{fixedPositions:{1:'2A'}}};
+    const baseline=await post('/scoring/solve-layout',pinnedOnly);
+    assert(baseline.ok);
+    const bvOnly=(await baseline.json()).candidates;
+    assert.equal(bvOnly.length,3);
+    const preferred=await post('/scoring/solve-layout',{...pinnedOnly,
+      preferences:{lessStableActions:[],avoidInSecondHalf:['2A','3S','3S+2T']}});
+    assert(preferred.ok);
+    const fit=(await preferred.json()).candidates[0];
+    assert.deepEqual(fit.elements.map(e=>e.jumps.join('+')),['2A','2Lo','2Lo']);
+    assert.equal(fit.preferenceFit.avoidedActionInSecondHalfCount,0);
+    assert(fit.evaluation.evaluatedTotal<bvOnly[0].evaluation.evaluatedTotal);
+    assert(!bvOnly.some(c=>c.elements.map(e=>e.jumps.join('+')).join('/')==='2A/2Lo/2Lo'));
     const rejected=await post('/scoring/solve-layout',{...request,
       conditions:{...request.conditions,requiredElements:['4T']}});
     assert(rejected.ok);

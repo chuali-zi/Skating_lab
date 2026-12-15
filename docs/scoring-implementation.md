@@ -1,5 +1,20 @@
 # Java 跳跃计分与验证
 
+## 按选手定性偏好排序（试用接口）
+
+`POST /api/v1/scoring/solve-layout` 可选填 `preferences`：
+
+```json
+{"preferences":{"lessStableActions":["3F+3T"],"avoidInSecondHalf":["3Lz","3S+2T"]}}
+```
+
+按完整动作匹配；给单跳设偏好不会连带标记含它的连跳。必用、禁用和固定跳位不受偏好改变。
+合法候选先比较较不稳定动作次数，再比较后半程不宜做的动作次数，最后比较基础分。
+后半程沿用 `secondHalfStartIndex` 的分段，可以明确指定，不需要输入秒数。
+候选的 `preferenceFit` 给出两项计数，不是成功率；未标记不等于已证实稳定。
+没有生效的偏好时仍按原 BV 排序。偏好在保留前三套之前生效；
+如果 `searchComplete` 为 false，结果仅是已搜索候选中的推荐，不保证全局最优。
+
 ## 2026-12-15 计分、编排和失误预案复核
 
 当前服务端通过 [RuleProfileRegistry](../server/src/main/java/com/skatingcoach/scoring/RuleProfileRegistry.java) 选择两个赛季、16 个男女单组别的规则。下方 11 月的章节记录初版契约。当前内置规则及验证范围以本节和 12 月的版本记录为准。

@@ -79,6 +79,43 @@ class ConstrainedLayoutSolverTest {
         });
     }
 
+    @Test void lateFatigueCanSurfaceLowerBvBeforeTheCutWithoutMovingThePin() {
+        var hard = new Conditions(null, null, null, Map.of(1, "2A"));
+        var bv = solver.solve(input(CHOICES, hard));
+        assertThat(bv.candidates()).hasSize(3).allSatisfy(c -> {
+            assertThat(c.preferenceFit()).isNull();
+            assertThat(c.elements().subList(1, 3)).anyMatch(e -> !ScoringService.elementKey(e).equals("2Lo"));
+        });
+        var prefs = new Preferences(Set.of(), Set.of("2a", "3s", "3s+2t"));
+        var preferred = solver.solve(new Input(PROFILE, null, CHOICES, 3, 1, hard, prefs));
+        assertThat(preferred.outcome()).isEqualTo(Outcome.FOUND);
+        assertThat(preferred.searchComplete()).isTrue();
+        assertThat(preferred.candidates()).allSatisfy(c -> {
+            assertThat(c.elements()).extracting(ScoringService::elementKey).startsWith("2A");
+            assertThat(c.evaluation().hasViolations()).isFalse();
+        });
+        var best = preferred.candidates().get(0);
+        assertThat(best.elements()).extracting(ScoringService::elementKey).containsExactly("2A", "2Lo", "2Lo");
+        assertThat(best.preferenceFit()).isEqualTo(new PreferenceFit(0, 0));
+        assertThat(best.evaluation().evaluatedTotal()).isLessThan(bv.candidates().get(0).evaluation().evaluatedTotal());
+        assertThat(bv.candidates()).noneMatch(c -> c.elements().equals(best.elements()));
+        assertThat(solver.solve(new Input(PROFILE, null, CHOICES, 3, 1, hard,
+                new Preferences(Set.of(), Set.of())))).isEqualTo(bv);
+    }
+
+    @Test void aStabilityPreferenceNeverOverridesRequiredOrExactGroupMatching() {
+        var hard = new Conditions(Set.of("3S+2T"), null, null, Map.of(1, "2A"));
+        var preferred = solver.solve(new Input(PROFILE, null, CHOICES, 3, 1, hard,
+                new Preferences(Set.of("3S", "2Lo"), Set.of())));
+        assertThat(preferred.candidates()).isNotEmpty();
+        var best = preferred.candidates().get(0);
+        assertThat(best.elements()).extracting(ScoringService::elementKey).startsWith("2A").contains("3S+2T");
+        assertThat(best.preferenceFit().lessStableCount()).isZero();
+        var malformed = solver.solve(new Input(PROFILE, null, CHOICES, 3, 1, hard,
+                new Preferences(Set.of("not-a-jump"), null)));
+        assertThat(malformed.issues()).containsExactly(new Issue("INVALID_PREFERENCE_ACTION", "not-a-jump"));
+    }
+
     @Test void equalsIndependentExhaustiveOracleAndIsStableAcrossInputOrder() {
         var singles = List.of("2A", "3S", "2Lo");
         var selection = new SelectionPolicy(new LinkedHashSet<>(singles), Set.of(), Set.of(), Set.of());
