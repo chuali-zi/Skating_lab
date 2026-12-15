@@ -116,6 +116,23 @@ class ConstrainedLayoutSolverTest {
         assertThat(malformed.issues()).containsExactly(new Issue("INVALID_PREFERENCE_ACTION", "not-a-jump"));
     }
 
+    @Test void prunesOnlyDominatedPreferencePrefixesAndKeepsExhaustiveTopThree() {
+        var choices = new SelectionPolicy(Set.of("3Lz", "3F", "3Lo", "3S", "3T", "2A", "2Lz", "2Lo", "2S"),
+                Set.of(), Set.of(), Set.of());
+        var hard = new Conditions(null, null, null, Map.of(1, "2A"));
+        var prefs = new Preferences(Set.of("3Lz", "3F", "3Lo", "3S", "3T", "2Lz"), Set.of("2A"));
+        var request = new Input(PROFILE, null, choices, 5, 2, hard, prefs);
+        var reference = solver.solve(request, MAX_NODES, false);
+        var pruned = solver.solve(request);
+        assertThat(reference.searchComplete()).isTrue();
+        assertThat(pruned.searchComplete()).isTrue();
+        assertThat(pruned.candidates()).hasSize(3).isEqualTo(reference.candidates());
+        assertThat(pruned.visitedNodes()).isLessThan(reference.visitedNodes() / 2);
+        assertThat(pruned.candidates()).allSatisfy(c -> assertThat(ScoringService.elementKey(c.elements().get(0))).isEqualTo("2A"));
+        var noPreference = new Input(PROFILE, null, choices, 5, 2, hard);
+        assertThat(solver.solve(noPreference)).isEqualTo(solver.solve(noPreference, MAX_NODES, false));
+    }
+
     @Test void equalsIndependentExhaustiveOracleAndIsStableAcrossInputOrder() {
         var singles = List.of("2A", "3S", "2Lo");
         var selection = new SelectionPolicy(new LinkedHashSet<>(singles), Set.of(), Set.of(), Set.of());

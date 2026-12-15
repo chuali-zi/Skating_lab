@@ -51,6 +51,11 @@ public final class ConstrainedLayoutSolver {
     }
 
     Result solve(Input input, int budget) {
+        return solve(input, budget, true);
+    }
+
+    // Exhaustive reference mode keeps the same ordering and budget for regression checks.
+    Result solve(Input input, int budget, boolean prunePreferencePrefixes) {
         if (input == null || input.selection() == null) return issue(Outcome.INPUT_CONFLICT, "SELECTION_REQUIRED", "");
         var snapshot = input.ruleSet();
         String profileId = input.ruleProfileId();
@@ -141,8 +146,8 @@ public final class ConstrainedLayoutSolver {
         options.sort(Comparator.comparing((Option o) -> !notPinned.contains(o.key()))
                 .thenComparing(Option::base, Comparator.reverseOrder()).thenComparing(Option::key)
                 .thenComparing(o -> o.type().name()));
-        var worker = new Search(resolved, confirmed, options, locked, slots, split, lessStable, avoidLate, Math.max(0, Math.min(MAX_NODES, budget)));
-        worker.visit(new ArrayList<>(), notPinned, options.stream().anyMatch(o -> o.jumps().stream().anyMatch(ScoringService::isAxel)), 0);
+        var worker = new Search(resolved, confirmed, options, locked, slots, split, lessStable, avoidLate, Math.max(0, Math.min(MAX_NODES, budget)), prunePreferencePrefixes);
+        worker.visit(new ArrayList<>(), notPinned, options.stream().anyMatch(o -> o.jumps().stream().anyMatch(ScoringService::isAxel)), 0, 0, 0);
         boolean complete = !worker.exhausted;
         Outcome outcome = !worker.best.isEmpty() ? Outcome.FOUND : !complete ? Outcome.SEARCH_BUDGET_EXHAUSTED
                 : worker.incompleteScoring ? Outcome.RULES_UNRESOLVED : Outcome.NO_LEGAL_LAYOUT;
@@ -158,11 +163,12 @@ public final class ConstrainedLayoutSolver {
         final Map<Integer, String> locks;
         final int slots, split, budget;
         final List<Candidate> best = new ArrayList<>();
+        final boolean prunePreferencePrefixes;
         boolean exhausted, incompleteScoring;
         int nodes;
 
         Search(ResolvedRule resolved, SelectionPolicy selection, List<Option> options,
-               Map<Integer, String> locks, int slots, int split, Set<String> lessStable, Set<String> avoidLate, int budget) {
+               Map<Integer, String> locks, int slots, int split, Set<String> lessStable, Set<String> avoidLate, int budget, boolean prunePreferencePrefixes) {
             this.resolved = resolved;
             this.evaluate = scoring.layoutEvaluator(resolved.ruleSet(), selection, split);
             this.split = split;
@@ -178,6 +184,7 @@ public final class ConstrainedLayoutSolver {
             this.locks = locks;
             this.slots = slots;
             this.budget = budget;
+            this.prunePreferencePrefixes = prunePreferencePrefixes;
         }
 
         private List<Option> ordered(List<Option> options, Set<String> phaseAvoid) {
@@ -187,18 +194,18 @@ public final class ConstrainedLayoutSolver {
                     .thenComparing(o -> phaseAvoid.contains(o.key()))).toList();
         }
 
-        private PreferenceFit fit(List<Element> rows) {
-            if (lessStable.isEmpty() && avoidLate.isEmpty()) return null;
-            int unstable = 0, late = 0;
-            for (int i = 0; i < rows.size(); i++) {
-                var action = ScoringService.elementKey(rows.get(i));
-                if (lessStable.contains(action)) unstable++;
-                if (i >= split && avoidLate.contains(action)) late++;
-            }
-            return new PreferenceFit(unstable, late);
+        private boolean cannotImprovePreferenceRank(int unstable, int late) {
+            if (!prunePreferencePrefixes || best.size() < MAX_RESULT) return false;
+            var worst = best.get(MAX_RESULT - 1).preferenceFit();
+            // Prefix penalties can only increase. Keep equal prefixes: BV and the
+            // deterministic tie-break may still beat the current third candidate.
+            return worst != null && (unstable > worst.lessStableCount()
+                    || (unstable == worst.lessStableCount() && late > worst.avoidedActionInSecondHalfCount()));
         }
 
-        void visit(List<Element> rows, Set<String> missing, boolean repertoireHasAxel, int groupCount) {
+        void visit(List<Element> rows, Set<String> missing, boolean repertoireHasAxel,
+                   int groupCount, int unstable, int late) {
+            if (cannotImprovePreferenceRank(unstable, late)) return;
             if (exhausted) return;
             if (nodes >= budget) { exhausted = true; return; }
             nodes++;
@@ -214,7 +221,8 @@ public final class ConstrainedLayoutSolver {
                     incompleteScoring = true;
                     return;
                 }
-                var candidate = new Candidate(List.copyOf(rows), eval, fit(rows));
+                var fit = lessStable.isEmpty() && avoidLate.isEmpty() ? null : new PreferenceFit(unstable, late);
+                var candidate = new Candidate(List.copyOf(rows), eval, fit);
                 if (best.size() == MAX_RESULT && rank.compare(candidate, best.get(MAX_RESULT - 1)) >= 0) return;
                 best.add(candidate);
                 best.sort(rank);
@@ -237,7 +245,9 @@ public final class ConstrainedLayoutSolver {
                         || (!zayak.quadAllowed() && option.jumps().stream().anyMatch(j -> ScoringService.revolutionsOf(j) >= 4)))) continue;
                 rows.add(new Element("e" + next, option.type(), option.jumps()));
                 boolean met = missing.remove(option.key());
-                visit(rows, missing, repertoireHasAxel, nextGroupCount);
+                visit(rows, missing, repertoireHasAxel, nextGroupCount,
+                      unstable + (lessStable.contains(option.key()) ? 1 : 0),
+                      late + (size >= split && avoidLate.contains(option.key()) ? 1 : 0));
                 if (met) missing.add(option.key());
                 rows.remove(size);
                 if (exhausted) return;
