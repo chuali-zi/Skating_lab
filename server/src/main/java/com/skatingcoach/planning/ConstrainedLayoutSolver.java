@@ -171,6 +171,7 @@ public final class ConstrainedLayoutSolver {
         final Comparator<Candidate> rank;
         final Map<Integer, String> locks;
         final int slots, split, budget;
+        final int[] fixedUnstableRemaining, fixedLateRemaining;
         final List<Candidate> best = new ArrayList<>();
         final boolean prunePreferencePrefixes;
         boolean exhausted, incompleteScoring;
@@ -191,6 +192,15 @@ public final class ConstrainedLayoutSolver {
                     .thenComparing(c -> c.elements().stream().map(e -> e.type().name() + ":" + ScoringService.elementKey(e))
                             .reduce("", (a, b) -> a + "/" + b));
             this.locks = locks;
+            this.fixedUnstableRemaining = new int[slots + 1];
+            this.fixedLateRemaining = new int[slots + 1];
+            for (int i = slots - 1; i >= 0; i--) {
+                String fixed = locks.get(i + 1);
+                fixedUnstableRemaining[i] = fixedUnstableRemaining[i + 1]
+                        + (fixed != null && lessStable.contains(fixed) ? 1 : 0);
+                fixedLateRemaining[i] = fixedLateRemaining[i + 1]
+                        + (fixed != null && i >= split && avoidLate.contains(fixed) ? 1 : 0);
+            }
             this.slots = slots;
             this.budget = budget;
             this.prunePreferencePrefixes = prunePreferencePrefixes;
@@ -217,18 +227,20 @@ public final class ConstrainedLayoutSolver {
                     new PreferenceDetails(List.copyOf(unstable), List.copyOf(late)));
         }
 
-        private boolean cannotImprovePreferenceRank(int unstable, int late) {
+        private boolean cannotImprovePreferenceRank(int depth, int unstable, int late) {
             if (!prunePreferencePrefixes || best.size() < MAX_RESULT) return false;
             var worst = best.get(MAX_RESULT - 1).preferenceFit();
-            // Prefix penalties can only increase. Keep equal prefixes: BV and the
-            // deterministic tie-break may still beat the current third candidate.
-            return worst != null && (unstable > worst.lessStableCount()
-                    || (unstable == worst.lessStableCount() && late > worst.avoidedActionInSecondHalfCount()));
+            // Every completion must pay the remaining fixed-position penalties.
+            // Equal bounds still compete on BV and the deterministic tie-break.
+            int minUnstable = unstable + fixedUnstableRemaining[depth];
+            int minLate = late + fixedLateRemaining[depth];
+            return worst != null && (minUnstable > worst.lessStableCount()
+                    || (minUnstable == worst.lessStableCount() && minLate > worst.avoidedActionInSecondHalfCount()));
         }
 
         void visit(List<Element> rows, Set<String> missing, boolean repertoireHasAxel,
                    int groupCount, int unstable, int late) {
-            if (cannotImprovePreferenceRank(unstable, late)) return;
+            if (cannotImprovePreferenceRank(rows.size(), unstable, late)) return;
             if (exhausted) return;
             if (nodes >= budget) { exhausted = true; return; }
             nodes++;

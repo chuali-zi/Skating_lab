@@ -150,6 +150,27 @@ class ConstrainedLayoutSolverTest {
         assertThat(solver.solve(noPreference)).isEqualTo(solver.solve(noPreference, MAX_NODES, false));
     }
 
+    @Test void accountsForUpcomingLockedPenaltiesWithoutChangingExhaustiveWinners() {
+        var choices = new SelectionPolicy(Set.of("3Lz", "3F", "3Lo", "3S", "3T", "2A", "2Lz", "2Lo", "2S"),
+                Set.of(), Set.of(), Set.of());
+        var hard = new Conditions(null, null, null, Map.of(1, "2A", 5, "3Lz"));
+        var prefs = new Preferences(Set.of("3Lz", "3F", "3Lo"), Set.of("2A", "3Lz", "3S"));
+        var input = new Input(PROFILE, null, choices, 5, 2, hard, prefs);
+        var exhaustive = solver.solve(input, MAX_NODES, false);
+        var optimized = solver.solve(input);
+        assertThat(exhaustive.searchComplete()).isTrue();
+        assertThat(optimized.searchComplete()).isTrue();
+        assertThat(optimized.candidates()).hasSize(3).isEqualTo(exhaustive.candidates());
+        assertThat(optimized.visitedNodes()).isLessThan(exhaustive.visitedNodes() / 2);
+        var fixedMatch = new PreferenceMatch(5, "3Lz");
+        assertThat(optimized.candidates()).allSatisfy(c -> {
+            assertThat(ScoringService.elementKey(c.elements().get(0))).isEqualTo("2A");
+            assertThat(c.preferenceFit()).isEqualTo(new PreferenceFit(1, 1));
+            assertThat(c.preferenceDetails()).isEqualTo(
+                    new PreferenceDetails(List.of(fixedMatch), List.of(fixedMatch)));
+        });
+    }
+
     @Test void equalsIndependentExhaustiveOracleAndIsStableAcrossInputOrder() {
         var singles = List.of("2A", "3S", "2Lo");
         var selection = new SelectionPolicy(new LinkedHashSet<>(singles), Set.of(), Set.of(), Set.of());
