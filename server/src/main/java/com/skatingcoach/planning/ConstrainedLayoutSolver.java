@@ -41,7 +41,16 @@ public final class ConstrainedLayoutSolver {
                              Set<String> forbiddenJumpCodes, Map<Integer, String> fixedPositions) {}
     public enum Outcome { FOUND, INPUT_CONFLICT, NO_LEGAL_LAYOUT, SEARCH_BUDGET_EXHAUSTED, RULES_UNRESOLVED }
     public record Issue(String code, String subject) {}
-    public record Candidate(List<Element> elements, Evaluation evaluation, PreferenceFit preferenceFit) {}
+    public record PreferenceMatch(int position, String action) {}
+    public record PreferenceDetails(List<PreferenceMatch> lessStableActions,
+                                    List<PreferenceMatch> avoidedActionsInSecondHalf) {}
+    public record Candidate(List<Element> elements, Evaluation evaluation, PreferenceFit preferenceFit,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            PreferenceDetails preferenceDetails) {
+        public Candidate(List<Element> elements, Evaluation evaluation, PreferenceFit preferenceFit) {
+            this(elements, evaluation, preferenceFit, null);
+        }
+    }
     public record Result(Outcome outcome, boolean searchComplete, int visitedNodes,
                          Integer secondHalfStartIndex, List<Issue> issues, List<Candidate> candidates) {}
     private record Option(ElementType type, String key, List<String> jumps, BigDecimal base) {}
@@ -151,7 +160,7 @@ public final class ConstrainedLayoutSolver {
         boolean complete = !worker.exhausted;
         Outcome outcome = !worker.best.isEmpty() ? Outcome.FOUND : !complete ? Outcome.SEARCH_BUDGET_EXHAUSTED
                 : worker.incompleteScoring ? Outcome.RULES_UNRESOLVED : Outcome.NO_LEGAL_LAYOUT;
-        return new Result(outcome, complete, worker.nodes, split, List.of(), List.copyOf(worker.best));
+        return new Result(outcome, complete, worker.nodes, split, List.of(), worker.best.stream().map(worker::explainPreferences).toList());
     }
 
     private final class Search {
@@ -192,6 +201,20 @@ public final class ConstrainedLayoutSolver {
             return options.stream().sorted(Comparator
                     .comparing((Option o) -> lessStable.contains(o.key()))
                     .thenComparing(o -> phaseAvoid.contains(o.key()))).toList();
+        }
+
+        // Only explain the retained layouts, not the thousands of rejected candidates.
+        private Candidate explainPreferences(Candidate candidate) {
+            if (candidate.preferenceFit() == null) return candidate;
+            var unstable = new ArrayList<PreferenceMatch>();
+            var late = new ArrayList<PreferenceMatch>();
+            for (int i = 0; i < candidate.elements().size(); i++) {
+                var action = ScoringService.elementKey(candidate.elements().get(i));
+                if (lessStable.contains(action)) unstable.add(new PreferenceMatch(i + 1, action));
+                if (i >= split && avoidLate.contains(action)) late.add(new PreferenceMatch(i + 1, action));
+            }
+            return new Candidate(candidate.elements(), candidate.evaluation(), candidate.preferenceFit(),
+                    new PreferenceDetails(List.copyOf(unstable), List.copyOf(late)));
         }
 
         private boolean cannotImprovePreferenceRank(int unstable, int late) {

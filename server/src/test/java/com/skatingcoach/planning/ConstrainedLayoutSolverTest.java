@@ -116,6 +116,23 @@ class ConstrainedLayoutSolverTest {
         assertThat(malformed.issues()).containsExactly(new Issue("INVALID_PREFERENCE_ACTION", "not-a-jump"));
     }
 
+    @Test void explainsTheExactPositionsAndActionsWithoutInventingTimes() {
+        var hard = new Conditions(null, null, null, Map.of(1, "2A", 2, "3S+2T", 3, "2Lo"));
+        var result = solver.solve(new Input(PROFILE, null, CHOICES, 3, 1, hard,
+                new Preferences(Set.of("3s+2t", "3s"), Set.of("2a", "3s+2t"))));
+        assertThat(result.outcome()).isEqualTo(Outcome.FOUND);
+        var candidate = result.candidates().get(0);
+        var match = new PreferenceMatch(2, "3S+2T");
+        assertThat(candidate.preferenceDetails()).isEqualTo(new PreferenceDetails(List.of(match), List.of(match)));
+        assertThat(candidate.preferenceFit()).isEqualTo(new PreferenceFit(1, 1));
+        assertThat(candidate.elements()).allMatch(e -> e.plannedStartSeconds() == null);
+        assertThat(solver.solve(input(CHOICES, hard)).candidates().get(0).preferenceDetails()).isNull();
+        var soloOnly = solver.solve(new Input(PROFILE, null, CHOICES, 3, 1, hard,
+                new Preferences(Set.of("3S"), Set.of("2A"))));
+        assertThat(soloOnly.candidates().get(0).preferenceDetails())
+                .isEqualTo(new PreferenceDetails(List.of(), List.of()));
+    }
+
     @Test void prunesOnlyDominatedPreferencePrefixesAndKeepsExhaustiveTopThree() {
         var choices = new SelectionPolicy(Set.of("3Lz", "3F", "3Lo", "3S", "3T", "2A", "2Lz", "2Lo", "2S"),
                 Set.of(), Set.of(), Set.of());

@@ -97,6 +97,17 @@ try {
     assert.equal(fit.preferenceFit.avoidedActionInSecondHalfCount,0);
     assert(fit.evaluation.evaluatedTotal<bvOnly[0].evaluation.evaluatedTotal);
     assert(!bvOnly.some(c=>c.elements.map(e=>e.jumps.join('+')).join('/')==='2A/2Lo/2Lo'));
+    assert(!Object.hasOwn(bvOnly[0],'preferenceDetails'));
+    const explained=await post('/scoring/solve-layout',{...request,
+      conditions:{fixedPositions:{1:'2A',2:'3S+2T',3:'2Lo'}},
+      preferences:{lessStableActions:['3S','3S+2T'],avoidInSecondHalf:['2A','3S+2T']}});
+    assert(explained.ok);
+    const explainedCandidate=(await explained.json()).candidates[0];
+    assert.deepEqual(explainedCandidate.preferenceDetails,{
+      lessStableActions:[{position:2,action:'3S+2T'}],
+      avoidedActionsInSecondHalf:[{position:2,action:'3S+2T'}],
+    });
+    assert(explainedCandidate.elements.every(e=>e.plannedStartSeconds==null));
     const rejected=await post('/scoring/solve-layout',{...request,
       conditions:{...request.conditions,requiredElements:['4T']}});
     assert(rejected.ok);
