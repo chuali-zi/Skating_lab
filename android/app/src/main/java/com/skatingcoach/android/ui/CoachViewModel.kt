@@ -286,7 +286,11 @@ internal data class PendingRecoveryMerge(
     val source: PlanView,
     val refreshed: PlanBody,
     val result: RecoveryMergePreview,
-)
+    val trial: RecoveryEvaluation?,
+) {
+    val canApply: Boolean get() = result.canApply &&
+        trial?.allowsMergedDraft(original.completedPrefix.size) == true
+}
 
 class CoachViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("local_draft", 0)
@@ -1030,6 +1034,18 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         return SelectionEditor.planSelection(d)
     }
 
+    private fun evaluationPayload(planBody: PlanBody, profile: RuleProfile, recovery: Boolean) =
+        buildJsonObject {
+            val split = planBody.secondHalfStartIndex
+                ?: ProgramReorderHelper.effectiveSplitIndex(planBody.elements.size, null, profile.bonusLastElements)
+            put(if (recovery) "proposedElements" else "elements", json.encodeToJsonElement(planBody.elements))
+            if (recovery) put("completedPrefix", json.encodeToJsonElement(planBody.completedPrefix))
+            put("ruleProfileId", profile.id)
+            put("secondHalfStartIndex", split)
+            put("ruleSet", planBody.ruleSet ?: profile.ruleSet ?: JsonNull)
+            put("selection", planBody.selection?.let { json.encodeToJsonElement(it) } ?: JsonNull)
+        }
+
     fun evaluate(recovery: Boolean = false) {
         val client = api ?: return
         val version = localEditVersion
@@ -1042,20 +1058,10 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         }
         fun validResult() = api === client && version == localEditVersion && evaluationRequests.isLatest(recovery, ticket)
         val profile = snapshot.profileForBody(planBody)
-        val split = planBody.secondHalfStartIndex
-            ?: ProgramReorderHelper.effectiveSplitIndex(planBody.elements.size, null, profile.bonusLastElements)
         mutableState.update { if (recovery) it.copy(evaluatingRecovery = true) else it.copy(evaluatingMain = true) }
         viewModelScope.launch {
             try {
-                val sel = planBody.selection
-                val payload = buildJsonObject {
-                    put(if (recovery) "proposedElements" else "elements", json.encodeToJsonElement(planBody.elements))
-                    if (recovery) put("completedPrefix", json.encodeToJsonElement(planBody.completedPrefix))
-                    put("ruleProfileId", profile.id)
-                    put("secondHalfStartIndex", split)
-                    put("ruleSet", planBody.ruleSet ?: profile.ruleSet ?: JsonNull)
-                    put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
-                }
+                val payload = evaluationPayload(planBody, profile, recovery)
                 val result = if (recovery) {
                     client.post<RecoveryEvaluation>("/api/v1/scoring/recovery", payload).evaluation
                 } else {
@@ -1464,6 +1470,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissRecoveryMerge() { pendingRecoveryMerge.value = null }
 
     internal fun previewRecoveryUpdate() = operation("正在核对预案与最新主编排") {
+        pendingRecoveryMerge.value = null
         val client = requireApi()
         val snapshot = state.value
         val manual = snapshot.recoveryBody ?: error("请先打开要核对的预案。")
@@ -1509,13 +1516,23 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val result = previewRecoveryMerge(base, manual, refreshed,
             solved.scenario?.elementId == key.failureElementId && refreshed.recoveryMergeBase != null &&
                 key.failurePlannedKey != null && solved.scenario?.plannedElementKey == key.failurePlannedKey)
-        pendingRecoveryMerge.value = PendingRecoveryMerge(version, manual, snapshot.recoverySaved, source, refreshed, result)
+        // A conflict-free field merge is not necessarily a legal program as a whole.
+        val trial = if (result.canApply) {
+            val proposed = refreshed.copy(elements = result.elements, secondHalfStartIndex = result.secondHalfStartIndex)
+            client.post<RecoveryEvaluation>("/api/v1/scoring/recovery",
+                evaluationPayload(proposed, snapshot.profileForBody(proposed), recovery = true))
+        } else null
+        check(api === client && version == localEditVersion && state.value.recoveryBody == manual &&
+            state.value.recoverySaved == snapshot.recoverySaved && state.value.draft.planId == sourceId) {
+            "方案在核对期间有修改，请重新预览。"
+        }
+        pendingRecoveryMerge.value = PendingRecoveryMerge(version, manual, snapshot.recoverySaved, source, refreshed, result, trial)
     }
 
     internal fun applyRecoveryUpdate() = operation("正在确认预案来源") {
         val ticket = pendingRecoveryMerge.value ?: return@operation
         val client = requireApi()
-        check(ticket.result.canApply) { "存在待核对的改动，旧预案未被修改。" }
+        check(ticket.canApply) { "存在待核对的改动，旧预案未被修改。" }
         val sourceId = ticket.source.id
         val latestSource = client.get<PlanView>("/api/v1/plans/$sourceId")
         val prior = ticket.originalSaved

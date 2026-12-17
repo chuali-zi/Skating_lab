@@ -347,6 +347,7 @@ try {
     await ui.tap('失误预案');
     await ui.tap('预览与最新主编排合并');
     await ui.waitFor('预案合并预览');
+    await ui.waitFor('合并试算：');
     await ui.tap('生成新预案');
     await ui.waitFor('已生成待保存的新预案');
     await ui.tap('保存预案');

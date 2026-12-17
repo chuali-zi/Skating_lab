@@ -1,6 +1,9 @@
 package com.skatingcoach.android
 
+import com.skatingcoach.android.data.Evaluation
+import com.skatingcoach.android.data.RecoveryEvaluation
 import com.skatingcoach.android.data.PlanBody
+import com.skatingcoach.android.ui.allowsMergedDraft
 import com.skatingcoach.android.data.PlanElement
 import com.skatingcoach.android.data.RecoveryMergeBase
 import com.skatingcoach.android.ui.generatedRecoveryBody
@@ -33,6 +36,17 @@ class RecoveryMergeTest {
         assertTrue(preview.canApply)
         assertEquals(listOf(a, bManual.copy(plannedStartSeconds = 105.0), c.copy(jumps = listOf("2S"))), preview.elements)
         assertEquals(3L, manual.sourcePlanRevision!!)
+    }
+
+    @Test fun disjointEditsStillNeedWholeProgramTrialBeforeGeneratingADraft() {
+        assertTrue(previewRecoveryMerge(base, manual, refreshed, true).canApply)
+        val result = RecoveryEvaluation(true, 1, Evaluation(scoreComplete = true, checksComplete = true))
+        assertTrue(result.allowsMergedDraft(1))
+        assertFalse(result.copy(prefixPreserved = false).allowsMergedDraft(1))
+        assertFalse(result.copy(frozenElementCount = 0).allowsMergedDraft(1))
+        assertFalse(result.copy(evaluation = result.evaluation.copy(hasViolations = true)).allowsMergedDraft(1))
+        // Missing scoring evidence is displayed as unresolved, never as a numeric score.
+        assertTrue(result.copy(evaluation = Evaluation()).allowsMergedDraft(1))
     }
 
     @Test fun differentChangesToSameFieldPreserveManualAndNameRow() {

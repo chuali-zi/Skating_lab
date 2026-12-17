@@ -60,8 +60,10 @@ internal fun PlanScreen(
     val haptic = LocalHapticFeedback.current
     val recovery = state.recoveryMode
     val recoveryMerge by vm.recoveryMerge.collectAsState()
-    if (recovery) recoveryMerge?.let { RecoveryMergeDialog(it, vm::dismissRecoveryMerge, vm::applyRecoveryUpdate) }
     val profile = if (recovery) state.recoveryBody?.let(state::profileForBody) ?: state.activeRuleProfile else state.activeRuleProfile
+    if (recovery) recoveryMerge?.let {
+        RecoveryMergeDialog(it, profile, vm::dismissRecoveryMerge, vm::applyRecoveryUpdate)
+    }
     val bonusLast = profile.bonusLastElements.coerceAtLeast(0)
     val bonusMult = profile.bonusMultiplier
 
@@ -749,7 +751,12 @@ private fun MainTelemetryBar(
 }
 
 @Composable
-private fun RecoveryMergeDialog(current: PendingRecoveryMerge, dismiss: () -> Unit, apply: () -> Unit) {
+private fun RecoveryMergeDialog(
+    current: PendingRecoveryMerge,
+    profile: RuleProfile,
+    dismiss: () -> Unit,
+    apply: () -> Unit,
+) {
     val original = current.original
     val base = original.generatedRecoveryBody()
     val preview = current.result
@@ -774,7 +781,24 @@ private fun RecoveryMergeDialog(current: PendingRecoveryMerge, dismiss: () -> Un
                         Text("第 ${index} 跳：${rowText(original.elements.firstOrNull { it.id == row.id })} → ${rowText(row)}")
                     }
                     if (preview.secondHalfStartIndex != original.secondHalfStartIndex) Text("后半试排分界将随新版更新。")
-                    Text("继续会生成新的待保存预案，不覆盖旧版。")
+                    val trial = current.trial
+                    val score = trial?.evaluation
+                    if (current.canApply) {
+                        val total = score?.takeIf { it.scoreComplete && it.checksComplete }?.evaluatedTotal
+                        Text(total?.let { "合并试算：${profile.formatBv(it)} BV" }
+                            ?: "合并试算：部分规则或分值尚待核实。")
+                        Text("继续会生成新的待保存预案，不覆盖旧版。")
+                    } else {
+                        Text("合并后的动作未通过试算，旧预案未被修改。")
+                        if (trial != null && (!trial.prefixPreserved ||
+                                trial.frozenElementCount != original.completedPrefix.size)) {
+                            Text("已完成动作无法保持一致。")
+                        }
+                        score?.checks.orEmpty().filter { it.status == "VIOLATED" }.forEach { check ->
+                            val index = preview.elements.indexOfFirst { it.id == check.elementId }
+                            Text(if (index < 0) check.message else "第 ${index + 1} 跳：${check.message}")
+                        }
+                    }
                 } else {
                     Text("发现冲突，旧预案未被修改。")
                     preview.conflicts.forEach { conflict ->
@@ -801,10 +825,10 @@ private fun RecoveryMergeDialog(current: PendingRecoveryMerge, dismiss: () -> Un
             }
         },
         confirmButton = {
-            if (preview.canApply) TextButton(onClick = apply) { Text("生成新预案") }
+            if (current.canApply) TextButton(onClick = apply) { Text("生成新预案") }
             else TextButton(onClick = dismiss) { Text("保留旧预案") }
         },
-        dismissButton = { if (preview.canApply) TextButton(onClick = dismiss) { Text("取消") } },
+        dismissButton = { if (current.canApply) TextButton(onClick = dismiss) { Text("取消") } },
     )
 }
 

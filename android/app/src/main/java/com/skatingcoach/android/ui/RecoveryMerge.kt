@@ -2,6 +2,7 @@ package com.skatingcoach.android.ui
 
 import com.skatingcoach.android.data.PlanBody
 import com.skatingcoach.android.data.PlanElement
+import com.skatingcoach.android.data.RecoveryEvaluation
 import com.skatingcoach.android.data.RecoveryMergeBase
 import com.skatingcoach.android.data.SolvedRecovery
 
@@ -19,6 +20,9 @@ internal data class RecoveryMergePreview(
 ) {
     val canApply: Boolean get() = conflicts.isEmpty()
 }
+
+internal fun RecoveryEvaluation.allowsMergedDraft(expectedFrozenCount: Int): Boolean =
+    prefixPreserved && frozenElementCount == expectedFrozenCount && !evaluation.hasViolations
 
 /**
  * B is the actual solver output before the user's edits, not the original main plan.
