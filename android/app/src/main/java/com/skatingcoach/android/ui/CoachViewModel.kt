@@ -287,6 +287,7 @@ internal data class PendingRecoveryMerge(
     val refreshed: PlanBody,
     val result: RecoveryMergePreview,
     val trial: RecoveryEvaluation?,
+    val beforeTrial: RecoveryEvaluation?,
 ) {
     val canApply: Boolean get() = result.canApply &&
         trial?.allowsMergedDraft(original.completedPrefix.size) == true
@@ -1517,16 +1518,26 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             solved.scenario?.elementId == key.failureElementId && refreshed.recoveryMergeBase != null &&
                 key.failurePlannedKey != null && solved.scenario?.plannedElementKey == key.failurePlannedKey)
         // A conflict-free field merge is not necessarily a legal program as a whole.
+        val proposed = refreshed.copy(elements = result.elements, secondHalfStartIndex = result.secondHalfStartIndex)
+        val profile = snapshot.profileForBody(proposed)
         val trial = if (result.canApply) {
-            val proposed = refreshed.copy(elements = result.elements, secondHalfStartIndex = result.secondHalfStartIndex)
-            client.post<RecoveryEvaluation>("/api/v1/scoring/recovery",
-                evaluationPayload(proposed, snapshot.profileForBody(proposed), recovery = true))
+            client.post<RecoveryEvaluation>("/api/v1/scoring/recovery", evaluationPayload(proposed, profile, recovery = true))
+        } else null
+        val beforeTrial = if (trial?.verifiedMergeBv(manual.completedPrefix.size) != null) {
+            if (manual.elements == proposed.elements && manual.secondHalfStartIndex == proposed.secondHalfStartIndex) trial
+            else try {
+                client.post<RecoveryEvaluation>("/api/v1/scoring/recovery", evaluationPayload(manual, profile, recovery = true))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                // A failed reference trial must not present a delta or block a verified new draft.
+                null
+            }
         } else null
         check(api === client && version == localEditVersion && state.value.recoveryBody == manual &&
             state.value.recoverySaved == snapshot.recoverySaved && state.value.draft.planId == sourceId) {
             "方案在核对期间有修改，请重新预览。"
         }
-        pendingRecoveryMerge.value = PendingRecoveryMerge(version, manual, snapshot.recoverySaved, source, refreshed, result, trial)
+        pendingRecoveryMerge.value = PendingRecoveryMerge(version, manual, snapshot.recoverySaved, source, refreshed, result, trial, beforeTrial)
     }
 
     internal fun applyRecoveryUpdate() = operation("正在确认预案来源") {

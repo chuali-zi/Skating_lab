@@ -24,6 +24,24 @@ internal data class RecoveryMergePreview(
 internal fun RecoveryEvaluation.allowsMergedDraft(expectedFrozenCount: Int): Boolean =
     prefixPreserved && frozenElementCount == expectedFrozenCount && !evaluation.hasViolations
 
+internal fun RecoveryEvaluation.verifiedMergeBv(frozenCount: Int): Double? =
+    evaluation.evaluatedTotal?.takeIf {
+        it.isFinite() && allowsMergedDraft(frozenCount) && evaluation.scoreComplete && evaluation.checksComplete
+    }
+
+internal fun comparableMergeDelta(before: RecoveryEvaluation?, after: RecoveryEvaluation?, frozenCount: Int): Double? {
+    if (before == null || after == null) return null
+    val oldBv = before.verifiedMergeBv(frozenCount) ?: return null
+    val newBv = after.verifiedMergeBv(frozenCount) ?: return null
+    val old = before.evaluation
+    val new = after.evaluation
+    if (old.ruleSetId.isNullOrBlank() || old.ruleSetId != new.ruleSetId ||
+        old.ruleVersion.isNullOrBlank() || old.ruleVersion != new.ruleVersion ||
+        old.scoreMode.isNullOrBlank() || old.scoreMode != new.scoreMode
+    ) return null
+    return (newBv - oldBv).takeIf(Double::isFinite)
+}
+
 /**
  * B is the actual solver output before the user's edits, not the original main plan.
  * Caller supplies whether the new solve used the same explicit failure identity and mode.

@@ -784,9 +784,22 @@ private fun RecoveryMergeDialog(
                     val trial = current.trial
                     val score = trial?.evaluation
                     if (current.canApply) {
-                        val total = score?.takeIf { it.scoreComplete && it.checksComplete }?.evaluatedTotal
+                        val frozen = original.completedPrefix.size
+                        val total = trial?.verifiedMergeBv(frozen)
                         Text(total?.let { "合并试算：${profile.formatBv(it)} BV" }
                             ?: "合并试算：部分规则或分值尚待核实。")
+                        val delta = comparableMergeDelta(current.beforeTrial, trial, frozen)
+                        val before = current.beforeTrial?.verifiedMergeBv(frozen)
+                        if (delta != null && before != null) {
+                            Text("合并前：${profile.formatBv(before)} BV")
+                            val magnitude = profile.formatBv(kotlin.math.abs(delta))
+                            val sign = when {
+                                magnitude == profile.formatBv(0.0) -> ""
+                                delta > 0 -> "+"
+                                else -> "−"
+                            }
+                            Text("合并前后分差：$sign$magnitude BV")
+                        } else Text("合并前后分差：暂无可比较的完整分值。")
                         Text("继续会生成新的待保存预案，不覆盖旧版。")
                     } else {
                         Text("合并后的动作未通过试算，旧预案未被修改。")

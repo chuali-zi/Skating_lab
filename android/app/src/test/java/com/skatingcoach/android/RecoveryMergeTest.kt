@@ -4,6 +4,7 @@ import com.skatingcoach.android.data.Evaluation
 import com.skatingcoach.android.data.RecoveryEvaluation
 import com.skatingcoach.android.data.PlanBody
 import com.skatingcoach.android.ui.allowsMergedDraft
+import com.skatingcoach.android.ui.comparableMergeDelta
 import com.skatingcoach.android.data.PlanElement
 import com.skatingcoach.android.data.RecoveryMergeBase
 import com.skatingcoach.android.ui.generatedRecoveryBody
@@ -47,6 +48,23 @@ class RecoveryMergeTest {
         assertFalse(result.copy(evaluation = result.evaluation.copy(hasViolations = true)).allowsMergedDraft(1))
         // Missing scoring evidence is displayed as unresolved, never as a numeric score.
         assertTrue(result.copy(evaluation = Evaluation()).allowsMergedDraft(1))
+    }
+
+    @Test fun reportsOnlyLikeForLikeDeltasFromVerifiedTrials() {
+        val scoring = Evaluation(ruleSetId = "isu", ruleVersion = "2026", evaluatedTotal = 9.23,
+            scoreComplete = true, checksComplete = true, scoreMode = "RULE_PROFILE")
+        val before = RecoveryEvaluation(true, 1, scoring)
+        val after = before.copy(evaluation = scoring.copy(evaluatedTotal = 9.73))
+        assertEquals(0.5, comparableMergeDelta(before, after, 1)!!, 1e-9)
+        assertEquals(-0.5, comparableMergeDelta(after, before, 1)!!, 1e-9)
+        assertEquals(0.0, comparableMergeDelta(after, after, 1)!!, 1e-9)
+        assertEquals(null, comparableMergeDelta(null, after, 1))
+        assertEquals(null, comparableMergeDelta(before, after, 2))
+        for (unusable in listOf(scoring.copy(checksComplete = false), scoring.copy(scoreComplete = false),
+            scoring.copy(evaluatedTotal = null), scoring.copy(hasViolations = true),
+            scoring.copy(ruleVersion = "2025"), scoring.copy(scoreMode = "CUSTOM"))) {
+            assertEquals(null, comparableMergeDelta(before, after.copy(evaluation = unusable), 1))
+        }
     }
 
     @Test fun differentChangesToSameFieldPreserveManualAndNameRow() {
