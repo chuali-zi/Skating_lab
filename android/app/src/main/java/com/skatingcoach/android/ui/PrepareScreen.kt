@@ -89,10 +89,9 @@ internal fun PrepareScreen(
             // Keep the draft accessible on first launch, including before connecting.
             if (!state.connected) {
                 item(key = "offline-banner") {
-                    SkatingCard(
+                    BaikalGlassCard(
                         containerColor = ext.iceAccentSoft,
                         borderColor = ext.iceAccent.copy(alpha = 0.28f),
-                        cornerRadius = 14.dp,
                     ) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),

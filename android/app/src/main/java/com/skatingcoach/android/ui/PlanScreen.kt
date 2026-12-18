@@ -649,8 +649,7 @@ private fun MainTelemetryBar(
         ?: activeCandidate?.zayakSummary?.takeIf { it.isNotBlank() }
         ?: if (rows.isEmpty()) "点击下方添跳，或从「准备」生成编排" else "${rows.size} 组跳跃 · 后半计分以开始时间为准"
 
-    SkatingCard(
-        cornerRadius = 14.dp,
+    BaikalGlassCard(
         containerColor = MaterialTheme.colorScheme.surface,
         borderColor = if (violationsCount > 0) ext.rose.copy(alpha = 0.4f) else ext.cardBorder,
     ) {

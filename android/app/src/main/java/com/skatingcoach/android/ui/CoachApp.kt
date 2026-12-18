@@ -279,6 +279,9 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
             }
 
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                if (state.destination == Destination.PREPARE || state.destination == Destination.PLAN) {
+                    BaikalWorkspaceBackdrop()
+                }
                 Box(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
                     when (state.destination) {
                         Destination.PREPARE -> PrepareScreen(
