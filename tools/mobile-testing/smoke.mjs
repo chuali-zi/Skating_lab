@@ -8,7 +8,7 @@ const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
 const testName = 'MCP-'+Date.now();
 const report = { startedAt: new Date().toISOString(), testName, checks: [] };
-let token, mainPlan, recoveryPlan, mergedPlan;
+let token, mainPlan, recoveryPlan, mergedPlan, preservedManual;
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function api(endpoint) {
   const response = await fetch(apiBase+endpoint,{headers:{Authorization:'Bearer '+token}});
@@ -390,6 +390,7 @@ try {
     assert.equal(stillSaved.revision,conflictingManual.revision);
     assert.equal(stillSaved.body.elements[1].plannedStartSeconds,155);
     mergedPlan = merged;
+    preservedManual = conflictingManual;
     await ui.capture('recovery-merged');
   });
   await check('offline recovery survives process death, logout and exact save acknowledgement',async()=>{
@@ -485,7 +486,9 @@ try {
     for (const field of ['completedPrefix','recoveryBaseline','recoveryMergeBase','sourcePlanId','sourcePlanRevision','secondHalfStartIndex']) {
       assert.deepEqual(synced.body[field],mergedPlan.body[field],field);
     }
-    assert.equal((await api('/plans/'+recoveryPlan.id)).body.elements[1].plannedStartSeconds,150);
+    const original = await api('/plans/'+preservedManual.id);
+    assert.equal(original.revision,preservedManual.revision);
+    assert.deepEqual(actionRows(original),actionRows(preservedManual));
     const saved = await ui.waitFor('保存预案');
     assert(!saved.some(n=>n.text.includes('本机预案草稿')),'Acknowledged pending draft must be removed');
     await ui.capture('recovery-synced');
