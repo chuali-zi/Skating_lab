@@ -489,8 +489,16 @@ try {
     const original = await api('/plans/'+preservedManual.id);
     assert.equal(original.revision,preservedManual.revision);
     assert.deepEqual(actionRows(original),actionRows(preservedManual));
-    const saved = await ui.waitFor('保存预案');
-    assert(!saved.some(n=>n.text.includes('本机预案草稿')),'Acknowledged pending draft must be removed');
+    // Only this acknowledged draft goes away. The local variant used to resolve the
+    // earlier conflict is a different draft and must not be discarded as a side effect.
+    const otherDraft = '本机预案草稿 · 1 份';
+    const saved = await ui.waitFor(otherDraft);
+    assert(!saved.some(n=>n.text===pending),'The acknowledged draft must no longer be active');
+    await ui.tap(otherDraft);
+    const kept = await ui.waitFor('2:35 → 2:30');
+    assert.equal(kept.filter(n=>n.text==='继续编辑').length,1);
+    assert(!kept.some(n=>n.text.includes('2:40 → 2:42')),'The acknowledged local changes must not remain in the picker');
+    await ui.tap('关闭');
     await ui.capture('recovery-synced');
     await openApp();
     const clean=await ui.waitFor('可用单跳');
