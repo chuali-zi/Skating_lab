@@ -833,6 +833,15 @@ private fun RecoveryMergeDialog(
                                 style = MaterialTheme.typography.bodySmall)
                         }
                     }
+                    val rowConflictsOnly = preview.conflicts.all {
+                        it.issue in setOf(RecoveryMergeIssue.JUMP_CONTENT, RecoveryMergeIssue.START_TIME)
+                    }
+                    if (rowConflictsOnly) {
+                        Text(
+                            "要继续合并，先让两边该项一致，或把一边改回原解；保存后重新预览。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
         },

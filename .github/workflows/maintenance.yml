@@ -159,6 +159,8 @@ jobs:
             tmp/ci-device/jump-clock.png
             tmp/ci-device/jump-clock.json
             tmp/ci-device/recovery-reopened.png
+            tmp/ci-device/recovery-merge-conflict.png
+            tmp/ci-device/recovery-merge-preview.png
             tmp/ci-device/recovery-merged.png
             tmp/ci-device/recovery-offline-reopened.png
             tmp/ci-device/recovery-offline-picker.png
