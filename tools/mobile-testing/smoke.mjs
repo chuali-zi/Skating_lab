@@ -352,7 +352,7 @@ try {
     await ui.waitFor('第 2 跳：双方都修改了时间');
     await ui.waitFor('手改 2A+2T · 155.0 秒');
     await ui.waitFor('新解 2A · 160.0 秒');
-    await ui.waitFor('保存后重新预览。');
+    await ui.waitFor('直接重新预览，不用保存旧案。');
     assert(!(await ui.read()).some(n=>n.text==='生成新预案'));
     await ui.capture('recovery-merge-conflict');
     await ui.tap('保留旧预案');
@@ -361,9 +361,18 @@ try {
     assert.deepEqual(actionRows(untouched),actionRows(conflictingManual));
     assert.deepEqual(untouched.body.completedPrefix,oldPrefix);
     await editRow('02','2A+2T',150);
-    await ui.tap('保存预案');
-    const manual = await awaitPlan(p=>p.id===recoveryPlan.id && p.revision>conflictingManual.revision);
-    assert.equal(manual.body.elements[1].plannedStartSeconds,150);
+    // Stale saved recoveries may be edited locally for merge, not overwritten.
+    const staged = await ui.waitFor('2:30');
+    const saveLabel = staged.find(n=>n.text==='保存预案');
+    assert(saveLabel,'The save control should remain visible');
+    const {x,y} = saveLabel.coordinates;
+    assert(staged.some(n=>{
+      const c = n.coordinates;
+      return n.clickable && !n.enabled && x >= c.x && x < c.x+c.width && y >= c.y && y < c.y+c.height;
+    }),'A stale saved recovery cannot be overwritten before a new merge');
+    const stillConflicting = await api('/plans/'+conflictingManual.id);
+    assert.equal(stillConflicting.revision,conflictingManual.revision);
+    assert.deepEqual(actionRows(stillConflicting),actionRows(conflictingManual));
     await ui.tap('预览与最新主编排合并');
     await ui.waitFor('预案合并预览');
     await ui.waitFor('合并试算：');
@@ -372,14 +381,14 @@ try {
     await ui.tap('生成新预案');
     await ui.waitFor('已生成待保存的新预案');
     await ui.tap('保存预案');
-    const merged = await awaitPlan(p=>p.kind==='RECOVERY' && p.id!==manual.id && p.body.sourcePlanRevision===mainPlan.revision);
+    const merged = await awaitPlan(p=>p.kind==='RECOVERY' && p.id!==conflictingManual.id && p.body.sourcePlanRevision===mainPlan.revision);
     assert.deepEqual(merged.body.completedPrefix,oldPrefix);
     assert.deepEqual(merged.body.elements[1].jumps,['2A','2T']);
     assert.equal(merged.body.elements[1].plannedStartSeconds,160);
     assert.equal(merged.body.elements[1].id,oldRows[1].id);
-    const stillSaved = await api('/plans/'+manual.id);
-    assert.equal(stillSaved.revision,manual.revision);
-    assert.equal(stillSaved.body.elements[1].plannedStartSeconds,150);
+    const stillSaved = await api('/plans/'+conflictingManual.id);
+    assert.equal(stillSaved.revision,conflictingManual.revision);
+    assert.equal(stillSaved.body.elements[1].plannedStartSeconds,155);
     mergedPlan = merged;
     await ui.capture('recovery-merged');
   });

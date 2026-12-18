@@ -838,7 +838,7 @@ private fun RecoveryMergeDialog(
                     }
                     if (rowConflictsOnly) {
                         Text(
-                            "要继续合并，先让两边该项一致，或把一边改回原解；保存后重新预览。",
+                            "可在当前预案里把冲突项改回原解，直接重新预览，不用保存旧案。若改的是主编排，先保存主编排。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
