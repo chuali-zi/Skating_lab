@@ -23,15 +23,24 @@ jobs:
           sudo apt-get install -y ffmpeg
           ffmpeg -version
           ffprobe -version
-      - working-directory: server
+      - name: Test Maven bootstrap and cache safety
+        run: bash scripts/ci-prepare-maven.test.sh
+      - name: Restore pinned Maven ZIP cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/skating-maven-zip
+          key: skating-maven-zip-${{ runner.os }}-${{ hashFiles('server/.mvn/wrapper/maven-wrapper.properties') }}
+      - name: Prepare checksum-verified Maven
+        id: maven
         run: |
-          # Retry only the pinned wrapper download, not failed tests.
-          for attempt in 1 2 3; do
-            if bash mvnw --version; then break; fi
-            if [[ "$attempt" == 3 ]]; then exit 1; fi
-            sleep "$((attempt * 15))"
-          done
-          bash mvnw --batch-mode verify
+          maven_bin="$(bash scripts/ci-prepare-maven.sh "$HOME/.cache/skating-maven-zip" "$RUNNER_TEMP/skating-maven")"
+          "$maven_bin" --version
+          printf 'bin=%s\n' "$maven_bin" >> "$GITHUB_OUTPUT"
+      - name: Verify server
+        working-directory: server
+        env:
+          MAVEN_BIN: ${{ steps.maven.outputs.bin }}
+        run: '"$MAVEN_BIN" --batch-mode verify'
       - name: Package the tested server for the emulator
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
         working-directory: server/target
