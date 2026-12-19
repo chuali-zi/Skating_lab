@@ -501,8 +501,19 @@ try {
     await ui.tap('关闭');
     await ui.capture('recovery-synced');
     await openApp();
-    const clean=await ui.waitFor('可用单跳');
-    assert(!clean.some(n=>n.text.includes('本机预案草稿')));
+    // This is the same account/source. Cold start intentionally reopens its
+    // remaining draft, not the prepare screen and not the acknowledged draft.
+    const restarted = await ui.waitFor(pending);
+    assert(restarted.some(n=>n.text==='2:30' || n.label.includes('2:30')),
+        'Cold start must reopen the unrelated local draft');
+    assert(!restarted.some(n=>n.text==='2:42'),
+        'The acknowledged 162-second draft must not be restored');
+    await ui.tap(pending);
+    const afterRestart = await ui.waitFor('2:35 → 2:30');
+    assert.equal(afterRestart.filter(n=>n.text==='继续编辑').length,1);
+    assert(!afterRestart.some(n=>n.text.includes('2:40 → 2:42')),
+        'The acknowledged draft must stay cleared after process death');
+    await ui.tap('关闭');
   });
   await check('open both seasons and replay historical solo repetition without mutating the stored plan',async()=>{
     const profiles = (await api('/rule-profiles')).items;
