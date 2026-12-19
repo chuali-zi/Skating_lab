@@ -3,6 +3,8 @@
 set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux ]] || { echo "This harness requires a disposable Linux Actions runner"; exit 2; }
 cd "$(dirname "$0")/.."
+source scripts/ci-android-window-focus.sh
+bash scripts/ci-android-window-focus.test.sh
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 apk="${1:?Pass the downloaded debug APK path}"
 [[ -f "$apk" ]]
@@ -86,22 +88,34 @@ adb -s "$ADB_SERIAL" shell input keyevent 82
 adb -s "$ADB_SERIAL" shell wm size 1080x2400
 adb -s "$ADB_SERIAL" shell wm density 420
 adb -s "$ADB_SERIAL" shell settings put system font_scale 1.0
-# Boot completed can precede the first usable Quickstep window. Wait for the launcher
-# after the display changes, before opening the app. Never dismiss an ANR dialog.
+# Home can be running but not have a focused window yet after reconfiguration.
+# Use WindowManager here: UiAutomator dump also requires an idle accessibility
+# tree and can time out during launcher animations even when Home has focus.
 timeout 45s adb -s "$ADB_SERIAL" shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME
 launcher="$(adb -s "$ADB_SERIAL" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | tail -n1 | cut -d/ -f1)"
 [[ "$launcher" =~ ^[a-zA-Z0-9_.]+$ ]]
 home_ready=false
-for attempt in {1..6}; do
-  home_dump="/data/local/tmp/skating-home-$attempt.xml"
-  if timeout 15s adb -s "$ADB_SERIAL" shell uiautomator dump "$home_dump" >/dev/null &&
-     timeout 5s adb -s "$ADB_SERIAL" shell cat "$home_dump" | grep -F "package=\"$launcher\"" >/dev/null; then
-    home_ready=true
-    break
+focused_count=0
+deadline=$(( SECONDS + 90 ))
+while (( SECONDS < deadline )); do
+  kill -0 "$emulator_pid"
+  if windows="$(timeout 5s adb -s "$ADB_SERIAL" shell dumpsys window 2>/dev/null)" &&
+     android_window_has_focus "$launcher" "$windows"; then
+    focused_count=$(( focused_count + 1 ))
+    if (( focused_count >= 2 )); then
+      home_ready=true
+      break
+    fi
+  else
+    focused_count=0
   fi
-  sleep 1
+  sleep 2
 done
-[[ "$home_ready" == true ]] || { echo "Emulator launcher not ready before app startup"; exit 1; }
+if [[ "$home_ready" != true ]]; then
+  echo "Emulator launcher did not acquire stable focus before app startup (expected $launcher)"
+  grep -E 'mCurrentFocus=|mFocusedApp=' <<< "$windows" | tail -n 8 || true
+  exit 1
+fi
 adb -s "$ADB_SERIAL" reverse tcp:8080 tcp:8080
 adb -s "$ADB_SERIAL" install -r "$apk"
 adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android/.MainActivity
