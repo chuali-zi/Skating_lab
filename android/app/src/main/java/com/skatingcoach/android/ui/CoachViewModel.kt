@@ -832,7 +832,13 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 mutableState.update { it.copy(error = "关联主编排当前不可用，请同步方案列表后重试。") }
                 return
             }
-            openPlan(source)
+            // Viewing a sibling recovery is not a request to reload its main program.
+            // Keep unsaved edits and their undo state; the source checks still block unsafe saves.
+            if (state.value.draft.planId != source.id) {
+                openPlan(source)
+            } else {
+                mutableState.update { it.clearRecovery() }
+            }
             state.value.localRecoveries.firstOrNull { it.saved?.id == plan.id }?.let {
                 resumeLocalRecovery(it.id)
                 return

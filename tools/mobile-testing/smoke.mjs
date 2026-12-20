@@ -624,6 +624,23 @@ try {
     await ui.waitFor('2. 2A');
     await ui.capture('recovery-continuation-reopened');
     await ui.tap('关闭');
+
+    // Opening either saved recovery from the same program must not reload
+    // the server snapshot over an unsaved local main edit.
+    await ui.tap('主编排');
+    await ui.scrollTo('03');
+    await editRow('03','2F');
+    await awaitRenderedOrder(['3Lz+2T','2A+2T','2F'],'Unsaved main edit is present before visiting history');
+    await open(first.title);
+    await ui.waitFor('主编排存在未保存的动作或规则修改');
+    await ui.waitFor('已完成 1 项 · 查看情景记录');
+    await open(second.title);
+    await ui.waitFor('主编排存在未保存的动作或规则修改');
+    await ui.waitFor('已完成 2 项 · 查看情景记录');
+    await ui.tap('主编排');
+    await awaitRenderedOrder(['3Lz+2T','2A+2T','2F'],'Both history opens must preserve the local main edit');
+    assert.deepEqual(await api('/plans/'+source.id),source,'History browsing must not save the local draft to the server');
+    await ui.capture('recovery-history-kept-main-draft');
   });
 
 } catch(error) { console.error(error.stack); process.exitCode=1; }
