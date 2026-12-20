@@ -121,13 +121,14 @@ adb -s "$ADB_SERIAL" install -r "$apk"
 adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android/.MainActivity
 printf 'Commit: %s\nDevice: API 36, x86_64, isolated emulator\nAPK SHA256: %s\nBackend: fresh PostgreSQL, dev profile, no configured cloud model\n' "$GITHUB_SHA" "$(sha256sum "$apk" | cut -d ' ' -f 1)" >"$MOBILE_ARTIFACT_DIR/environment.txt"
 node --test tools/mobile-testing/native-ui.test.mjs
-timeout 20m npm run test:plan --prefix tools/mobile-testing
-# Keep all nine native flows and require both new authenticated backend checks.
+timeout 26m npm run test:plan --prefix tools/mobile-testing
+# Keep all ten native flows including continuation and both authenticated backend checks.
 jq -e '
   (.checks | map(.name)) as $names
-  | ($names | length) == 11 and ($names | unique | length) == 11
+  | ($names | length) == 12 and ($names | unique | length) == 12
     and ($names | index("solve a fixed layout and reproduce its BV without model or public lookup") != null)
     and ($names | index("preview a saved program edit without overwriting it and reject stale drafts") != null)
+    and ($names | index("record a second missed combination without changing the first recovery or the next takeoff") != null)
     and all(.checks[]; .status == "passed")
 ' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
-printf '### Android emulator acceptance\nNine native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
+printf '### Android emulator acceptance\nTen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"

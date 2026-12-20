@@ -1445,6 +1445,14 @@ private fun RecoveryScenarioSheet(
                     }
                 }
 
+                if (mode == "MISSED_COMBO" && connected) {
+                    Text(
+                        "只尝试给后续单跳接上连跳，不更换起跳动作。没有合规接法就保留原动作。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 if (mode == "CUSTOM" || !connected) {
                     OutlinedTextField(
                         value = customActual,

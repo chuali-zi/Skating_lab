@@ -8,7 +8,7 @@ const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
 const testName = 'MCP-'+Date.now();
 const report = { startedAt: new Date().toISOString(), testName, checks: [] };
-let token, mainPlan, recoveryPlan, mergedPlan, preservedManual;
+let token, mainPlan, recoveryPlan, mergedPlan, preservedManual, continuationFixture;
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function api(endpoint) {
   const response = await fetch(apiBase+endpoint,{headers:{Authorization:'Bearer '+token}});
@@ -543,6 +543,21 @@ try {
       assert(response.ok,'Failed to seed isolated scoring fixture '+s.tag);
       s.plan=await response.json();
     }
+    // Seed a separate source for the next check before refreshing the Android plan list.
+    const continuation = await fetch(apiBase+'/plans',{method:'POST',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({kind:'MAIN',title:'P18-'+testName,body:{
+        ruleProfileId:latest.id,ruleSet:latest,secondHalfStartIndex:1,
+        selection:{selectedSingles:['3Lz','2A','2Lo'],selectedCombinations:['3Lz+2T','2A+2T'],
+          selectedSequences:[],globallyExcludedJumps:[]},
+        elements:[
+          {id:'p18-lz',type:'COMBINATION',jumps:['3Lz','2T'],plannedStartSeconds:20},
+          {id:'p18-axel',type:'COMBINATION',jumps:['2A','2T'],plannedStartSeconds:150},
+          {id:'p18-loop',type:'SINGLE',jumps:['2Lo'],plannedStartSeconds:180}
+        ]
+      }})});
+    assert(continuation.ok,'Failed to seed isolated second-failure fixture');
+    continuationFixture=await continuation.json();
     await ui.tap('连接服务');
     await ui.waitFor('连接 Skating Lab 服务');
     await ui.tap('连接',{last:true});
@@ -560,6 +575,57 @@ try {
       assert.deepEqual(await api('/plans/'+s.plan.id),s.plan,'Opening a snapshot must not write it');
     }
   });
+  await check('record a second missed combination without changing the first recovery or the next takeoff',async()=>{
+    const source = continuationFixture;
+    const open = async (title) => {
+      await ui.tap('准备');
+      await ui.scrollTo('已保存方案');
+      await ui.scrollTo(title);
+      await ui.tap(title);
+    };
+    await open(source.title);
+    await ui.tap('演练失误');
+    await ui.waitFor('已完成 1 项 · 查看情景记录');
+    await ui.tap('保存预案');
+    const first = await awaitPlan(p=>p.kind==='RECOVERY' && p.body.sourcePlanId===source.id
+        && p.body.completedPrefix.length===1);
+    assert.deepEqual(first.body.completedPrefix.map(x=>[x.id,x.jumps,x.plannedStartSeconds]),[['p18-lz',['3Lz'],20]]);
+    assert.deepEqual(actionRows(first).slice(1),actionRows(source).slice(1),'First miss must not replace the later takeoffs');
+    await ui.tap('再次失误');
+    await ui.waitFor('记录再次失误');
+    const choices=await ui.waitFor('2. 2A+2T');
+    assert(choices.some(n=>n.text==='前 1 项已完成，保持锁定；仅选择后续跳跃。'));
+    assert(!choices.some(n=>n.text==='1. 3Lz' || n.text==='1. 3Lz+2T'),'First actual action is not a selectable failure');
+    await ui.tap('2. 2A+2T');
+    await ui.tap('连跳漏接');
+    await ui.waitFor('不更换起跳动作');
+    await ui.capture('recovery-continuation-picker');
+    await ui.tap('计算补救方案');
+    await ui.waitFor('已完成 2 项 · 查看情景记录');
+    await ui.waitFor('失误前方案');
+    await ui.tap('保存预案');
+    const second=await awaitPlan(p=>p.kind==='RECOVERY' && p.body.sourcePlanId===source.id
+        && p.id!==first.id && p.body.completedPrefix.length===2);
+    assert.equal(second.body.sourcePlanRevision,source.revision);
+    assert.equal(second.body.recoveryBaseline.continuation,true);
+    assert.deepEqual(second.body.completedPrefix[0],first.body.completedPrefix[0],'Earlier actual is copied exactly');
+    assert.deepEqual(second.body.completedPrefix.map(x=>[x.id,x.jumps,x.plannedStartSeconds]),
+        [['p18-lz',['3Lz'],20],['p18-axel',['2A'],150]]);
+    assert.deepEqual(actionRows(second).slice(2),actionRows(first).slice(2),'Unchanged next takeoff and timing');
+    assert.match(second.body.notes,/第 1 跳/);
+    assert.match(second.body.notes,/第 2 跳/);
+    assert.deepEqual(await api('/plans/'+first.id),first,'Saving continuation must not overwrite the first recovery');
+    assert.deepEqual(await api('/plans/'+source.id),source,'Saving continuation must not overwrite the main program');
+    await open(second.title);
+    await ui.waitFor('失误前方案');
+    await ui.tap('已完成 2 项 · 查看情景记录');
+    await ui.waitFor('失误情景记录');
+    await ui.waitFor('1. 3Lz');
+    await ui.waitFor('2. 2A');
+    await ui.capture('recovery-continuation-reopened');
+    await ui.tap('关闭');
+  });
+
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {
   report.finishedAt=new Date().toISOString();
