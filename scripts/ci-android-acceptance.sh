@@ -132,4 +132,4 @@ jq -e '
     and ($names | index("recover a local main draft after visiting a different program recovery") != null)
     and all(.checks[]; .status == "passed")
 ' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
-printf '### Android emulator acceptance\nTen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
+printf '### Android emulator acceptance\nEleven native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"

@@ -823,7 +823,76 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun openPlan(plan: PlanView) {
+    private fun mainSnapshot(plan: PlanView, seed: LocalDraft): LocalDraft {
+        val st = state.value
+        val profile = profileForSnapshot(st.ruleProfiles, plan.body.ruleProfileId, plan.body.ruleSet)
+        return SelectionEditor.restorePlanSelection(seed, plan.body.selection, st.catalog).copy(
+            title = plan.title,
+            elements = plan.body.elements,
+            secondHalfStartIndex = plan.body.secondHalfStartIndex,
+            situation = plan.body.notes,
+            planId = plan.id,
+            planRevision = plan.revision,
+            ruleProfileId = profile.id,
+            competition = profile.displayName,
+            ruleSet = plan.body.ruleSet ?: profile.ruleSet,
+            contextInvalidated = plan.contextInvalidated,
+        )
+    }
+
+    private fun parkedMainKey(scope: String, id: String) =
+        "$scope.main-draft.v1." + requestFingerprint(id)
+
+    private fun openMainSnapshot(plan: PlanView, refresh: Boolean): Boolean {
+        val st = state.value
+        val current = st.draft
+        val currentId = current.planId
+        val key = parkedMainKey(st.accountScope, plan.id)
+        val remote = mainSnapshot(plan, current)
+        val parked = if (refresh || currentId == plan.id) null else runCatching {
+            prefs.getString(key, null)?.let { raw ->
+                json.decodeFromString<LocalDraft>(raw).also { require(it.planId == plan.id) }
+            }
+        }.getOrElse {
+            mutableState.update { it.copy(error = "本机编排草稿读取失败，已保留原稿。") }
+            return false
+        }
+        val next = when {
+            refresh -> remote
+            currentId == plan.id && current != remote -> current.copy(contextInvalidated = plan.contextInvalidated)
+            parked != null -> parked.copy(contextInvalidated = plan.contextInvalidated)
+            else -> remote
+        }
+        if (currentId != plan.id || refresh) {
+            // Park the previous edit before switching the active draft. Browsing never writes to the server.
+            val editor = prefs.edit()
+            if (currentId != null && currentId != plan.id) {
+                val previousKey = parkedMainKey(st.accountScope, currentId)
+                val base = st.plans.firstOrNull { it.id == currentId && it.kind == "MAIN" }
+                if (base != null && current == mainSnapshot(base, current)) editor.remove(previousKey)
+                else editor.putString(previousKey, json.encodeToString(current))
+            }
+            if (refresh) editor.remove(key)
+            if (!editor.commit()) {
+                mutableState.update { it.copy(error = "无法保留本机编排草稿，暂未切换。") }
+                return false
+            }
+        }
+        changeDraft(clearCandidateSelection = true) { next }
+        if (currentId != plan.id || refresh) undoDraft = null
+        refreshComboSuggestions()
+        mutableState.value = state.value.clearRecovery().withLocalDrafts(resume = false).copy(
+            singlesRemovalUndo = null, destination = Destination.PLAN,
+            explanation = "", candidates = emptyList(), selectedCandidateId = null,
+            notice = if (parked == null) null else if (parked.planRevision == plan.revision)
+                "已恢复本机未保存的主编排。" else "已恢复本机草稿；云端版本有更新，保存前请核对。",
+        )
+        return true
+    }
+
+    fun openPlan(plan: PlanView) = openPlan(plan, refresh = false)
+
+    private fun openPlan(plan: PlanView, refresh: Boolean) {
         pendingRecoveryMerge.value = null
         if (pendingRecommendation != null) rememberRecommendation(null)
         if (plan.kind == "RECOVERY") {
@@ -835,7 +904,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             // Viewing a sibling recovery is not a request to reload its main program.
             // Keep unsaved edits and their undo state; the source checks still block unsafe saves.
             if (state.value.draft.planId != source.id) {
-                openPlan(source)
+                if (!openMainSnapshot(source, refresh = false)) return
             } else {
                 mutableState.update { it.clearRecovery() }
             }
@@ -860,29 +929,8 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                     destination = Destination.PLAN,
                 )
             }
-        } else {
-            val matchedProfile = profileForSnapshot(state.value.ruleProfiles, plan.body.ruleProfileId, plan.body.ruleSet)
-            changeDraft(clearCandidateSelection = true) {
-                SelectionEditor.restorePlanSelection(it, plan.body.selection, state.value.catalog).copy(
-                    title = plan.title,
-                    elements = plan.body.elements,
-                    secondHalfStartIndex = plan.body.secondHalfStartIndex,
-                    situation = plan.body.notes,
-                    planId = plan.id,
-                    planRevision = plan.revision,
-                    ruleProfileId = matchedProfile.id,
-                    competition = matchedProfile.displayName,
-                    ruleSet = plan.body.ruleSet ?: matchedProfile.ruleSet,
-                    contextInvalidated = plan.contextInvalidated,
-                )
-            }
-            // Opening a stored snapshot establishes a new editing base.
-            undoDraft = null
-            refreshComboSuggestions()
-            mutableState.value = state.value.clearRecovery().withLocalDrafts(resume = false).copy(
-                singlesRemovalUndo = null, destination = Destination.PLAN,
-                explanation = "", candidates = emptyList(), selectedCandidateId = null,
-            )
+        } else if (!openMainSnapshot(plan, refresh)) {
+            return
         }
         evaluate(plan.kind == "RECOVERY")
     }
@@ -890,7 +938,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun reloadPlan() = operation("正在同步最新方案") {
         val snapshot = state.value
         val id = (if (snapshot.recoveryMode) snapshot.recoverySaved?.id else snapshot.draft.planId) ?: return@operation
-        openPlan(requireApi().get("/api/v1/plans/$id"))
+        openPlan(requireApi().get("/api/v1/plans/$id"), refresh = true)
     }
 
     fun connect(baseUrl: String, token: String) = operation("正在连接服务") {
