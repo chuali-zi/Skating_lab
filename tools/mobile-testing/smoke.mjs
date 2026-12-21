@@ -643,6 +643,29 @@ try {
     await ui.capture('recovery-history-kept-main-draft');
   });
 
+  await check('recover a local main draft after visiting a different program recovery',async()=>{
+    const a=continuationFixture;
+    const b=await api('/plans/'+recoveryPlan.id);
+    assert.notEqual(b.body.sourcePlanId,a.id);
+    const bMain=await api('/plans/'+b.body.sourcePlanId);
+    const open = async title => {
+      await ui.tap('准备');
+      await ui.scrollTo('已保存方案');
+      await ui.scrollTo(title);
+      await ui.tap(title);
+    };
+    await open(b.title);
+    await ui.waitFor(`已完成 ${b.body.completedPrefix.length} 项 · 查看情景记录`);
+    await ui.capture('recovery-cross-main-b');
+    await open(a.title);
+    await ui.waitFor('3Lz+2T');
+    await ui.capture('recovery-cross-main-return');
+    assert.deepEqual(await api('/plans/'+a.id),a,'Browsing must not save A to the server');
+    assert.deepEqual(await api('/plans/'+b.id),b,'Browsing must not change the other recovery actuals');
+    assert.deepEqual(await api('/plans/'+bMain.id),bMain,'Browsing must not modify the other main');
+    await awaitRenderedOrder(['3Lz+2T','2A+2T','2F'],'Returning to A must restore its local unsaved 2F');
+  });
+
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {
   report.finishedAt=new Date().toISOString();

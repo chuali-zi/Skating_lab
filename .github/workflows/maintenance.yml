@@ -177,6 +177,9 @@ jobs:
             tmp/ci-device/recovery-synced.png
             tmp/ci-device/recovery-continuation-picker.png
             tmp/ci-device/recovery-continuation-reopened.png
+            tmp/ci-device/recovery-history-kept-main-draft.png
+            tmp/ci-device/recovery-cross-main-b.png
+            tmp/ci-device/recovery-cross-main-return.png
             tmp/ci-device/season-2627.png
             tmp/ci-device/season-2526.png
             tmp/ci-device/season-historical.png
@@ -190,6 +193,9 @@ jobs:
             tmp/ci-device/recovery-synced.json
             tmp/ci-device/recovery-continuation-picker.json
             tmp/ci-device/recovery-continuation-reopened.json
+            tmp/ci-device/recovery-history-kept-main-draft.json
+            tmp/ci-device/recovery-cross-main-b.json
+            tmp/ci-device/recovery-cross-main-return.json
             tmp/ci-device/season-2627.json
             tmp/ci-device/season-2526.json
             tmp/ci-device/season-historical.json
