@@ -938,7 +938,16 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun reloadPlan() = operation("正在同步最新方案") {
         val snapshot = state.value
         val id = (if (snapshot.recoveryMode) snapshot.recoverySaved?.id else snapshot.draft.planId) ?: return@operation
-        openPlan(requireApi().get("/api/v1/plans/$id"), refresh = true)
+        val latest = requireApi().get<PlanView>("/api/v1/plans/$id")
+        val current = state.value
+        check(current.accountScope == snapshot.accountScope && current.draft == snapshot.draft &&
+            current.recoveryMode == snapshot.recoveryMode && current.recoverySaved?.id == snapshot.recoverySaved?.id) {
+            "当前草稿或方案已改变，未替换本机内容。"
+        }
+        openPlan(latest, refresh = true)
+        mutableState.update { it.copy(plans = it.plans.map { plan ->
+            if (plan.id == latest.id && plan.revision <= latest.revision) latest else plan
+        }) }
     }
 
     fun connect(baseUrl: String, token: String) = operation("正在连接服务") {

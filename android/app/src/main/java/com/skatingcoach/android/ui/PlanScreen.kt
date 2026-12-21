@@ -82,6 +82,10 @@ internal fun PlanScreen(
     var showScenarioSheet by rememberSaveable { mutableStateOf(false) }
     var continuationScenario by rememberSaveable { mutableStateOf(false) }
     var showChecksDialog by rememberSaveable { mutableStateOf(false) }
+    var showCloudReloadDialog by rememberSaveable(state.draft.planId) { mutableStateOf(false) }
+    val cloudMainNewer = !recovery && state.draft.planRevision?.let { local ->
+        state.plans.any { it.id == state.draft.planId && it.kind == "MAIN" && it.revision > local }
+    } == true
 
     // Fast 180ms debounced authoritative scoring when rows or bonus split line change
     val evalSignature = Triple(rows, splitIndex, profile)
@@ -181,12 +185,20 @@ internal fun PlanScreen(
                             Text("预览与最新主编排合并")
                         }
                     }
+                    if (cloudMainNewer) {
+                        InlineAlertStrip("云端编排已有新版，本机草稿仍保留。", ext.amber, ext.amberSoft)
+                        TextButton(onClick = { showCloudReloadDialog = true }, enabled = state.busy == null && state.connected) {
+                            Text("载入云端版本")
+                        }
+                    }
                     if ((!recovery && state.draft.contextInvalidated) || (recovery && state.recoverySaved?.contextInvalidated == true)) {
                         InlineAlertStrip(
-                            text = "关联资料已变更，点此刷新最新方案",
+                            text = if (recovery) "关联资料已变更，请核对预案。" else "关联资料已变更，点此查看载入选项。",
                             accent = ext.rose,
                             bg = ext.roseSoft,
-                            onClick = if (!recovery) vm::reloadPlan else null,
+                            onClick = if (!recovery && state.connected && state.busy == null) {
+                                { showCloudReloadDialog = true }
+                            } else null,
                         )
                     }
 
@@ -464,6 +476,20 @@ internal fun PlanScreen(
     }
 
     // Rename Plan Dialog
+    if (showCloudReloadDialog && !recovery) {
+        AlertDialog(
+            onDismissRequest = { showCloudReloadDialog = false },
+            title = { Text("载入云端版本？") },
+            text = { Text("本机未保存的主编排修改会被替换。失误预案和云端内容不会改变。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCloudReloadDialog = false
+                    vm.reloadPlan()
+                }, enabled = state.busy == null && state.connected) { Text("替换本机草稿") }
+            },
+            dismissButton = { TextButton(onClick = { showCloudReloadDialog = false }) { Text("保留本机草稿") } },
+        )
+    }
     if (showRenameDialog) {
         var draftTitle by remember(state.draft.title) { mutableStateOf(state.draft.title) }
         AlertDialog(

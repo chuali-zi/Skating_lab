@@ -664,6 +664,34 @@ try {
     assert.deepEqual(await api('/plans/'+b.id),b,'Browsing must not change the other recovery actuals');
     assert.deepEqual(await api('/plans/'+bMain.id),bMain,'Browsing must not modify the other main');
     await awaitRenderedOrder(['3Lz+2T','2A+2T','2F'],'Returning to A must restore its local unsaved 2F');
+
+    await open(b.title);
+    await ui.waitFor(`已完成 ${b.body.completedPrefix.length} 项 · 查看情景记录`);
+    const remoteBody={...a.body,elements:a.body.elements.map((row,index)=>index===2?{...row,jumps:['2S']}:row)};
+    const revised=await fetch(apiBase+'/plans/'+a.id,{method:'PATCH',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({expectedRevision:a.revision,kind:'MAIN',title:a.title,body:remoteBody})});
+    assert(revised.ok,'Failed to emulate a save from another device: HTTP '+revised.status);
+    const cloud=await revised.json();
+    assert(cloud.revision>a.revision);
+    await open(a.title);
+    await awaitRenderedOrder(['3Lz+2T','2A+2T','2F'],'Local edit survives the remote revision');
+    await ui.tap('保存方案');
+    await ui.waitFor('方案已在其他操作中更新');
+    await ui.waitFor('云端编排已有新版，本机草稿仍保留。');
+    await ui.capture('recovery-cross-main-conflict');
+    assert.deepEqual(await api('/plans/'+a.id),cloud,'Stale local save cannot overwrite the remote revision');
+    assert.deepEqual(await api('/plans/'+b.id),b,'Conflict must not change the other recovery');
+    await ui.tap('关闭提示');
+    await ui.tap('载入云端版本');
+    await ui.waitFor('本机未保存的主编排修改会被替换');
+    await ui.capture('recovery-cross-main-reload-confirm');
+    await ui.tap('保留本机草稿');
+    await awaitRenderedOrder(['3Lz+2T','2A+2T','2F'],'Canceling refresh preserves the working draft');
+    await ui.tap('载入云端版本');
+    await ui.tap('替换本机草稿');
+    await awaitRenderedOrder(['3Lz+2T','2A+2T','2S'],'Confirmed refresh loads the newer remote revision');
+    assert.deepEqual(await api('/plans/'+a.id),cloud,'Loading the newer version is read-only');
   });
 
 } catch(error) { console.error(error.stack); process.exitCode=1; }
