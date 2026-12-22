@@ -279,6 +279,21 @@ internal fun safeUndoDraft(current: LocalDraft, undo: LocalDraft?): LocalDraft? 
     undo?.takeIf { it.sourceKey() == current.sourceKey() && it.planRevision == current.planRevision &&
         !it.contextInvalidated && !current.contextInvalidated }
 
+// Capture the editor shown to the user, not whichever editor is open when the request starts.
+internal data class MainReloadTarget(val accountScope: String, val draft: LocalDraft) {
+    fun stillVisible(state: CoachUiState): Boolean =
+        state.connected && state.destination == Destination.PLAN && !state.recoveryMode &&
+            state.accountScope == accountScope && state.draft == draft
+
+    fun accepts(latest: PlanView, listed: List<PlanView>): Boolean {
+        val id = draft.planId ?: return false
+        if (latest.id != id || latest.kind != "MAIN") return false
+        val knownRevision = listed.filter { it.id == id && it.kind == "MAIN" }
+            .maxOfOrNull { it.revision } ?: 0L
+        return latest.revision >= maxOf(draft.planRevision ?: 0L, knownRevision)
+    }
+}
+
 internal data class PendingRecoveryMerge(
     val editVersion: Long,
     val original: PlanBody,
@@ -935,15 +950,15 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         evaluate(plan.kind == "RECOVERY")
     }
 
-    fun reloadPlan() = operation("正在同步最新方案") {
-        val snapshot = state.value
-        val id = (if (snapshot.recoveryMode) snapshot.recoverySaved?.id else snapshot.draft.planId) ?: return@operation
-        val latest = requireApi().get<PlanView>("/api/v1/plans/$id")
+    internal fun reloadMainPlan(target: MainReloadTarget) = operation("正在同步最新方案") {
+        val retainMessage = "当前草稿或方案已改变，未替换本机内容。"
+        check(target.stillVisible(state.value)) { retainMessage }
+        val id = target.draft.planId ?: return@operation
+        val client = requireApi()
+        val latest = client.get<PlanView>("/api/v1/plans/$id")
         val current = state.value
-        check(current.accountScope == snapshot.accountScope && current.draft == snapshot.draft &&
-            current.recoveryMode == snapshot.recoveryMode && current.recoverySaved?.id == snapshot.recoverySaved?.id) {
-            "当前草稿或方案已改变，未替换本机内容。"
-        }
+        check(api === client && target.stillVisible(current)) { retainMessage }
+        check(target.accepts(latest, current.plans)) { "未取得最新云端版本，本机草稿已保留。请重试。" }
         openPlan(latest, refresh = true)
         mutableState.update { it.copy(plans = it.plans.map { plan ->
             if (plan.id == latest.id && plan.revision <= latest.revision) latest else plan

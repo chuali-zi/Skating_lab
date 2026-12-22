@@ -82,7 +82,7 @@ internal fun PlanScreen(
     var showScenarioSheet by rememberSaveable { mutableStateOf(false) }
     var continuationScenario by rememberSaveable { mutableStateOf(false) }
     var showChecksDialog by rememberSaveable { mutableStateOf(false) }
-    var showCloudReloadDialog by rememberSaveable(state.draft.planId) { mutableStateOf(false) }
+    var cloudReloadTarget by remember(state.accountScope, state.draft.planId, recovery) { mutableStateOf<MainReloadTarget?>(null) }
     val cloudMainNewer = !recovery && state.draft.planRevision?.let { local ->
         state.plans.any { it.id == state.draft.planId && it.kind == "MAIN" && it.revision > local }
     } == true
@@ -187,7 +187,7 @@ internal fun PlanScreen(
                     }
                     if (cloudMainNewer) {
                         InlineAlertStrip("云端编排已有新版，本机草稿仍保留。", ext.amber, ext.amberSoft)
-                        TextButton(onClick = { showCloudReloadDialog = true }, enabled = state.busy == null && state.connected) {
+                        TextButton(onClick = { cloudReloadTarget = MainReloadTarget(state.accountScope, state.draft) }, enabled = state.busy == null && state.connected) {
                             Text("载入云端版本")
                         }
                     }
@@ -197,7 +197,7 @@ internal fun PlanScreen(
                             accent = ext.rose,
                             bg = ext.roseSoft,
                             onClick = if (!recovery && state.connected && state.busy == null) {
-                                { showCloudReloadDialog = true }
+                                { cloudReloadTarget = MainReloadTarget(state.accountScope, state.draft) }
                             } else null,
                         )
                     }
@@ -475,19 +475,23 @@ internal fun PlanScreen(
         )
     }
 
-    // Rename Plan Dialog
-    if (showCloudReloadDialog && !recovery) {
+    val reloadTarget = cloudReloadTarget
+    if (reloadTarget != null && !recovery) {
         AlertDialog(
-            onDismissRequest = { showCloudReloadDialog = false },
+            onDismissRequest = { cloudReloadTarget = null },
             title = { Text("载入云端版本？") },
-            text = { Text("本机未保存的主编排修改会被替换。失误预案和云端内容不会改变。") },
+            text = {
+                Text(if (reloadTarget.stillVisible(state))
+                    "本机未保存的主编排修改会被替换。失误预案和云端内容不会改变。"
+                else "当前草稿已改变。本机修改已保留，请重新打开载入选项。")
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    showCloudReloadDialog = false
-                    vm.reloadPlan()
-                }, enabled = state.busy == null && state.connected) { Text("替换本机草稿") }
+                    cloudReloadTarget = null
+                    vm.reloadMainPlan(reloadTarget)
+                }, enabled = state.busy == null && reloadTarget.stillVisible(state)) { Text("替换本机草稿") }
             },
-            dismissButton = { TextButton(onClick = { showCloudReloadDialog = false }) { Text("保留本机草稿") } },
+            dismissButton = { TextButton(onClick = { cloudReloadTarget = null }) { Text("保留本机草稿") } },
         )
     }
     if (showRenameDialog) {
