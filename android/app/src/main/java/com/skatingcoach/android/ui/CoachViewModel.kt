@@ -1462,6 +1462,27 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         if (pendingRecommendation == pending) rememberRecommendation(null)
     }
 
+    internal fun adoptStructuredLayout(target: LayoutPreviewTarget, result: StructuredLayoutResult, index: Int): Boolean {
+        if (!target.canAdopt(state.value)) {
+            mutableState.update { it.copy(error = "当前编排已改变，试排未替换本机内容。") }
+            return false
+        }
+        val choice = result.adoptableCandidate(index) ?: return false
+        val split = result.secondHalfStartIndex ?: return false
+        useCandidate(Candidate(
+            title = "试排候选 ${index + 1}",
+            body = PlanBody(elements = choice.elements, ruleProfileId = target.profile.id,
+                ruleSet = target.draft.ruleSet ?: target.profile.ruleSet,
+                secondHalfStartIndex = split, selection = target.selection),
+            evaluation = choice.evaluation,
+            secondHalfStartIndex = split,
+        ))
+        mutableState.update { it.copy(destination = Destination.PLAN, candidates = emptyList(),
+            explanation = "", recommendationEvidence = emptyList(), selectedCandidateId = null,
+            notice = "已打开试排候选。本机可继续编辑，需主动保存才会写入云端。") }
+        return true
+    }
+
     fun useCandidate(candidate: Candidate) {
         val profile = state.value.profileForBody(candidate.body)
         if (candidate.kind == "RECOVERY") {

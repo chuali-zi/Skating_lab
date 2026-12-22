@@ -54,6 +54,9 @@ internal fun PrepareScreen(
     var expandedRev by rememberSaveable { mutableIntStateOf(3) }
     var leadFilter by rememberSaveable { mutableStateOf("全部") }
     var showComboSheet by rememberSaveable { mutableStateOf(false) }
+    val structuredTarget = LayoutPreviewTarget(state.accountScope, state.draft, profile)
+    val structuredClient = vm.connectedApi
+    var showStructuredPreview by remember(structuredTarget, structuredClient) { mutableStateOf(false) }
 
     val cleanCatalog = remember(state.catalog) {
         state.catalog.filterNot { it.code.equals("1Eu", ignoreCase = true) }
@@ -596,6 +599,22 @@ internal fun PrepareScreen(
                 }
             }
 
+            item(key = "structured-preview") {
+                SkatingCard {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("确定性编排试排", style = MaterialTheme.typography.titleMedium)
+                        Text("仅使用已选动作与明确条件。试排不修改已保存方案或当前草稿。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(
+                            onClick = { showStructuredPreview = true },
+                            enabled = state.connected && structuredClient != null && state.busy == null &&
+                                structuredTarget.actions.isNotEmpty() && structuredTarget.maxSlots > 0,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) { Text("按明确偏好试排") }
+                    }
+                }
+            }
+
             // 5. Saved plans strip
             if (state.plans.isNotEmpty()) {
                 item(key = "saved-header") {
@@ -682,6 +701,14 @@ internal fun PrepareScreen(
                 }
             }
         }
+    }
+
+    if (showStructuredPreview && structuredClient != null && structuredTarget.isCurrent(state)) {
+        StructuredLayoutDialog(
+            target = structuredTarget, state = state, client = structuredClient,
+            onDismiss = { showStructuredPreview = false },
+            onAdopt = { result, index -> vm.adoptStructuredLayout(structuredTarget, result, index) },
+        )
     }
 
     if (showComboSheet) {

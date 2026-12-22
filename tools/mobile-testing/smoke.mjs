@@ -161,6 +161,54 @@ try {
     await ui.capture('prepare');
     assert((await api('/catalog/jumps')).length>=20);
   });
+  await check('native structured preference preview keeps fixed first jump and only opens on request',async()=>{
+    const before=await api('/plans');
+    await ui.scrollTo('2周跳');
+    await ui.tap('2周跳');
+    await ui.scrollTo('2A');
+    await ui.tap('2A');
+    await ui.scrollTo('按明确偏好试排');
+    await ui.tap('按明确偏好试排');
+    await ui.waitFor('计算试排');
+    const scrollDialogTo=async(label)=>{
+      for (let step=0; step<12; step++) {
+        const nodes=await ui.read();
+        const match=nodes.find(n=>n.text===label || n.label===label);
+        if(match) return;
+        const title=nodes.find(n=>n.text==='按明确偏好试排');
+        const confirm=nodes.find(n=>n.text==='计算试排');
+        assert(title&&confirm,'Expected the actual dialog toolbar');
+        const top=title.coordinates.y+title.coordinates.height+20;
+        const bottom=confirm.coordinates.y-20;
+        const x=Math.round(confirm.coordinates.x+confirm.coordinates.width/2-40);
+        assert(bottom>top+100,'Dialog must expose a scrollable content area');
+        ui.adb('shell','input','swipe',String(x),String(bottom),String(x),String(top),'450');
+        await sleep(350);
+      }
+      throw new Error('Cannot scroll dialog to '+label);
+    };
+    await scrollDialogTo('1 跳');
+    await ui.tap('1 跳');
+    await scrollDialogTo('首跳 2A');
+    await ui.tap('首跳 2A');
+    await scrollDialogTo('2A 不太稳');
+    await ui.tap('2A 不太稳');
+    await ui.tap('计算试排');
+    await ui.waitFor('候选 1 ·',60000);
+    await ui.waitFor('第 1 跳 2A · 不太稳');
+    await ui.capture('structured-preview-result');
+    assert.deepEqual(await api('/plans'),before,'Preview must not create or mutate any cloud plan');
+    await scrollDialogTo('打开候选 1 到编排');
+    await ui.tap('打开候选 1 到编排');
+    await ui.waitFor('试排候选 1');
+    await awaitRenderedOrder(['2A'],'Explicit adoption should show the pinned jump');
+    await ui.capture('structured-preview-adopted');
+    assert.deepEqual(await api('/plans'),before,'Opening a candidate is a local edit, not a save');
+    await ui.tap('准备');
+    await ui.scrollTo('清空单跳','down');
+    await ui.tap('清空单跳');
+    await ui.scrollTo('切换规则','down');
+  });
   await check('edit and persist two timed jump rows with identities',async()=>{
     await ui.tap('空白编写');
     await ui.waitFor('新的编排');

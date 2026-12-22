@@ -155,6 +155,10 @@ jobs:
             tmp/ci-device/login.json
             tmp/ci-device/prepare.png
             tmp/ci-device/prepare.json
+            tmp/ci-device/structured-preview-result.png
+            tmp/ci-device/structured-preview-result.json
+            tmp/ci-device/structured-preview-adopted.png
+            tmp/ci-device/structured-preview-adopted.json
             tmp/ci-device/untimed-program.png
             tmp/ci-device/untimed-program.json
             tmp/ci-device/blank.png
