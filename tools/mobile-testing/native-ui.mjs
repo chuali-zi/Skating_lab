@@ -25,6 +25,23 @@ export function parseUiDump(xml) {
   }
   return nodes;
 }
+// Scroll inside the actual accessibility viewport, not the dialog's footer padding.
+export function dialogScrollGesture(nodes, titleText, confirmText, direction = 'down') {
+  const title = nodes.find(n => n.text === titleText);
+  const confirm = nodes.find(n => n.text === confirmText);
+  if (!title || !confirm || !['down', 'up'].includes(direction)) return null;
+  const views = nodes.filter(n => n.type === 'android.widget.ScrollView'
+    && n.coordinates.y >= title.coordinates.y + title.coordinates.height
+    && n.coordinates.y + n.coordinates.height <= confirm.coordinates.y
+    && n.coordinates.height > 100 && n.coordinates.width > 50);
+  if (views.length !== 1) return null;
+  const {x, y, width, height} = views[0].coordinates;
+  const mid = Math.round(x + width * 0.5);
+  // Overlap successive viewports to avoid jumping over short chips.
+  const top = Math.round(y + height * 0.18);
+  const bottom = Math.round(y + height * 0.82);
+  return [mid, direction === 'down' ? bottom : top, mid, direction === 'down' ? top : bottom];
+}
 export async function nativeUi({ artifactDir, sdk, serial, device }) {
   const adbPath = path.join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
   const adb = (...args) => execFileSync(adbPath, ['-s', serial, ...args], { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 8 * 1024 * 1024 });

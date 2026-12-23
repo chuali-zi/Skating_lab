@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseUiDump, visibleRowOrder } from './native-ui.mjs';
+import { parseUiDump, visibleRowOrder, dialogScrollGesture } from './native-ui.mjs';
 test('parses active app accessibility nodes and escaped text, excluding non-app/empty bounds',()=>{
   const xml='<hierarchy><node text="A&amp;B" content-desc="编辑&#x32;" class="android.widget.EditText" enabled="true" clickable="true" focused="true" package="com.skatingcoach.android" bounds="[10,20][110,120]"/><node text="system" package="com.android.systemui" bounds="[0,0][100,100]"/><node text="hidden" package="com.skatingcoach.android" bounds="[0,0][0,0]"/></hierarchy>';
   assert.deepEqual(parseUiDump(xml),[{text:'A&B',label:'编辑2',type:'android.widget.EditText',enabled:true,clickable:true,focused:true,coordinates:{x:10,y:20,width:100,height:100}}]);
@@ -13,4 +13,18 @@ test('identifies one visual order, rejecting ambiguous and zero-size evidence',(
   assert.equal(visibleRowOrder([n('3S+2T',55)],codes),null);
   assert.equal(visibleRowOrder([n('3S+2T',55),n('2A',10),n('2A',30)],codes),null);
   assert.equal(visibleRowOrder([n('3S+2T',55),n('2A',55)],codes),null);
+});
+
+test('dialog scroll stays inside the observed viewport despite footer padding', () => {
+  // API 36 failure hierarchy from 51224338296.
+  const nodes = [
+    {text:'按明确偏好试排', type:'android.widget.TextView', coordinates:{x:183,y:199,width:329,height:69}},
+    {text:'', type:'android.widget.ScrollView', coordinates:{x:183,y:310,width:714,height:1712}},
+    {text:'计算试排', type:'android.widget.TextView', coordinates:{x:729,y:2124,width:136,height:49}},
+  ];
+  const down = dialogScrollGesture(nodes,'按明确偏好试排','计算试排');
+  assert.deepEqual(down,[540,1714,540,618]);
+  assert.deepEqual(dialogScrollGesture(nodes,'按明确偏好试排','计算试排','up'),[540,618,540,1714]);
+  assert.equal(dialogScrollGesture(nodes.filter(n=>n.type!=='android.widget.ScrollView'),'按明确偏好试排','计算试排'),null);
+  assert.equal(dialogScrollGesture([...nodes,nodes[1]],'按明确偏好试排','计算试排'),null);
 });

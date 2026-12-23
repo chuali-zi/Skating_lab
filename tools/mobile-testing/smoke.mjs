@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { artifactDir, workspace } from './mobile.mjs';
-import { nativeUi, visibleRowOrder } from './native-ui.mjs';
+import { nativeUi, visibleRowOrder, dialogScrollGesture } from './native-ui.mjs';
 
 const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
@@ -188,14 +188,9 @@ try {
         const nodes=await ui.read();
         const match=nodes.find(n=>n.text===label || n.label===label);
         if(match) return;
-        const title=nodes.find(n=>n.text==='按明确偏好试排');
-        const confirm=nodes.find(n=>n.text==='计算试排');
-        assert(title&&confirm,'Expected the actual dialog toolbar');
-        const top=title.coordinates.y+title.coordinates.height+20;
-        const bottom=confirm.coordinates.y-20;
-        const x=Math.round(confirm.coordinates.x+confirm.coordinates.width/2-40);
-        assert(bottom>top+100,'Dialog must expose a scrollable content area');
-        ui.adb('shell','input','swipe',String(x),String(direction==='down'?bottom:top),String(x),String(direction==='down'?top:bottom),'450');
+        const gesture=dialogScrollGesture(nodes,'按明确偏好试排','计算试排',direction);
+        assert(gesture,'Expected one actual dialog scroll viewport');
+        ui.adb('shell','input','swipe',...gesture.map(String),'450');
         await sleep(350);
       }
       throw new Error('Cannot scroll dialog to '+label);
@@ -220,6 +215,7 @@ try {
     await ui.tap('2Lo 后半程不宜');
     await ui.tap('计算试排');
     await ui.waitFor('候选 1 ·',60000);
+    await scrollDialogTo('第 1 跳 2A · 不太稳');
     await ui.waitFor('第 1 跳 2A · 不太稳');
     await scrollDialogTo('第 2 跳 2Lo · 后半程不宜');
     await ui.waitFor('第 2 跳 2Lo · 后半程不宜');
