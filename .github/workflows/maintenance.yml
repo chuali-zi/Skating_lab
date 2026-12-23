@@ -161,6 +161,12 @@ jobs:
             tmp/ci-device/structured-preview-result.json
             tmp/ci-device/structured-preview-adopted.png
             tmp/ci-device/structured-preview-adopted.json
+            tmp/ci-device/structured-copy-comparison.png
+            tmp/ci-device/structured-copy-comparison.json
+            tmp/ci-device/structured-copy-saved.png
+            tmp/ci-device/structured-copy-saved.json
+            tmp/ci-device/structured-copy-source-kept.png
+            tmp/ci-device/structured-copy-source-kept.json
             tmp/ci-device/untimed-program.png
             tmp/ci-device/untimed-program.json
             tmp/ci-device/blank.png

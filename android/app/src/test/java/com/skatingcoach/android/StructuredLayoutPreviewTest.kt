@@ -82,6 +82,57 @@ class StructuredLayoutPreviewTest {
         assertTrue(StructuredLayoutResult("SEARCH_BUDGET_EXHAUSTED", false).statusLabel().contains("尚未"))
     }
 
+    @Test fun separateCandidateCopyKeepsSourceAndRecoveryContextOutOfNewBody() {
+        val original = draft.copy(planId = "cloud-A", planRevision = 7, elements = listOf(
+            PlanElement("source1", jumps = listOf("2A")), PlanElement("source2", jumps = listOf("2Lo"))),
+            secondHalfStartIndex = 1)
+        val context = state.copy(draft = original)
+        val comparison = LayoutPreviewTarget("skater", original, profile)
+        val candidate = StructuredLayoutCandidate(listOf(PlanElement("candidate1", jumps = listOf("2A")),
+            PlanElement("candidate2", jumps = listOf("3S"))),
+            Evaluation(scoreComplete = true, checksComplete = true, evaluatedTotal = 8.03))
+        val result = StructuredLayoutResult("FOUND", true, secondHalfStartIndex = 1, candidates = listOf(candidate))
+        assertTrue(comparison.canSaveCopy(context))
+        assertFalse(comparison.canAdopt(context))
+        assertFalse(comparison.canSaveCopy(context.copy(accountScope = "different")))
+        assertFalse(comparison.canSaveCopy(context.copy(draft = original.copy(title = "edited"))))
+        assertFalse(comparison.canSaveCopy(context.copy(recoveryMode = true)))
+        assertFalse(comparison.canSaveCopy(context.copy(runId = "pending")))
+        assertFalse(target.canSaveCopy(state))
+        val copy = comparison.candidateBody(result, 0)!!
+        assertEquals(candidate.elements, copy.elements)
+        assertEquals(1, copy.secondHalfStartIndex)
+        assertNull(copy.sourcePlanId)
+        assertNull(copy.sourcePlanRevision)
+        assertTrue(copy.completedPrefix.isEmpty())
+        assertEquals("", copy.notes)
+        assertEquals(original.elements, comparison.draft.elements)
+        assertNull(comparison.candidateBody(result.copy(outcome = "NO_LEGAL_LAYOUT"), 0))
+    }
+
+    @Test fun onlyMatchingCompleteRuleAndPositionalBasisProducesDelta() {
+        val original = draft.copy(elements = listOf(PlanElement("a", jumps = listOf("2A")),
+            PlanElement("b", jumps = listOf("2Lo"))), secondHalfStartIndex = 1)
+        val t = LayoutPreviewTarget("skater", original, profile)
+        val base = Evaluation(ruleSetId = "rules", ruleVersion = "v1", scoreMode = "OFFICIAL_RULES",
+            scoreComplete = true, checksComplete = true, effectiveSecondHalfStartIndex = 1, evaluatedTotal = 5.17)
+        val candidate = StructuredLayoutCandidate(listOf(PlanElement("c", jumps = listOf("2A")),
+            PlanElement("d", jumps = listOf("3S"))), base.copy(evaluatedTotal = 8.03))
+        val result = StructuredLayoutResult("FOUND", true, secondHalfStartIndex = 1, candidates = listOf(candidate))
+        assertEquals(2.86, t.comparableDelta(base, result, 0)!!, 0.00001)
+        assertNull(t.comparableDelta(null, result, 0))
+        assertNull(t.comparableDelta(base.copy(ruleVersion = "v2"), result, 0))
+        assertNull(t.comparableDelta(base.copy(scoreComplete = false), result, 0))
+        assertNull(t.comparableDelta(base.copy(hasViolations = true), result, 0))
+        assertNull(t.comparableDelta(base.copy(scoreMode = "CUSTOM"), result, 0))
+        assertNull(t.comparableDelta(base, result.copy(secondHalfStartIndex = 0), 0))
+        val timed = original.copy(elements = original.elements.map { it.copy(plannedStartSeconds = 10.0) })
+        assertNull(LayoutPreviewTarget("skater", timed, profile).comparableDelta(base, result, 0))
+        val payload = t.baselinePayload()
+        assertEquals(1, payload["secondHalfStartIndex"]!!.jsonPrimitive.int)
+        assertFalse(payload.toString().contains(draft.situation))
+    }
+
     private fun assertFails(block: () -> Unit) {
         try { block(); fail("Expected invalid request to be rejected") } catch (_: IllegalArgumentException) { }
     }

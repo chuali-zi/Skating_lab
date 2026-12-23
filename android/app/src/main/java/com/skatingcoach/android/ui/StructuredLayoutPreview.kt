@@ -89,6 +89,46 @@ internal data class LayoutPreviewTarget(val accountScope: String, val draft: Loc
         state.busy == null && state.runId == null && !state.recoveryMode && state.recoveryBody == null &&
         state.localRecoveries.isEmpty() && draft.planId == null && draft.elements.isEmpty() && !draft.contextInvalidated
 
+    fun canSaveCopy(state: CoachUiState): Boolean = isCurrent(state) &&
+        state.busy == null && state.runId == null && !state.recoveryMode &&
+        draft.elements.isNotEmpty() && !draft.contextInvalidated
+
+    val baselineSplit: Int
+        get() = ProgramReorderHelper.effectiveSplitIndex(draft.elements.size, draft.secondHalfStartIndex, profile.bonusLastElements)
+
+    fun baselinePayload(): JsonObject = buildJsonObject {
+        require(draft.elements.isNotEmpty())
+        put("elements", Json.encodeToJsonElement(draft.elements))
+        put("ruleProfileId", profile.id)
+        put("ruleSet", draft.ruleSet ?: profile.ruleSet ?: JsonNull)
+        put("selection", Json.encodeToJsonElement(selection))
+        put("secondHalfStartIndex", baselineSplit)
+    }
+
+    fun candidateBody(result: StructuredLayoutResult, index: Int): PlanBody? {
+        val choice = result.adoptableCandidate(index) ?: return null
+        return PlanBody(elements = choice.elements, ruleProfileId = profile.id,
+            ruleSet = draft.ruleSet ?: profile.ruleSet, selection = selection,
+            secondHalfStartIndex = result.secondHalfStartIndex)
+    }
+
+    /** A positional estimate cannot be subtracted from a timed or differently segmented plan. */
+    fun comparableDelta(baseline: Evaluation?, result: StructuredLayoutResult, index: Int): Double? {
+        val candidate = result.adoptableCandidate(index) ?: return null
+        val evaluated = candidate.evaluation
+        val before = baseline ?: return null
+        val total = before.evaluatedTotal?.takeIf { it.isFinite() } ?: return null
+        if (!before.scoreComplete || !before.checksComplete || before.hasViolations ||
+            before.ruleSetId.isNullOrBlank() || before.ruleVersion.isNullOrBlank() || before.scoreMode.isNullOrBlank() ||
+            before.ruleSetId != evaluated.ruleSetId || before.ruleVersion != evaluated.ruleVersion ||
+            before.scoreMode != evaluated.scoreMode ||
+            draft.elements.size != candidate.elements.size || baselineSplit != result.secondHalfStartIndex ||
+            before.effectiveSecondHalfStartIndex != evaluated.effectiveSecondHalfStartIndex ||
+            draft.elements.any { it.plannedStartSeconds != null } ||
+            candidate.elements.any { it.plannedStartSeconds != null }) return null
+        return evaluated.evaluatedTotal?.minus(total)?.takeIf { it.isFinite() }
+    }
+
     fun payload(input: LayoutPreviewInput): JsonObject {
         val allowed = actions.toSet()
         require(input.slots in 1..maxSlots && input.split in 0..input.slots)
@@ -155,34 +195,49 @@ internal fun StructuredLayoutDialog(
     client: CoachApi,
     onDismiss: () -> Unit,
     onAdopt: (StructuredLayoutResult, Int) -> Boolean,
+    onSaveCopy: suspend (StructuredLayoutResult, Int) -> PlanView,
 ) {
     val actions = remember(target) { target.actions }
-    val initialSlots = target.maxSlots.coerceAtLeast(1)
+    val initialSlots = target.draft.elements.size.takeIf { it in 1..target.maxSlots } ?: target.maxSlots.coerceAtLeast(1)
     var input by remember(target) { mutableStateOf(LayoutPreviewInput(
-        initialSlots, ProgramReorderHelper.effectiveSplitIndex(initialSlots, null, target.profile.bonusLastElements)
+        initialSlots, ProgramReorderHelper.effectiveSplitIndex(initialSlots, target.draft.secondHalfStartIndex.takeIf { target.draft.elements.size == initialSlots }, target.profile.bonusLastElements)
     )) }
     var selectedPosition by remember(target) { mutableIntStateOf(1) }
     var result by remember(target) { mutableStateOf<StructuredLayoutResult?>(null) }
+    var baseline by remember(target) { mutableStateOf<Evaluation?>(null) }
+    var savedCopies by remember(target) { mutableStateOf<Map<Int, PlanView>>(emptyMap()) }
     var error by remember(target) { mutableStateOf<String?>(null) }
     var busy by remember(target) { mutableStateOf(false) }
+    var savingCopy by remember(target) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     fun edit(next: LayoutPreviewInput) {
         input = next
         result = null
+        baseline = null
+        savedCopies = emptyMap()
         error = null
     }
     LaunchedEffect(result) { if (result != null) scroll.scrollTo(0) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("按明确偏好试排") },
         text = {
             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("直接计算合法编排。固定跳位是硬条件；不太稳和后半程不宜只改变合法候选的排序。", style = MaterialTheme.typography.bodySmall)
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 result?.let { output ->
                     Text(output.statusLabel(), style = MaterialTheme.typography.titleSmall)
                     output.issues.forEach { issue ->
                         Text(listOf(issue.label(), issue.subject).filter(String::isNotBlank).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (target.draft.elements.isNotEmpty()) {
+                        Text("当前本机主编排 · 对比基准", style = MaterialTheme.typography.titleSmall)
+                        Text(target.draft.elements.joinToString(" → ") { jumpNotation(it) })
+                        val original = baseline?.takeIf { it.scoreComplete && it.checksComplete && !it.hasViolations }
+                            ?.evaluatedTotal?.takeIf { it.isFinite() }
+                        Text(original?.let { "当前 BV ${target.profile.formatBv(it)}" } ?: "当前 BV 尚未完整复算",
                             style = MaterialTheme.typography.bodySmall)
                     }
                     output.candidates.forEachIndexed { index, candidate ->
@@ -191,6 +246,12 @@ internal fun StructuredLayoutDialog(
                         val bv = candidate.evaluation.evaluatedTotal?.let(target.profile::formatBv) ?: "—"
                         Text("候选 ${index + 1} · $bv BV", style = MaterialTheme.typography.titleSmall)
                         Text(order, style = MaterialTheme.typography.bodyMedium)
+                        if (target.draft.elements.isNotEmpty()) {
+                            val delta = target.comparableDelta(baseline, output, index)
+                            Text(delta?.let { "同口径 BV 差值 ${target.profile.formatDeltaBv(it)}" }
+                                ?: "计分或分段口径不同／基准未完整复算，分别显示 BV。",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         candidate.preferenceFit?.let { fit ->
                             Text("不太稳 ${fit.lessStableCount} 项 · 后半程不宜 ${fit.avoidedActionInSecondHalfCount} 项",
                                 style = MaterialTheme.typography.bodySmall)
@@ -204,12 +265,29 @@ internal fun StructuredLayoutDialog(
                                 Text("打开候选 ${index + 1} 到编排")
                             }
                         }
+                        val saved = savedCopies[index]
+                        if (saved != null) Text("已另存为新编排：${saved.title}", style = MaterialTheme.typography.bodyMedium)
+                        else if (target.canSaveCopy(state) && output.adoptableCandidate(index) != null) {
+                            OutlinedButton(enabled = !busy, onClick = {
+                                if (busy || savedCopies.containsKey(index)) return@OutlinedButton
+                                busy = true
+                                savingCopy = true
+                                error = null
+                                scope.launch {
+                                    try {
+                                        val copy = onSaveCopy(output, index)
+                                        savedCopies = savedCopies + (index to copy)
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) { error = e.message ?: "另存未完成，请重试。" }
+                                    finally { busy = false; savingCopy = false }
+                                }
+                            }) { Text("另存候选 ${index + 1} 为新编排") }
+                        }
                     }
-                    if (!target.canAdopt(state)) Text("现有编排、预案或待处理任务已保留；本次只供对比，不替换原稿。",
+                    if (!target.canAdopt(state)) Text("现有编排与预案保持不变；另存仅新增独立主编排，不替换当前原稿。",
                         style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                 }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Text("跳数", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     (1..target.maxSlots).forEach { count ->
@@ -279,6 +357,8 @@ internal fun StructuredLayoutDialog(
             TextButton(enabled = !busy && actions.isNotEmpty() && target.maxSlots > 0, onClick = {
                 val submitted = input
                 result = null
+                baseline = null
+                savedCopies = emptyMap()
                 error = null
                 busy = true
                 scope.launch {
@@ -288,13 +368,21 @@ internal fun StructuredLayoutDialog(
                             (response.secondHalfStartIndex != submitted.split || response.candidates.isEmpty() ||
                                 response.candidates.any { !submitted.matches(it) })) {
                             error = "求解结果与本次固定跳位或分界不一致，请重试。"
-                        } else result = response
+                        } else {
+                            if (response.outcome == "FOUND" && target.draft.elements.isNotEmpty()) {
+                                try {
+                                    baseline = client.post<Evaluation>("/api/v1/scoring/evaluate", target.baselinePayload())
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { baseline = null }
+                            }
+                            result = response
+                        }
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = e.message ?: "试排未完成，请重试。" }
                     finally { busy = false }
                 }
-            }) { Text(if (busy) "正在试排…" else "计算试排") }
+            }) { Text(if (savingCopy) "正在另存…" else if (busy) "正在试排…" else "计算试排") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭试排") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭试排") } },
     )
 }

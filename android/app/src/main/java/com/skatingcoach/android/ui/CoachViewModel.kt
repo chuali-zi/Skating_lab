@@ -1462,6 +1462,28 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         if (pendingRecommendation == pending) rememberRecommendation(null)
     }
 
+    /** Create a new independent MAIN, never bind the active draft (or its recoveries) to it. */
+    internal suspend fun saveStructuredLayoutCopy(
+        target: LayoutPreviewTarget, result: StructuredLayoutResult, index: Int, client: CoachApi,
+    ): PlanView {
+        check(api === client && target.canSaveCopy(state.value)) { "当前编排或账户已改变，请重新试排。" }
+        val planBody = target.candidateBody(result, index) ?: error("候选尚未完整通过计分与规则检查。")
+        val payload = buildJsonObject {
+            put("title", "${target.draft.title} · 试排候选 ${index + 1}")
+            put("kind", "MAIN")
+            put("body", client.encodePlanBody(planBody))
+        }
+        val saved = submitWrite("/api/v1/plans", payload.toString()) { id ->
+            client.post<PlanView>("/api/v1/plans", JsonObject(payload + ("requestId" to JsonPrimitive(id))))
+        }
+        check(saved.kind == "MAIN" && saved.id != target.draft.planId) { "服务器返回的另存对象不正确，请刷新列表核对。" }
+        if (api === client && state.value.accountScope == target.accountScope) {
+            mutableState.update { it.copy(plans = listOf(saved) + it.plans.filterNot { plan -> plan.id == saved.id },
+                notice = "候选已另存为新编排，当前本机原稿保留。") }
+        }
+        return saved
+    }
+
     internal fun adoptStructuredLayout(target: LayoutPreviewTarget, result: StructuredLayoutResult, index: Int): Boolean {
         if (!target.canAdopt(state.value)) {
             mutableState.update { it.copy(error = "当前编排已改变，试排未替换本机内容。") }

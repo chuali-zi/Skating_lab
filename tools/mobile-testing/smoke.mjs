@@ -52,6 +52,19 @@ async function editRow(label,code,time,hadTime=true) {
   await ui.fill(1,2,String(time));
   await ui.tap('确认更新');
 }
+async function scrollDialogTo(label,direction="down"){
+  for (let step=0; step<12; step++) {
+    const nodes=await ui.read();
+    const match=nodes.find(n=>n.text===label || n.label===label);
+    if(match) return;
+    const gesture=dialogScrollGesture(nodes,'按明确偏好试排','计算试排',direction);
+    assert(gesture,'Expected one actual dialog scroll viewport');
+    ui.adb('shell','input','swipe',...gesture.map(String),'450');
+    await sleep(350);
+  }
+  throw new Error('Cannot scroll dialog to '+label);
+}
+
 try {
   const health=await(await fetch(apiBase+'/health')).json();
   assert.equal(health.status,'UP');
@@ -180,21 +193,11 @@ try {
     await ui.tap('2A');
     await ui.scrollTo('2Lo');
     await ui.tap('2Lo');
+    await ui.scrollTo('2F');
+    await ui.tap('2F');
     await ui.scrollTo('按明确偏好试排');
     await ui.tap('按明确偏好试排');
     await ui.waitFor('计算试排');
-    const scrollDialogTo=async(label,direction="down")=>{
-      for (let step=0; step<12; step++) {
-        const nodes=await ui.read();
-        const match=nodes.find(n=>n.text===label || n.label===label);
-        if(match) return;
-        const gesture=dialogScrollGesture(nodes,'按明确偏好试排','计算试排',direction);
-        assert(gesture,'Expected one actual dialog scroll viewport');
-        ui.adb('shell','input','swipe',...gesture.map(String),'450');
-        await sleep(350);
-      }
-      throw new Error('Cannot scroll dialog to '+label);
-    };
     await scrollDialogTo('2 跳');
     await ui.tap('2 跳');
     await scrollDialogTo('第 2 跳起');
@@ -227,6 +230,72 @@ try {
     await awaitRenderedOrder(['2A','2Lo'],'Explicit adoption should show both pinned jumps');
     await ui.capture('structured-preview-adopted');
     assert.deepEqual(await api('/plans'),before,'Opening a candidate is a local edit, not a save');
+  });
+  await check('compare and save a trial copy without modifying source draft or its saved recovery',async()=>{
+    await ui.tap('试排候选 1');
+    await ui.waitFor('修改方案名称');
+    await ui.fill(0,1,'CopySource');
+    await ui.tap('确定');
+    await ui.tap('保存方案');
+    const source=await awaitPlan(p=>p.title==='CopySource');
+    assert.deepEqual(source.body.elements.map(e=>e.jumps.join('+')),['2A','2Lo']);
+    // A preexisting, synthetic recovery linked to A. Check the entire persisted object after copying.
+    const priorResponse=await fetch(apiBase+'/plans/'+source.id+'/recovery',{
+      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({title:'CopySourceRecovery',expectedRevision:source.revision,
+        completedPrefix:source.body.elements.slice(0,1),proposedElements:source.body.elements,
+        ruleProfileId:source.body.ruleProfileId,ruleSet:source.body.ruleSet,
+        selection:source.body.selection,secondHalfStartIndex:source.body.secondHalfStartIndex,
+        failureDescription:'synthetic prior recovery'}),
+    });
+    assert(priorResponse.ok, 'Synthetic prior recovery: '+priorResponse.status);
+    const prior=(await priorResponse.json()).plan;
+    const before=await api('/plans');
+    assert(before.some(p=>p.id===prior.id));
+    await editRow('02','2F');
+    await awaitRenderedOrder(['2A','2F'],'Unsaved source edit');
+    await ui.tap('准备');
+    await ui.scrollTo('按明确偏好试排');
+    await ui.tap('按明确偏好试排');
+    await ui.waitFor('计算试排');
+    await scrollDialogTo('固定第 1 跳 2A');
+    await ui.tap('固定第 1 跳 2A');
+    await scrollDialogTo('跳位 2','up');
+    await ui.tap('跳位 2');
+    await scrollDialogTo('固定第 2 跳 2Lo');
+    await ui.tap('固定第 2 跳 2Lo');
+    await ui.tap('计算试排');
+    await ui.waitFor('候选 1 · 5.17 BV',60000);
+    await scrollDialogTo('当前 BV 5.28','up');
+    await ui.waitFor('当前 BV 5.28');
+    await scrollDialogTo('同口径 BV 差值 -0.11');
+    await ui.waitFor('同口径 BV 差值 -0.11');
+    await ui.capture('structured-copy-comparison');
+    assert.deepEqual(await api('/plans'),before,'Comparing must be read-only');
+    await scrollDialogTo('另存候选 1 为新编排');
+    await ui.tap('另存候选 1 为新编排');
+    const copy=await awaitPlan(p=>p.title==='CopySource · 试排候选 1');
+    await ui.waitFor('已另存为新编排：CopySource · 试排候选 1');
+    assert.notEqual(copy.id,source.id);
+    assert.equal(copy.kind,'MAIN');
+    assert.deepEqual(copy.body.elements.map(e=>e.jumps.join('+')),['2A','2Lo']);
+    assert.equal(copy.body.secondHalfStartIndex,1);
+    assert(!copy.body.sourcePlanId && !copy.body.recoveryBaseline);
+    assert.deepEqual((await api('/plans')).filter(p=>p.id!==copy.id),before,'Only the new MAIN may be added');
+    await ui.capture('structured-copy-saved');
+    await ui.tap('关闭试排');
+    await ui.tap('编排');
+    await awaitRenderedOrder(['2A','2F'],'Saving a trial copy must preserve the active draft');
+    await ui.capture('structured-copy-source-kept');
+    await ui.tap('准备');
+    await ui.scrollTo(copy.title);
+    await ui.tap(copy.title);
+    await awaitRenderedOrder(['2A','2Lo'],'New copy opens independently');
+    await ui.tap('准备');
+    await ui.scrollTo(source.title);
+    await ui.tap(source.title);
+    await awaitRenderedOrder(['2A','2F'],'Reopening A restores its unsaved edit');
+    assert.deepEqual((await api('/plans')).filter(p=>p.id!==copy.id),before,'A and its recovery remain unchanged after reopen');
     await ui.tap('准备');
     await ui.scrollTo('清空单跳','down');
     await ui.tap('清空单跳');

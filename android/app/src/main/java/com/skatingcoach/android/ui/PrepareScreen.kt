@@ -708,6 +708,7 @@ internal fun PrepareScreen(
             target = structuredTarget, state = state, client = structuredClient,
             onDismiss = { showStructuredPreview = false },
             onAdopt = { result, index -> vm.adoptStructuredLayout(structuredTarget, result, index) },
+            onSaveCopy = { result, index -> vm.saveStructuredLayoutCopy(structuredTarget, result, index, structuredClient) },
         )
     }
 
