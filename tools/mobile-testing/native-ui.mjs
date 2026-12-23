@@ -42,6 +42,16 @@ export function dialogScrollGesture(nodes, titleText, confirmText, direction = '
   const bottom = Math.round(y + height * 0.82);
   return [mid, direction === 'down' ? bottom : top, mid, direction === 'down' ? top : bottom];
 }
+// A text node may look enabled while its actual clickable Compose control is disabled.
+export function enabledActionVisible(nodes, label) {
+  return nodes.some(n => (n.text === label || n.label === label) && n.enabled &&
+    nodes.some(parent => {
+      if (!parent.clickable || !parent.enabled) return false;
+      const c = n.coordinates, p = parent.coordinates;
+      const x = c.x + c.width / 2, y = c.y + c.height / 2;
+      return x >= p.x && x < p.x + p.width && y >= p.y && y < p.y + p.height;
+    }));
+}
 export async function nativeUi({ artifactDir, sdk, serial, device }) {
   const adbPath = path.join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
   const adb = (...args) => execFileSync(adbPath, ['-s', serial, ...args], { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 8 * 1024 * 1024 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseUiDump, visibleRowOrder, dialogScrollGesture } from './native-ui.mjs';
+import { parseUiDump, visibleRowOrder, dialogScrollGesture, enabledActionVisible } from './native-ui.mjs';
 test('parses active app accessibility nodes and escaped text, excluding non-app/empty bounds',()=>{
   const xml='<hierarchy><node text="A&amp;B" content-desc="编辑&#x32;" class="android.widget.EditText" enabled="true" clickable="true" focused="true" package="com.skatingcoach.android" bounds="[10,20][110,120]"/><node text="system" package="com.android.systemui" bounds="[0,0][100,100]"/><node text="hidden" package="com.skatingcoach.android" bounds="[0,0][0,0]"/></hierarchy>';
   assert.deepEqual(parseUiDump(xml),[{text:'A&B',label:'编辑2',type:'android.widget.EditText',enabled:true,clickable:true,focused:true,coordinates:{x:10,y:20,width:100,height:100}}]);
@@ -27,4 +27,13 @@ test('dialog scroll stays inside the observed viewport despite footer padding', 
   assert.deepEqual(dialogScrollGesture(nodes,'按明确偏好试排','计算试排','up'),[540,618,540,1714]);
   assert.equal(dialogScrollGesture(nodes.filter(n=>n.type!=='android.widget.ScrollView'),'按明确偏好试排','计算试排'),null);
   assert.equal(dialogScrollGesture([...nodes,nodes[1]],'按明确偏好试排','计算试排'),null);
+});
+
+test('write acknowledgement requires enabled actual control, not merely visible text', () => {
+  const text = {text:'保存预案', enabled:true, clickable:false, coordinates:{x:50,y:90,width:80,height:40}};
+  const parent = {text:'', enabled:false, clickable:true, coordinates:{x:30,y:80,width:150,height:60}};
+  assert.equal(enabledActionVisible([text,parent],'保存预案'),false);
+  assert.equal(enabledActionVisible([text,{...parent,enabled:true}],'保存预案'),true);
+  assert.equal(enabledActionVisible([text],'保存预案'),false);
+  assert.equal(enabledActionVisible([text,{...parent,enabled:true,coordinates:{x:200,y:80,width:150,height:60}}],'保存预案'),false);
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { artifactDir, workspace } from './mobile.mjs';
-import { nativeUi, visibleRowOrder, dialogScrollGesture } from './native-ui.mjs';
+import { nativeUi, visibleRowOrder, dialogScrollGesture, enabledActionVisible } from './native-ui.mjs';
 
 const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
@@ -51,6 +51,15 @@ async function editRow(label,code,time,hadTime=true) {
   await ui.scrollTo('合乐参考秒数').catch(()=>{});
   await ui.fill(1,2,String(time));
   await ui.tap('确认更新');
+}
+// The backend may commit before Android completes its post-save list refresh.
+async function awaitSettledSave(label) {
+  for (let i=0; i<30; i++) {
+    const nodes=await ui.read();
+    if (!nodes.some(n=>n.text==='正在保存方案') && enabledActionVisible(nodes,label)) return;
+    await sleep(350);
+  }
+  throw new Error('Save did not settle in expected pane: '+label);
 }
 async function scrollDialogTo(label,direction="down"){
   for (let step=0; step<12; step++) {
@@ -482,11 +491,16 @@ try {
     assert.deepEqual(conflictingManual.body.elements[1].jumps,['2A','2T']);
     assert.equal(conflictingManual.body.elements[1].plannedStartSeconds,155);
     assert.deepEqual(conflictingManual.body.recoveryMergeBase,recoveryPlan.body.recoveryMergeBase);
+    await awaitSettledSave('保存预案');
     await ui.tap('主编排');
+    // Do not edit a row until actual mode switch has rendered.
+    await awaitSettledSave('保存方案');
     await editRow('02','2A',160);
     await ui.tap('保存方案');
     mainPlan = await awaitPlan(p=>p.id===mainPlan.id && p.revision>mainPlan.revision);
+    await awaitSettledSave('保存方案');
     await ui.tap('失误预案');
+    await ui.waitFor('预览与最新主编排合并');
     await ui.tap('预览与最新主编排合并');
     await ui.waitFor('预案合并预览');
     await ui.waitFor('第 2 跳：双方都修改了时间');
@@ -521,7 +535,7 @@ try {
     await ui.tap('生成新预案');
     await ui.waitFor('已生成待保存的新预案');
     await ui.tap('保存预案');
-    const merged = await awaitPlan(p=>p.kind==='RECOVERY' && p.id!==conflictingManual.id && p.body.sourcePlanRevision===mainPlan.revision);
+    const merged = await awaitPlan(p=>p.kind==='RECOVERY' && p.id!==conflictingManual.id && p.body.sourcePlanId===mainPlan.id && p.body.sourcePlanRevision===mainPlan.revision);
     assert.deepEqual(merged.body.completedPrefix,oldPrefix);
     assert.deepEqual(merged.body.elements[1].jumps,['2A','2T']);
     assert.equal(merged.body.elements[1].plannedStartSeconds,160);
