@@ -108,6 +108,17 @@ try {
       avoidedActionsInSecondHalf:[{position:2,action:'3S+2T'}],
     });
     assert(explainedCandidate.elements.every(e=>e.plannedStartSeconds==null));
+    assert.deepEqual(explainedCandidate.elements.map(e=>e.jumps.join('+')),['2A','3S+2T','2Lo']);
+    const outOfRange=await post('/scoring/solve-layout',{...request,
+      conditions:{fixedPositions:{1:'2A',4:'2Lo'}}});
+    assert.equal((await outOfRange.json()).issues[0].code,'FIXED_POSITION_OUT_OF_RANGE');
+    const repeated=await post('/scoring/solve-layout',{...request,
+      conditions:{fixedPositions:{1:'2A',2:'2A',3:'2A'}}});
+    assert(repeated.ok);
+    const repeatResult=await repeated.json();
+    assert.equal(repeatResult.outcome,'NO_LEGAL_LAYOUT');
+    assert.equal(repeatResult.searchComplete,true);
+    assert.deepEqual(repeatResult.candidates,[]);
     const rejected=await post('/scoring/solve-layout',{...request,
       conditions:{...request.conditions,requiredElements:['4T']}});
     assert(rejected.ok);
@@ -161,16 +172,18 @@ try {
     await ui.capture('prepare');
     assert((await api('/catalog/jumps')).length>=20);
   });
-  await check('native structured preference preview keeps fixed first jump and only opens on request',async()=>{
+  await check('native structured preference preview keeps multiple fixed jumps and only opens on request',async()=>{
     const before=await api('/plans');
     await ui.scrollTo('2周跳');
     await ui.tap('2周跳');
     await ui.scrollTo('2A');
     await ui.tap('2A');
+    await ui.scrollTo('2Lo');
+    await ui.tap('2Lo');
     await ui.scrollTo('按明确偏好试排');
     await ui.tap('按明确偏好试排');
     await ui.waitFor('计算试排');
-    const scrollDialogTo=async(label)=>{
+    const scrollDialogTo=async(label,direction="down")=>{
       for (let step=0; step<12; step++) {
         const nodes=await ui.read();
         const match=nodes.find(n=>n.text===label || n.label===label);
@@ -182,26 +195,40 @@ try {
         const bottom=confirm.coordinates.y-20;
         const x=Math.round(confirm.coordinates.x+confirm.coordinates.width/2-40);
         assert(bottom>top+100,'Dialog must expose a scrollable content area');
-        ui.adb('shell','input','swipe',String(x),String(bottom),String(x),String(top),'450');
+        ui.adb('shell','input','swipe',String(x),String(direction==='down'?bottom:top),String(x),String(direction==='down'?top:bottom),'450');
         await sleep(350);
       }
       throw new Error('Cannot scroll dialog to '+label);
     };
-    await scrollDialogTo('1 跳');
+    await scrollDialogTo('2 跳');
+    await ui.tap('2 跳');
+    await scrollDialogTo('第 2 跳起');
+    await ui.tap('第 2 跳起');
+    await scrollDialogTo('固定第 1 跳 2A');
+    await ui.tap('固定第 1 跳 2A');
+    await scrollDialogTo('跳位 2','up');
+    await ui.tap('跳位 2');
+    await scrollDialogTo('固定第 2 跳 2Lo');
+    await ui.tap('固定第 2 跳 2Lo');
+    await scrollDialogTo('1 跳','up');
     await ui.tap('1 跳');
-    await scrollDialogTo('首跳 2A');
-    await ui.tap('首跳 2A');
+    await ui.waitFor('请先解除第 2 跳的固定动作，再减少跳数。');
+    await ui.capture('structured-preview-pins-protected');
     await scrollDialogTo('2A 不太稳');
     await ui.tap('2A 不太稳');
+    await scrollDialogTo('2Lo 后半程不宜');
+    await ui.tap('2Lo 后半程不宜');
     await ui.tap('计算试排');
     await ui.waitFor('候选 1 ·',60000);
     await ui.waitFor('第 1 跳 2A · 不太稳');
+    await scrollDialogTo('第 2 跳 2Lo · 后半程不宜');
+    await ui.waitFor('第 2 跳 2Lo · 后半程不宜');
     await ui.capture('structured-preview-result');
     assert.deepEqual(await api('/plans'),before,'Preview must not create or mutate any cloud plan');
     await scrollDialogTo('打开候选 1 到编排');
     await ui.tap('打开候选 1 到编排');
     await ui.waitFor('试排候选 1');
-    await awaitRenderedOrder(['2A'],'Explicit adoption should show the pinned jump');
+    await awaitRenderedOrder(['2A','2Lo'],'Explicit adoption should show both pinned jumps');
     await ui.capture('structured-preview-adopted');
     assert.deepEqual(await api('/plans'),before,'Opening a candidate is a local edit, not a save');
     await ui.tap('准备');

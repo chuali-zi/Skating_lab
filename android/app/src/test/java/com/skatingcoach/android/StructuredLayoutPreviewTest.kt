@@ -13,21 +13,47 @@ class StructuredLayoutPreviewTest {
         situation = "不发送此私人备注")
     private val state = CoachUiState(connected = true, accountScope = "skater", draft = draft)
     private val target = LayoutPreviewTarget("skater", draft, profile)
-    private val input = LayoutPreviewInput(3, 1, "2A", setOf("3S+2T"), setOf("3S"))
+    private val input = LayoutPreviewInput(3, 1, mapOf(1 to "2A", 3 to "3S+2T"), setOf("3S+2T"), setOf("3S"))
 
-    @Test fun exactPreferencesAndPinAreEncodedWithoutFreeTextOrTime() {
+    @Test fun exactPreferencesAndPinsAreEncodedWithoutFreeTextOrTime() {
         val request = target.payload(input)
         assertEquals(listOf("2A", "2Lo", "3S", "3S+2T"), target.actions)
         assertEquals("2A", request["conditions"]!!.jsonObject["fixedPositions"]!!.jsonObject["1"]!!.jsonPrimitive.content)
+        assertEquals("3S+2T", request["conditions"]!!.jsonObject["fixedPositions"]!!.jsonObject["3"]!!.jsonPrimitive.content)
         assertEquals("3S+2T", request["preferences"]!!.jsonObject["lessStableActions"]!!.jsonArray.single().jsonPrimitive.content)
         assertEquals("3S", request["preferences"]!!.jsonObject["avoidInSecondHalf"]!!.jsonArray.single().jsonPrimitive.content)
         assertEquals(3, request["slots"]!!.jsonPrimitive.int)
         assertEquals(1, request["secondHalfStartIndex"]!!.jsonPrimitive.int)
         assertFalse(request.toString().contains(draft.situation))
         assertFalse("elements" in request)
-        assertFails { target.payload(input.copy(first = "3S+3T")) }
+        assertFails { target.payload(input.copy(fixedPositions = mapOf(1 to "3S+3T"))) }
         assertFails { target.payload(input.copy(unstable = setOf("4A"))) }
         assertFails { target.payload(input.copy(split = 4)) }
+        assertFails { target.payload(input.copy(fixedPositions = mapOf(4 to "2A"))) }
+        assertFails { target.payload(input.copy(fixedPositions = mapOf(0 to "2A"))) }
+    }
+
+    @Test fun decreasingCountRequiresExplicitReleaseAndPinsRemainAbsolute() {
+        assertEquals(listOf(3), input.strandedPositions(2))
+        assertNull(input.resize(2, profile.bonusLastElements))
+        assertEquals(input.fixedPositions, input.resize(4, profile.bonusLastElements)!!.fixedPositions)
+        val reduced = input.pin(3, null).resize(2, profile.bonusLastElements)!!
+        assertEquals(mapOf(1 to "2A"), reduced.fixedPositions)
+        assertEquals(emptyMap<Int, String>(), reduced.pin(1, "2A").fixedPositions)
+        assertEquals(mapOf(1 to "3S"), reduced.pin(1, "3S").fixedPositions)
+        assertFails { reduced.pin(3, "2A") }
+    }
+
+    @Test fun rejectsSolverCandidateThatDoesNotMatchEveryAbsolutePin() {
+        val candidate = StructuredLayoutCandidate(listOf(
+            PlanElement("first", jumps = listOf("2A")),
+            PlanElement("middle", jumps = listOf("2Lo")),
+            PlanElement("last", jumps = listOf("3S", "2T")),
+        ), Evaluation())
+        assertTrue(input.matches(candidate))
+        assertFalse(input.matches(candidate.copy(elements = candidate.elements.reversed())))
+        assertFalse(input.matches(candidate.copy(elements = candidate.elements.take(2))))
+
     }
 
     @Test fun resultNeverReplacesAnExistingOrChangedDraft() {

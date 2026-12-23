@@ -41,6 +41,7 @@ internal data class StructuredLayoutIssue(val code: String, val subject: String 
         "NO_CONFIRMED_ACTIONS" -> "请选择可用动作"
         "REQUIRED_OR_FIXED_ACTION_FORBIDDEN" -> "固定动作含禁用动作"
         "REQUIRED_OR_FIXED_ACTION_NOT_SELECTED" -> "固定动作不在已选清单中"
+        "FIXED_POSITION_OUT_OF_RANGE" -> "固定跳位超出编排范围"
         "INVALID_ACTION_CODE" -> "动作不符合当前规则"
         "INVALID_PREFERENCE_ACTION" -> "偏好动作格式无效"
         "CONFIRMED_RULE_PROFILE_REQUIRED" -> "请选择已确认的比赛规则"
@@ -91,7 +92,8 @@ internal data class LayoutPreviewTarget(val accountScope: String, val draft: Loc
     fun payload(input: LayoutPreviewInput): JsonObject {
         val allowed = actions.toSet()
         require(input.slots in 1..maxSlots && input.split in 0..input.slots)
-        require(input.first == null || input.first in allowed)
+        require(input.fixedPositions.keys.all { it in 1..input.slots })
+        require(allowed.containsAll(input.fixedPositions.values))
         require(allowed.containsAll(input.unstable) && allowed.containsAll(input.avoidLate))
         return buildJsonObject {
             put("ruleProfileId", profile.id)
@@ -99,9 +101,11 @@ internal data class LayoutPreviewTarget(val accountScope: String, val draft: Loc
             put("selection", Json.encodeToJsonElement(selection))
             put("slots", input.slots)
             put("secondHalfStartIndex", input.split)
-            input.first?.let { action -> put("conditions", buildJsonObject {
-                put("fixedPositions", buildJsonObject { put("1", action) })
-            }) }
+            if (input.fixedPositions.isNotEmpty()) put("conditions", buildJsonObject {
+                put("fixedPositions", buildJsonObject {
+                    input.fixedPositions.toSortedMap().forEach { (position, action) -> put(position.toString(), action) }
+                })
+            })
             put("preferences", buildJsonObject {
                 put("lessStableActions", Json.encodeToJsonElement(input.unstable.sorted()))
                 put("avoidInSecondHalf", Json.encodeToJsonElement(input.avoidLate.sorted()))
@@ -111,9 +115,27 @@ internal data class LayoutPreviewTarget(val accountScope: String, val draft: Loc
 }
 
 internal data class LayoutPreviewInput(
-    val slots: Int, val split: Int, val first: String? = null,
+    val slots: Int, val split: Int, val fixedPositions: Map<Int, String> = emptyMap(),
     val unstable: Set<String> = emptySet(), val avoidLate: Set<String> = emptySet(),
-)
+) {
+    fun strandedPositions(newCount: Int): List<Int> = fixedPositions.keys.filter { it > newCount }.sorted()
+
+    fun resize(newCount: Int, bonusLastElements: Int): LayoutPreviewInput? {
+        if (newCount < 1 || strandedPositions(newCount).isNotEmpty()) return null
+        return copy(slots = newCount, split = ProgramReorderHelper.effectiveSplitIndex(newCount, null, bonusLastElements))
+    }
+
+    fun pin(position: Int, action: String?): LayoutPreviewInput {
+        require(position in 1..slots)
+        return copy(fixedPositions = if (action == null || fixedPositions[position] == action)
+            fixedPositions - position else fixedPositions + (position to action))
+    }
+
+    fun matches(candidate: StructuredLayoutCandidate): Boolean =
+        candidate.elements.size == slots && fixedPositions.all { (position, action) ->
+            candidate.elements.getOrNull(position - 1)?.let(::jumpNotation) == action
+        }
+}
 
 internal fun StructuredLayoutResult.adoptableCandidate(index: Int): StructuredLayoutCandidate? {
     if (outcome != "FOUND") return null
@@ -139,6 +161,7 @@ internal fun StructuredLayoutDialog(
     var input by remember(target) { mutableStateOf(LayoutPreviewInput(
         initialSlots, ProgramReorderHelper.effectiveSplitIndex(initialSlots, null, target.profile.bonusLastElements)
     )) }
+    var selectedPosition by remember(target) { mutableIntStateOf(1) }
     var result by remember(target) { mutableStateOf<StructuredLayoutResult?>(null) }
     var error by remember(target) { mutableStateOf<String?>(null) }
     var busy by remember(target) { mutableStateOf(false) }
@@ -155,7 +178,7 @@ internal fun StructuredLayoutDialog(
         title = { Text("按明确偏好试排") },
         text = {
             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("直接计算合法编排。可选偏好只改变排序，固定首跳始终是硬条件。", style = MaterialTheme.typography.bodySmall)
+                Text("直接计算合法编排。固定跳位是硬条件；不太稳和后半程不宜只改变合法候选的排序。", style = MaterialTheme.typography.bodySmall)
                 result?.let { output ->
                     Text(output.statusLabel(), style = MaterialTheme.typography.titleSmall)
                     output.issues.forEach { issue ->
@@ -191,8 +214,14 @@ internal fun StructuredLayoutDialog(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     (1..target.maxSlots).forEach { count ->
                         FilterChip(selected = input.slots == count, enabled = !busy, onClick = {
-                            edit(input.copy(slots = count, split = ProgramReorderHelper.effectiveSplitIndex(
-                                count, null, target.profile.bonusLastElements)))
+                            val resized = input.resize(count, target.profile.bonusLastElements)
+                            if (resized == null) {
+                                val positions = input.strandedPositions(count).joinToString("、")
+                                error = "请先解除第 $positions 跳的固定动作，再减少跳数。"
+                            } else {
+                                selectedPosition = selectedPosition.coerceAtMost(count)
+                                edit(resized)
+                            }
                         }, label = { Text("$count 跳") })
                     }
                 }
@@ -204,14 +233,27 @@ internal fun StructuredLayoutDialog(
                             label = { Text(if (split == input.slots) "无后半程" else "第 ${split + 1} 跳起") })
                     }
                 }
-                Text("固定首跳（可选）", style = MaterialTheme.typography.titleSmall)
+                Text("固定跳位（硬条件，可选多个）", style = MaterialTheme.typography.titleSmall)
+                Text("先选择跳位，再选完整动作。再次点击固定动作即可解除。", style = MaterialTheme.typography.bodySmall)
+                if (input.fixedPositions.isNotEmpty()) {
+                    Text(input.fixedPositions.toSortedMap().entries.joinToString(" · ") { (position, action) ->
+                        "第 $position 跳固定 $action"
+                    }, style = MaterialTheme.typography.bodySmall)
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    FilterChip(selected = input.first == null, enabled = !busy,
-                        onClick = { edit(input.copy(first = null)) }, label = { Text("不限首跳") })
+                    (1..input.slots).forEach { position ->
+                        FilterChip(selected = selectedPosition == position, enabled = !busy,
+                            onClick = { selectedPosition = position },
+                            label = { Text("跳位 $position") })
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    FilterChip(selected = input.fixedPositions[selectedPosition] == null, enabled = !busy,
+                        onClick = { edit(input.pin(selectedPosition, null)) }, label = { Text("解除第 $selectedPosition 跳") })
                     actions.forEach { action ->
-                        FilterChip(selected = input.first == action, enabled = !busy,
-                            onClick = { edit(input.copy(first = if (input.first == action) null else action)) },
-                            label = { Text("首跳 $action") })
+                        FilterChip(selected = input.fixedPositions[selectedPosition] == action, enabled = !busy,
+                            onClick = { edit(input.pin(selectedPosition, action)) },
+                            label = { Text("固定第 $selectedPosition 跳 $action") })
                     }
                 }
                 Text("不太稳的完整动作（可多选）", style = MaterialTheme.typography.titleSmall)
@@ -241,7 +283,12 @@ internal fun StructuredLayoutDialog(
                 busy = true
                 scope.launch {
                     try {
-                        result = client.post<StructuredLayoutResult>("/api/v1/scoring/solve-layout", target.payload(submitted))
+                        val response = client.post<StructuredLayoutResult>("/api/v1/scoring/solve-layout", target.payload(submitted))
+                        if (response.outcome == "FOUND" &&
+                            (response.secondHalfStartIndex != submitted.split || response.candidates.isEmpty() ||
+                                response.candidates.any { !submitted.matches(it) })) {
+                            error = "求解结果与本次固定跳位或分界不一致，请重试。"
+                        } else result = response
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = e.message ?: "试排未完成，请重试。" }
                     finally { busy = false }
