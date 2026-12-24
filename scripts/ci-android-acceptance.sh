@@ -122,16 +122,26 @@ adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android/.MainActivity
 printf 'Commit: %s\nDevice: API 36, x86_64, isolated emulator\nAPK SHA256: %s\nBackend: fresh PostgreSQL, dev profile, no configured cloud model\n' "$GITHUB_SHA" "$(sha256sum "$apk" | cut -d ' ' -f 1)" >"$MOBILE_ARTIFACT_DIR/environment.txt"
 node --test tools/mobile-testing/native-ui.test.mjs
 timeout 30m npm run test:plan --prefix tools/mobile-testing
-# Keep all thirteen native flows including structured preview, continuation, and both authenticated backend checks.
+# Require the full named acceptance suite, not just a green process or an approximate count.
 jq -e '
-  (.checks | map(.name)) as $names
-  | ($names | length) == 15 and ($names | unique | length) == 15
-    and ($names | index("solve a fixed layout and reproduce its BV without model or public lookup") != null)
-    and ($names | index("preview a saved program edit without overwriting it and reject stale drafts") != null)
-    and ($names | index("record a second missed combination without changing the first recovery or the next takeoff") != null)
-    and ($names | index("recover a local main draft after visiting a different program recovery") != null)
-    and ($names | index("native structured preference preview keeps multiple fixed jumps and only opens on request") != null)
-    and ($names | index("compare and save a trial copy without modifying source draft or its saved recovery") != null)
-    and all(.checks[]; .status == "passed")
+  (.checks | map(.name) | sort) == ([
+    "solve a fixed layout and reproduce its BV without model or public lookup",
+    "native login and live backend catalogue",
+    "native required and forbidden conditions prevent conflicts and constrain read-only trial layouts",
+    "native structured preference preview keeps multiple fixed jumps and only opens on request",
+    "compare and save a trial copy without modifying source draft or its saved recovery",
+    "edit and persist two timed jump rows with identities",
+    "preview a saved program edit without overwriting it and reject stale drafts",
+    "reorder and undo preserve persisted row identity and times",
+    "drag the 2A clock across the fixed half, undo without reordering",
+    "create a recovery, preserve actual frozen prefix, save to backend",
+    "reopen saved recovery with lock and historical BV labels",
+    "preview and save a new recovery without overwriting manual edits or the old plan",
+    "offline recovery survives process death, logout and exact save acknowledgement",
+    "open both seasons and replay historical solo repetition without mutating the stored plan",
+    "record a second missed combination without changing the first recovery or the next takeoff",
+    "recover a local main draft after visiting a different program recovery"
+  ] | sort)
+  and all(.checks[]; .status == "passed")
 ' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
-printf '### Android emulator acceptance\nThirteen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
+printf '### Android emulator acceptance\nFourteen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
