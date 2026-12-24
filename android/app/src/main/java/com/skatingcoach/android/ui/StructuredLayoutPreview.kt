@@ -16,7 +16,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 @Serializable
-internal data class LayoutPreferenceFit(val lessStableCount: Int, val avoidedActionInSecondHalfCount: Int)
+internal data class LayoutPreferenceFit(
+    val lessStableCount: Int, val avoidedActionInSecondHalfCount: Int,
+    val preferredActionCount: Int? = null, val preferredActionTotal: Int? = null,
+)
 
 @Serializable
 internal data class LayoutPreferenceMatch(val position: Int, val action: String)
@@ -25,6 +28,7 @@ internal data class LayoutPreferenceMatch(val position: Int, val action: String)
 internal data class LayoutPreferenceDetails(
     val lessStableActions: List<LayoutPreferenceMatch> = emptyList(),
     val avoidedActionsInSecondHalf: List<LayoutPreferenceMatch> = emptyList(),
+    val preferredActions: List<LayoutPreferenceMatch> = emptyList(),
 )
 
 @Serializable
@@ -151,6 +155,7 @@ internal data class LayoutPreviewTarget(val accountScope: String, val draft: Loc
             put("preferences", buildJsonObject {
                 put("lessStableActions", Json.encodeToJsonElement(input.unstable.sorted()))
                 put("avoidInSecondHalf", Json.encodeToJsonElement(input.avoidLate.sorted()))
+                if (input.preferred.isNotEmpty()) put("preferredActions", Json.encodeToJsonElement(input.preferred.sorted()))
             })
         }
     }
@@ -160,7 +165,7 @@ internal data class LayoutPreviewInput(
     val slots: Int, val split: Int, val fixedPositions: Map<Int, String> = emptyMap(),
     val unstable: Set<String> = emptySet(), val avoidLate: Set<String> = emptySet(),
     val required: Set<String> = emptySet(), val forbidden: Set<String> = emptySet(),
-    val forbiddenJumps: Set<String> = emptySet(),
+    val forbiddenJumps: Set<String> = emptySet(), val preferred: Set<String> = emptySet(),
 ) {
     fun permits(action: String): Boolean =
         action !in forbidden && action.removeSuffix("+SEQ").split('+').none { it in forbiddenJumps }
@@ -168,7 +173,7 @@ internal data class LayoutPreviewInput(
     fun conflict(actions: List<String>): String? {
         val selected = actions.toSet()
         if (fixedPositions.keys.any { it !in 1..slots }) return "固定跳位超出编排范围。"
-        if (!selected.containsAll(required + forbidden + fixedPositions.values + unstable + avoidLate) ||
+        if (!selected.containsAll(required + forbidden + fixedPositions.values + unstable + avoidLate + preferred) ||
             !actions.flatMap { it.removeSuffix("+SEQ").split('+') }.containsAll(forbiddenJumps))
             return "条件包含未选择的动作。"
         val needed = required + fixedPositions.values
@@ -191,6 +196,20 @@ internal data class LayoutPreviewInput(
         require(position in 1..slots)
         return copy(fixedPositions = if (action == null || fixedPositions[position] == action)
             fixedPositions - position else fixedPositions + (position to action))
+    }
+
+    fun priorityFitMatches(candidate: StructuredLayoutCandidate): Boolean {
+        if (preferred.isEmpty()) return true
+        val actual = candidate.elements.map(::jumpNotation).toSet().intersect(preferred)
+        val fit = candidate.preferenceFit ?: return false
+        val details = candidate.preferenceDetails?.preferredActions ?: return false
+        val detailed = details.map { match ->
+            val action = candidate.elements.getOrNull(match.position - 1)?.let(::jumpNotation) ?: return false
+            if (action.removeSuffix("+SEQ") != match.action.removeSuffix("+SEQ")) return false
+            action
+        }
+        return fit.preferredActionCount == actual.size && fit.preferredActionTotal == preferred.size &&
+            detailed.size == actual.size && detailed.toSet() == actual
     }
 
     fun matches(candidate: StructuredLayoutCandidate): Boolean =
@@ -229,6 +248,7 @@ internal fun StructuredLayoutDialog(
     )) }
     var selectedPosition by remember(target) { mutableIntStateOf(1) }
     var hardExpanded by remember(target) { mutableStateOf(false) }
+    var preferredExpanded by remember(target) { mutableStateOf(false) }
     val conflict = input.conflict(actions)
     val jumpCodes = remember(actions) { actions.flatMap { it.removeSuffix("+SEQ").split('+') }.distinct().sorted() }
     var result by remember(target) { mutableStateOf<StructuredLayoutResult?>(null) }
@@ -252,11 +272,12 @@ internal fun StructuredLayoutDialog(
         title = { Text("按明确偏好试排") },
         text = {
             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("直接计算合法编排。固定、必选和禁用是硬条件；不太稳和后半程不宜只改变合法候选的排序。", style = MaterialTheme.typography.bodySmall)
+                Text("固定、必选和禁用是硬条件。合法候选按不太稳更少、后半程不宜更少、优先动作命中更多、BV 更高的顺序排序。", style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 conflict?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 result?.let { output ->
                     Text(output.statusLabel(), style = MaterialTheme.typography.titleSmall)
+                    if (input.preferred.isNotEmpty()) Text("优先：${input.preferred.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
                     output.issues.forEach { issue ->
                         Text(listOf(issue.label(), issue.subject).filter(String::isNotBlank).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall)
@@ -284,10 +305,14 @@ internal fun StructuredLayoutDialog(
                         candidate.preferenceFit?.let { fit ->
                             Text("不太稳 ${fit.lessStableCount} 项 · 后半程不宜 ${fit.avoidedActionInSecondHalfCount} 项",
                                 style = MaterialTheme.typography.bodySmall)
+                            if (fit.preferredActionCount != null && fit.preferredActionTotal != null)
+                                Text("优先命中 ${fit.preferredActionCount}/${fit.preferredActionTotal} 个动作",
+                                    style = MaterialTheme.typography.bodySmall)
                         }
                         candidate.preferenceDetails?.let { detail ->
                             detail.lessStableActions.forEach { Text("第 ${it.position} 跳 ${it.action} · 不太稳", style = MaterialTheme.typography.bodySmall) }
                             detail.avoidedActionsInSecondHalf.forEach { Text("第 ${it.position} 跳 ${it.action} · 后半程不宜", style = MaterialTheme.typography.bodySmall) }
+                            detail.preferredActions.forEach { Text("第 ${it.position} 跳 ${it.action} · 优先命中", style = MaterialTheme.typography.bodySmall) }
                         }
                         if (target.canAdopt(state) && output.adoptableCandidate(index) != null) {
                             OutlinedButton(onClick = { if (onAdopt(output, index)) onDismiss() }, enabled = !busy) {
@@ -399,6 +424,25 @@ internal fun StructuredLayoutDialog(
                 }
                 conflict?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 HorizontalDivider()
+                OutlinedButton(onClick = { preferredExpanded = !preferredExpanded }, enabled = !busy) {
+                    Text(if (preferredExpanded) "收起优先动作" else "设置优先动作")
+                }
+                if (input.preferred.isNotEmpty()) {
+                    Text("优先：${input.preferred.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
+                    val blocked = input.preferred.filterNot(input::permits).sorted()
+                    if (blocked.isNotEmpty()) Text("被禁用的优先动作不会出现：${blocked.joinToString("、")}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (preferredExpanded) {
+                    Text("软偏好：尽量覆盖不同的完整动作，同一动作重复只算一次；不等于必选。", style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        actions.forEach { action ->
+                            FilterChip(selected = action in input.preferred, enabled = !busy, onClick = {
+                                edit(input.copy(preferred = if (action in input.preferred) input.preferred - action else input.preferred + action))
+                            }, label = { Text("优先 $action") })
+                        }
+                    }
+                }
+                HorizontalDivider()
                 Text("不太稳的完整动作（可多选）", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     actions.forEach { action ->
@@ -434,6 +478,8 @@ internal fun StructuredLayoutDialog(
                                 response.candidates.any { candidate -> !submitted.matches(candidate) ||
                                     candidate.elements.any { jumpNotation(it) !in actions } })) {
                             error = "求解结果与本次硬条件、可用动作或分界不一致，请重试。"
+                        } else if (response.outcome == "FOUND" && response.candidates.any { !submitted.priorityFitMatches(it) }) {
+                            error = "当前求解结果的优先动作统计不一致，请更新服务或重试。"
                         } else {
                             if (response.outcome == "FOUND" && target.draft.elements.isNotEmpty()) {
                                 try {

@@ -91,6 +91,27 @@ class StructuredLayoutPreviewTest {
         assertFalse(hard.matches(candidate.copy(elements = candidate.elements.dropLast(1) + PlanElement("banned", jumps = listOf("2A", "2Lo")))))
     }
 
+    @Test fun preferredActionsAreSoftAndRepeatedCoverageCannotBeInflated() {
+        val request = LayoutPreviewInput(3, 1, mapOf(1 to "2A"), preferred = setOf("2Lo"))
+        assertEquals("2Lo", target.payload(request)["preferences"]!!.jsonObject["preferredActions"]!!
+            .jsonArray.single().jsonPrimitive.content)
+        assertNull(request.copy(forbidden = setOf("2Lo")).conflict(target.actions))
+        assertFalse("preferredActions" in target.payload(request.copy(preferred = emptySet()))["preferences"]!!.jsonObject)
+        val candidate = StructuredLayoutCandidate(listOf(
+            PlanElement("first", jumps = listOf("2A")), PlanElement("middle", jumps = listOf("2Lo")),
+            PlanElement("last", jumps = listOf("2Lo"))), Evaluation(),
+            LayoutPreferenceFit(0, 0, 1, 1),
+            LayoutPreferenceDetails(preferredActions = listOf(LayoutPreferenceMatch(2, "2Lo"))))
+        assertTrue(request.priorityFitMatches(candidate))
+        assertFalse(request.priorityFitMatches(candidate.copy(preferenceFit = LayoutPreferenceFit(0, 0, 2, 1))))
+        assertFalse(request.priorityFitMatches(candidate.copy(preferenceDetails = LayoutPreferenceDetails(
+            preferredActions = listOf(LayoutPreferenceMatch(1, "2Lo"))))))
+        assertFalse(request.priorityFitMatches(candidate.copy(preferenceFit = null)))
+        val missing = candidate.copy(elements = candidate.elements.map { it.copy(jumps = listOf("2A")) },
+            preferenceFit = LayoutPreferenceFit(0, 0, 0, 1), preferenceDetails = LayoutPreferenceDetails())
+        assertTrue(request.priorityFitMatches(missing))
+    }
+
     @Test fun resultNeverReplacesAnExistingOrChangedDraft() {
         assertTrue(target.canAdopt(state))
         assertFalse(target.canAdopt(state.copy(accountScope = "other")))

@@ -128,6 +128,7 @@ jq -e '
     "solve a fixed layout and reproduce its BV without model or public lookup",
     "native login and live backend catalogue",
     "native required and forbidden conditions prevent conflicts and constrain read-only trial layouts",
+    "native positive soft preference covers exact actions without replacing the draft",
     "native structured preference preview keeps multiple fixed jumps and only opens on request",
     "compare and save a trial copy without modifying source draft or its saved recovery",
     "edit and persist two timed jump rows with identities",
@@ -144,4 +145,4 @@ jq -e '
   ] | sort)
   and all(.checks[]; .status == "passed")
 ' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
-printf '### Android emulator acceptance\nFourteen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
+printf '### Android emulator acceptance\nFifteen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"

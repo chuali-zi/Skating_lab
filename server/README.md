@@ -114,7 +114,7 @@ Windows 本机使用已存在的 `GLM_API_KEY` 或 `OPENAI_API_KEY` 做真实模
 
 ### 结构化编排试验接口（与旧推荐并存）
 
-`POST /api/v1/scoring/solve-layout` 是已登录调用的只读求解工具，不调用模型、检索或互联网，也不保存方案。Android 现有入口尚未切换。示例（`fixedPositions` 从 1 开始，`secondHalfStartIndex` 是从 0 开始的列表分界，不是秒数）：
+`POST /api/v1/scoring/solve-layout` 是已登录调用的只读求解工具，不调用模型、检索或互联网，也不保存方案。Android 的“按明确偏好试排”使用此接口，原三档生成入口继续保留。示例（`fixedPositions` 从 1 开始，`secondHalfStartIndex` 是从 0 开始的列表分界，不是秒数）：
 
 ```json
 {
@@ -136,6 +136,8 @@ Windows 本机使用已存在的 `GLM_API_KEY` 或 `OPENAI_API_KEY` 做真实模
 ```
 
 禁用元素 `3S` 只禁止独立的 `3S`；若在 `forbiddenJumpCodes` 禁用则连跳中的 `3S` 也不能用。未选的动作不会推测为会做。默认生成程序只按前后半分段试算，不补逐跳秒数。分值以 `/scoring/evaluate` 可以复算的 BV 为准，不是比赛总分或兑现概率。
+
+可选 `preferences` 中，`lessStableActions` 表示不太稳的完整动作，`avoidInSecondHalf` 表示后半程不宜的完整动作，`preferredActions` 表示优先覆盖的完整动作。对合法候选依次比较：不太稳动作出现次数少、后半程不宜出现次数少、不同优先动作命中数多、BV 高。优先动作重复只计一次，连跳不会匹配其单独组成跳；未选或禁用的动作不能通过偏好解锁。若传入优先动作，响应 `preferenceFit.preferredActionCount` / `preferredActionTotal` 给出命中和总数，`preferenceDetails.preferredActions` 列出每种命中动作的首次位置。无优先动作时省略新增字段，排序保持原口径。
 
 最多比较 20,000 个搜索节点、回最多三套合法结果。返回 `FOUND`、`INPUT_CONFLICT`、`NO_LEGAL_LAYOUT`、`SEARCH_BUDGET_EXHAUSTED` 或 `RULES_UNRESOLVED`，其中 `FOUND + searchComplete=false` 意味着“找到了，但未搜完”，不能宣称全局最优。只在已明确规则和输入范围内且完整搜索后才报告确认无解。预览或生成不会替代用户选择。
 

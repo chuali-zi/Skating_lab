@@ -171,6 +171,59 @@ class ConstrainedLayoutSolverTest {
         });
     }
 
+    @Test void preferredActionSurfacesLowerBvBeforeCutAndCannotOverrideOtherPreferencesOrHardRules() {
+        var choices = new SelectionPolicy(Set.of("2A", "3S", "2Lo", "2F", "2Lz"), Set.of("3S+2T"), Set.of(), Set.of());
+        var hard = new Conditions(null, null, null, Map.of(1, "2A"));
+        var base = solver.solve(new Input(PROFILE, null, choices, 2, 1, hard));
+        var positive = new Preferences(null, null, Set.of("2lo"));
+        var requested = new Input(PROFILE, null, choices, 2, 1, hard, positive);
+        var result = solver.solve(requested);
+        assertThat(result.searchComplete()).isTrue();
+        var best = result.candidates().get(0);
+        assertThat(best.elements()).extracting(ScoringService::elementKey).containsExactly("2A", "2Lo");
+        assertThat(best.evaluation().evaluatedTotal()).isLessThan(base.candidates().get(0).evaluation().evaluatedTotal());
+        assertThat(best.preferenceFit()).isEqualTo(new PreferenceFit(0, 0, 1, 1));
+        assertThat(best.preferenceDetails().preferredActions()).containsExactly(new PreferenceMatch(2, "2Lo"));
+        assertThat(base.candidates()).noneMatch(c -> c.elements().equals(best.elements()));
+        var unstable = solver.solve(new Input(PROFILE, null, choices, 2, 1, hard,
+                new Preferences(Set.of("2Lo"), null, Set.of("2Lo"))));
+        assertThat(unstable.candidates().get(0).preferenceFit()).isEqualTo(new PreferenceFit(0, 0, 0, 1));
+        var banned = solver.solve(new Input(PROFILE, null, choices, 2, 1,
+                new Conditions(null, null, Set.of("2Lo"), Map.of(1,"2A")), positive));
+        assertThat(banned.candidates()).allSatisfy(c -> {
+            assertThat(c.elements()).extracting(ScoringService::elementKey).doesNotContain("2Lo");
+            assertThat(c.preferenceFit().preferredActionCount()).isZero();
+            assertThat(c.preferenceFit().preferredActionTotal()).isEqualTo(1);
+        });
+    }
+
+    @Test void preferredFullActionsCountOnlyOnceAndDoNotMatchComponents() {
+        var pins = new Conditions(null, null, null, Map.of(1, "2A", 2, "2Lo", 3, "2Lo"));
+        var repeated = solver.solve(new Input(PROFILE, null, CHOICES, 3, 1, pins,
+                new Preferences(null, null, Set.of("2Lo")))).candidates().get(0);
+        assertThat(repeated.preferenceFit()).isEqualTo(new PreferenceFit(0, 0, 1, 1));
+        assertThat(repeated.preferenceDetails().preferredActions()).containsExactly(new PreferenceMatch(2, "2Lo"));
+        var combination = new Conditions(null, null, null, Map.of(1, "2A", 2, "3S+2T"));
+        var exact = solver.solve(new Input(PROFILE, null, CHOICES, 2, 1, combination,
+                new Preferences(null, null, Set.of("3S", "3S+2T")))).candidates().get(0);
+        assertThat(exact.preferenceFit()).isEqualTo(new PreferenceFit(0, 0, 1, 2));
+        assertThat(exact.preferenceDetails().preferredActions()).containsExactly(new PreferenceMatch(2, "3S+2T"));
+    }
+
+    @Test void positivePreferencePrefixBoundAgreesWithExhaustiveSearch() {
+        var choices = new SelectionPolicy(Set.of("3Lz","3F","3Lo","3S","3T","2A","2Lz","2Lo","2S"),
+                Set.of(), Set.of(), Set.of());
+        var hard = new Conditions(null, null, null, Map.of(1,"2A", 5,"3Lz"));
+        var request = new Input(PROFILE, null, choices, 5, 2, hard,
+                new Preferences(Set.of("3F"), Set.of("3Lo"), Set.of("2Lo","2S","3Lz")));
+        var reference = solver.solve(request, MAX_NODES, false);
+        var result = solver.solve(request);
+        assertThat(reference.searchComplete()).isTrue();
+        assertThat(result.searchComplete()).isTrue();
+        assertThat(result.candidates()).isEqualTo(reference.candidates());
+        assertThat(result.visitedNodes()).isLessThan(reference.visitedNodes());
+    }
+
     @Test void equalsIndependentExhaustiveOracleAndIsStableAcrossInputOrder() {
         var singles = List.of("2A", "3S", "2Lo");
         var selection = new SelectionPolicy(new LinkedHashSet<>(singles), Set.of(), Set.of(), Set.of());

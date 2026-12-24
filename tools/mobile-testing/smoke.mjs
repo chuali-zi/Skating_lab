@@ -117,6 +117,22 @@ try {
     const globallyBannedResult=await globallyBanned.json();
     assert.equal(globallyBannedResult.outcome,'FOUND');
     assert(globallyBannedResult.candidates.every(c=>c.elements.every(e=>!e.jumps.includes('3S'))));
+    const positiveRequest={...request,slots:2,conditions:{fixedPositions:{1:'2A'}},
+      preferences:{preferredActions:['2Lo']}};
+    const positive=await post('/scoring/solve-layout',positiveRequest);
+    assert(positive.ok);
+    const positiveBest=(await positive.json()).candidates[0];
+    assert.deepEqual(positiveBest.elements.map(e=>e.jumps.join('+')),['2A','2Lo']);
+    assert.equal(positiveBest.preferenceFit.preferredActionCount,1);
+    assert.equal(positiveBest.preferenceFit.preferredActionTotal,1);
+    assert.deepEqual(positiveBest.preferenceDetails.preferredActions,[{position:2,action:'2Lo'}]);
+    const positiveBanned=await post('/scoring/solve-layout',{...positiveRequest,
+      conditions:{...positiveRequest.conditions,forbiddenJumpCodes:['2Lo']}});
+    assert(positiveBanned.ok);
+    const positiveBannedResult=await positiveBanned.json();
+    assert.equal(positiveBannedResult.outcome,'FOUND');
+    assert(positiveBannedResult.candidates.every(c=>c.preferenceFit.preferredActionCount===0&&
+      c.preferenceFit.preferredActionTotal===1&&!c.elements.some(e=>e.jumps.includes('2Lo'))));
     // This preference must affect selection before a BV-only top-three cut.
     const pinnedOnly={...request,conditions:{fixedPositions:{1:'2A'}}};
     const baseline=await post('/scoring/solve-layout',pinnedOnly);
@@ -246,6 +262,31 @@ try {
     await ui.waitFor('2A → 2Lo');
     await ui.capture('structured-hard-result');
     assert.deepEqual(await api('/plans'),before,'Hard constrained trial is read-only');
+    await ui.tap('关闭试排');
+  });
+  await check('native positive soft preference covers exact actions without replacing the draft',async()=>{
+    const before=await api('/plans');
+    await ui.scrollTo('按明确偏好试排');
+    await ui.tap('按明确偏好试排');
+    await ui.waitFor('计算试排');
+    await scrollDialogTo('2 跳');
+    await ui.tap('2 跳');
+    await scrollDialogTo('第 2 跳起');
+    await ui.tap('第 2 跳起');
+    await scrollDialogTo('固定第 1 跳 2A');
+    await ui.tap('固定第 1 跳 2A');
+    await scrollDialogTo('设置优先动作');
+    await ui.tap('设置优先动作');
+    await scrollDialogTo('优先 2Lo');
+    await ui.tap('优先 2Lo');
+    await ui.capture('structured-priority-selected');
+    await ui.tap('计算试排');
+    await ui.waitFor('候选 1 · 5.17 BV',60000);
+    await scrollDialogTo('优先命中 1/1 个动作');
+    await ui.waitFor('优先命中 1/1 个动作');
+    await scrollDialogTo('第 2 跳 2Lo · 优先命中');
+    await ui.capture('structured-priority-result');
+    assert.deepEqual(await api('/plans'),before,'A positive soft preference is still a read-only trial');
     await ui.tap('关闭试排');
   });
   await check('native structured preference preview keeps multiple fixed jumps and only opens on request',async()=>{

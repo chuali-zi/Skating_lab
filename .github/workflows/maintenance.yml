@@ -161,6 +161,10 @@ jobs:
             tmp/ci-device/structured-preview-result.json
             tmp/ci-device/structured-preview-adopted.png
             tmp/ci-device/structured-preview-adopted.json
+            tmp/ci-device/structured-priority-selected.png
+            tmp/ci-device/structured-priority-selected.json
+            tmp/ci-device/structured-priority-result.png
+            tmp/ci-device/structured-priority-result.json
             tmp/ci-device/structured-hard-conflict.png
             tmp/ci-device/structured-hard-conflict.json
             tmp/ci-device/structured-hard-result.png

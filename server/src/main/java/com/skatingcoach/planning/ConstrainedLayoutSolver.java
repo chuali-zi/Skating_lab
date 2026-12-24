@@ -34,8 +34,20 @@ public final class ConstrainedLayoutSolver {
         }
     }
     /** Exact action groups rated by the skater, not inferred probabilities. */
-    public record Preferences(Set<String> lessStableActions, Set<String> avoidInSecondHalf) {}
-    public record PreferenceFit(int lessStableCount, int avoidedActionInSecondHalfCount) {}
+    public record Preferences(Set<String> lessStableActions, Set<String> avoidInSecondHalf, Set<String> preferredActions) {
+        public Preferences(Set<String> lessStableActions, Set<String> avoidInSecondHalf) {
+            this(lessStableActions, avoidInSecondHalf, null);
+        }
+    }
+    public record PreferenceFit(int lessStableCount, int avoidedActionInSecondHalfCount,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            Integer preferredActionCount,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            Integer preferredActionTotal) {
+        public PreferenceFit(int lessStableCount, int avoidedActionInSecondHalfCount) {
+            this(lessStableCount, avoidedActionInSecondHalfCount, null, null);
+        }
+    }
     /** Positions are 1-based; elements describe a solo or full group, never a substring. */
     public record Conditions(Set<String> requiredElements, Set<String> forbiddenElements,
                              Set<String> forbiddenJumpCodes, Map<Integer, String> fixedPositions) {}
@@ -43,7 +55,13 @@ public final class ConstrainedLayoutSolver {
     public record Issue(String code, String subject) {}
     public record PreferenceMatch(int position, String action) {}
     public record PreferenceDetails(List<PreferenceMatch> lessStableActions,
-                                    List<PreferenceMatch> avoidedActionsInSecondHalf) {}
+                                    List<PreferenceMatch> avoidedActionsInSecondHalf,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            List<PreferenceMatch> preferredActions) {
+        public PreferenceDetails(List<PreferenceMatch> lessStableActions, List<PreferenceMatch> avoidedActionsInSecondHalf) {
+            this(lessStableActions, avoidedActionsInSecondHalf, null);
+        }
+    }
     public record Candidate(List<Element> elements, Evaluation evaluation, PreferenceFit preferenceFit,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
             PreferenceDetails preferenceDetails) {
@@ -138,13 +156,14 @@ public final class ConstrainedLayoutSolver {
         if (options.isEmpty()) return issue(Outcome.INPUT_CONFLICT, "NO_CONFIRMED_ACTIONS", "");
 
         var preferences = input.preferences();
-        final Set<String> lessStable, avoidLate;
+        final Set<String> lessStable, avoidLate, preferred;
         try {
             if (preferences != null && (size(preferences.lessStableActions()) > MAX_CHOICES
-                    || size(preferences.avoidInSecondHalf()) > MAX_CHOICES))
+                    || size(preferences.avoidInSecondHalf()) > MAX_CHOICES || size(preferences.preferredActions()) > MAX_CHOICES))
                 return issue(Outcome.INPUT_CONFLICT, "PREFERENCES_TOO_LARGE", "");
             lessStable = normalized(preferences == null ? null : preferences.lessStableActions(), false);
             avoidLate = normalized(preferences == null ? null : preferences.avoidInSecondHalf(), false);
+            preferred = normalized(preferences == null ? null : preferences.preferredActions(), false);
         } catch (IllegalArgumentException malformed) {
             return issue(Outcome.INPUT_CONFLICT, "INVALID_PREFERENCE_ACTION", malformed.getMessage());
         }
@@ -155,8 +174,8 @@ public final class ConstrainedLayoutSolver {
         options.sort(Comparator.comparing((Option o) -> !notPinned.contains(o.key()))
                 .thenComparing(Option::base, Comparator.reverseOrder()).thenComparing(Option::key)
                 .thenComparing(o -> o.type().name()));
-        var worker = new Search(resolved, confirmed, options, locked, slots, split, lessStable, avoidLate, Math.max(0, Math.min(MAX_NODES, budget)), prunePreferencePrefixes);
-        worker.visit(new ArrayList<>(), notPinned, options.stream().anyMatch(o -> o.jumps().stream().anyMatch(ScoringService::isAxel)), 0, 0, 0);
+        var worker = new Search(resolved, confirmed, options, locked, slots, split, lessStable, avoidLate, preferred, Math.max(0, Math.min(MAX_NODES, budget)), prunePreferencePrefixes);
+        worker.visit(new ArrayList<>(), notPinned, options.stream().anyMatch(o -> o.jumps().stream().anyMatch(ScoringService::isAxel)), 0, 0, 0, new HashSet<>());
         boolean complete = !worker.exhausted;
         Outcome outcome = !worker.best.isEmpty() ? Outcome.FOUND : !complete ? Outcome.SEARCH_BUDGET_EXHAUSTED
                 : worker.incompleteScoring ? Outcome.RULES_UNRESOLVED : Outcome.NO_LEGAL_LAYOUT;
@@ -167,7 +186,7 @@ public final class ConstrainedLayoutSolver {
         final ResolvedRule resolved;
         final Function<List<Element>, Evaluation> evaluate;
         final List<Option> earlyOptions, lateOptions;
-        final Set<String> lessStable, avoidLate;
+        final Set<String> lessStable, avoidLate, preferred;
         final Comparator<Candidate> rank;
         final Map<Integer, String> locks;
         final int slots, split, budget;
@@ -178,16 +197,18 @@ public final class ConstrainedLayoutSolver {
         int nodes;
 
         Search(ResolvedRule resolved, SelectionPolicy selection, List<Option> options,
-               Map<Integer, String> locks, int slots, int split, Set<String> lessStable, Set<String> avoidLate, int budget, boolean prunePreferencePrefixes) {
+               Map<Integer, String> locks, int slots, int split, Set<String> lessStable, Set<String> avoidLate, Set<String> preferred, int budget, boolean prunePreferencePrefixes) {
             this.resolved = resolved;
             this.evaluate = scoring.layoutEvaluator(resolved.ruleSet(), selection, split);
             this.split = split;
             this.lessStable = lessStable;
             this.avoidLate = avoidLate;
+            this.preferred = preferred;
             this.earlyOptions = ordered(options, Set.of());
             this.lateOptions = ordered(options, avoidLate);
             this.rank = Comparator.comparingInt((Candidate c) -> c.preferenceFit() == null ? 0 : c.preferenceFit().lessStableCount())
                     .thenComparingInt(c -> c.preferenceFit() == null ? 0 : c.preferenceFit().avoidedActionInSecondHalfCount())
+                    .thenComparingInt(c -> -coverage(c.preferenceFit()))
                     .thenComparing(c -> c.evaluation().evaluatedTotal(), Comparator.reverseOrder())
                     .thenComparing(c -> c.elements().stream().map(e -> e.type().name() + ":" + ScoringService.elementKey(e))
                             .reduce("", (a, b) -> a + "/" + b));
@@ -207,10 +228,11 @@ public final class ConstrainedLayoutSolver {
         }
 
         private List<Option> ordered(List<Option> options, Set<String> phaseAvoid) {
-            if (lessStable.isEmpty() && phaseAvoid.isEmpty()) return options;
+            if (lessStable.isEmpty() && phaseAvoid.isEmpty() && preferred.isEmpty()) return options;
             return options.stream().sorted(Comparator
                     .comparing((Option o) -> lessStable.contains(o.key()))
-                    .thenComparing(o -> phaseAvoid.contains(o.key()))).toList();
+                    .thenComparing(o -> phaseAvoid.contains(o.key()))
+                    .thenComparing(o -> !preferred.contains(o.key()))).toList();
         }
 
         // Only explain the retained layouts, not the thousands of rejected candidates.
@@ -218,29 +240,36 @@ public final class ConstrainedLayoutSolver {
             if (candidate.preferenceFit() == null) return candidate;
             var unstable = new ArrayList<PreferenceMatch>();
             var late = new ArrayList<PreferenceMatch>();
+            var positive = new ArrayList<PreferenceMatch>();
+            var counted = new HashSet<String>();
             for (int i = 0; i < candidate.elements().size(); i++) {
                 var action = ScoringService.elementKey(candidate.elements().get(i));
                 if (lessStable.contains(action)) unstable.add(new PreferenceMatch(i + 1, action));
                 if (i >= split && avoidLate.contains(action)) late.add(new PreferenceMatch(i + 1, action));
+                if (preferred.contains(action) && counted.add(action)) positive.add(new PreferenceMatch(i + 1, action));
             }
             return new Candidate(candidate.elements(), candidate.evaluation(), candidate.preferenceFit(),
-                    new PreferenceDetails(List.copyOf(unstable), List.copyOf(late)));
+                    new PreferenceDetails(List.copyOf(unstable), List.copyOf(late), preferred.isEmpty() ? null : List.copyOf(positive)));
         }
 
-        private boolean cannotImprovePreferenceRank(int depth, int unstable, int late) {
+        private boolean cannotImprovePreferenceRank(int depth, int unstable, int late, int matched) {
             if (!prunePreferencePrefixes || best.size() < MAX_RESULT) return false;
             var worst = best.get(MAX_RESULT - 1).preferenceFit();
             // Every completion must pay the remaining fixed-position penalties.
             // Equal bounds still compete on BV and the deterministic tie-break.
             int minUnstable = unstable + fixedUnstableRemaining[depth];
             int minLate = late + fixedLateRemaining[depth];
-            return worst != null && (minUnstable > worst.lessStableCount()
-                    || (minUnstable == worst.lessStableCount() && minLate > worst.avoidedActionInSecondHalfCount()));
+            if (worst == null) return false;
+            if (minUnstable != worst.lessStableCount()) return minUnstable > worst.lessStableCount();
+            if (minLate != worst.avoidedActionInSecondHalfCount()) return minLate > worst.avoidedActionInSecondHalfCount();
+            // An added row can cover at most one new exact action. This is an optimistic
+            // upper bound even if a lock or exclusion prevents reaching it.
+            return Math.min(preferred.size(), matched + slots - depth) < coverage(worst);
         }
 
         void visit(List<Element> rows, Set<String> missing, boolean repertoireHasAxel,
-                   int groupCount, int unstable, int late) {
-            if (cannotImprovePreferenceRank(rows.size(), unstable, late)) return;
+                   int groupCount, int unstable, int late, Set<String> matchedPreferred) {
+            if (cannotImprovePreferenceRank(rows.size(), unstable, late, matchedPreferred.size())) return;
             if (exhausted) return;
             if (nodes >= budget) { exhausted = true; return; }
             nodes++;
@@ -256,7 +285,9 @@ public final class ConstrainedLayoutSolver {
                     incompleteScoring = true;
                     return;
                 }
-                var fit = lessStable.isEmpty() && avoidLate.isEmpty() ? null : new PreferenceFit(unstable, late);
+                var fit = lessStable.isEmpty() && avoidLate.isEmpty() && preferred.isEmpty() ? null
+                        : new PreferenceFit(unstable, late, preferred.isEmpty() ? null : matchedPreferred.size(),
+                            preferred.isEmpty() ? null : preferred.size());
                 var candidate = new Candidate(List.copyOf(rows), eval, fit);
                 if (best.size() == MAX_RESULT && rank.compare(candidate, best.get(MAX_RESULT - 1)) >= 0) return;
                 best.add(candidate);
@@ -280,9 +311,11 @@ public final class ConstrainedLayoutSolver {
                         || (!zayak.quadAllowed() && option.jumps().stream().anyMatch(j -> ScoringService.revolutionsOf(j) >= 4)))) continue;
                 rows.add(new Element("e" + next, option.type(), option.jumps()));
                 boolean met = missing.remove(option.key());
+                boolean newCoverage = preferred.contains(option.key()) && matchedPreferred.add(option.key());
                 visit(rows, missing, repertoireHasAxel, nextGroupCount,
                       unstable + (lessStable.contains(option.key()) ? 1 : 0),
-                      late + (size >= split && avoidLate.contains(option.key()) ? 1 : 0));
+                      late + (size >= split && avoidLate.contains(option.key()) ? 1 : 0), matchedPreferred);
+                if (newCoverage) matchedPreferred.remove(option.key());
                 if (met) missing.add(option.key());
                 rows.remove(size);
                 if (exhausted) return;
@@ -290,6 +323,9 @@ public final class ConstrainedLayoutSolver {
         }
     }
 
+    private static int coverage(PreferenceFit fit) {
+        return fit == null || fit.preferredActionCount() == null ? 0 : fit.preferredActionCount();
+    }
     private static int size(Set<String> values) { return values == null ? 0 : values.size(); }
     private static Result issue(Outcome outcome, String code, String subject) {
         return new Result(outcome, false, 0, null, List.of(new Issue(code, subject == null ? "" : subject)), List.of());
