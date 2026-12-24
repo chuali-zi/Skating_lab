@@ -105,6 +105,18 @@ try {
       assert(rescore.ok);
       assert.equal((await rescore.json()).evaluatedTotal,candidate.evaluation.evaluatedTotal);
     }
+    const bannedPart=await post('/scoring/solve-layout',{...request,
+      conditions:{...request.conditions,forbiddenJumpCodes:['3S']}});
+    assert(bannedPart.ok);
+    const bannedResult=await bannedPart.json();
+    assert.equal(bannedResult.outcome,'INPUT_CONFLICT');
+    assert.equal(bannedResult.issues[0].code,'REQUIRED_OR_FIXED_ACTION_FORBIDDEN');
+    const globallyBanned=await post('/scoring/solve-layout',{...request,
+      conditions:{fixedPositions:{1:'2A'},forbiddenJumpCodes:['3S']}});
+    assert(globallyBanned.ok);
+    const globallyBannedResult=await globallyBanned.json();
+    assert.equal(globallyBannedResult.outcome,'FOUND');
+    assert(globallyBannedResult.candidates.every(c=>c.elements.every(e=>!e.jumps.includes('3S'))));
     // This preference must affect selection before a BV-only top-three cut.
     const pinnedOnly={...request,conditions:{fixedPositions:{1:'2A'}}};
     const baseline=await post('/scoring/solve-layout',pinnedOnly);
@@ -194,7 +206,7 @@ try {
     await ui.capture('prepare');
     assert((await api('/catalog/jumps')).length>=20);
   });
-  await check('native structured preference preview keeps multiple fixed jumps and only opens on request',async()=>{
+  await check('native required and forbidden conditions prevent conflicts and constrain read-only trial layouts',async()=>{
     const before=await api('/plans');
     await ui.scrollTo('2周跳');
     await ui.tap('2周跳');
@@ -204,6 +216,40 @@ try {
     await ui.tap('2Lo');
     await ui.scrollTo('2F');
     await ui.tap('2F');
+    await ui.scrollTo('按明确偏好试排');
+    await ui.tap('按明确偏好试排');
+    await ui.waitFor('计算试排');
+    await scrollDialogTo('2 跳');
+    await ui.tap('2 跳');
+    await scrollDialogTo('第 2 跳起');
+    await ui.tap('第 2 跳起');
+    await scrollDialogTo('固定第 1 跳 2A');
+    await ui.tap('固定第 1 跳 2A');
+    await scrollDialogTo('设置必选与禁用');
+    await ui.tap('设置必选与禁用');
+    await scrollDialogTo('必选 2Lo');
+    await ui.tap('必选 2Lo');
+    await scrollDialogTo('禁用动作 2F');
+    await ui.tap('禁用动作 2F');
+    await scrollDialogTo('禁用跳种 2A');
+    await ui.tap('禁用跳种 2A');
+    await scrollDialogTo('必选或固定动作与禁用条件冲突：2A。');
+    await ui.waitFor('必选或固定动作与禁用条件冲突：2A。');
+    assert(!enabledActionVisible(await ui.read(),'计算试排'),'Conflict must disable solve');
+    await ui.capture('structured-hard-conflict');
+    await scrollDialogTo('禁用跳种 2A','up');
+    await ui.tap('禁用跳种 2A');
+    for(let retries=0; retries<15 && !enabledActionVisible(await ui.read(),'计算试排'); retries++) await sleep(200);
+    assert(enabledActionVisible(await ui.read(),'计算试排'),'Removing conflict re-enables solve');
+    await ui.tap('计算试排');
+    await ui.waitFor('候选 1 · 5.17 BV',60000);
+    await ui.waitFor('2A → 2Lo');
+    await ui.capture('structured-hard-result');
+    assert.deepEqual(await api('/plans'),before,'Hard constrained trial is read-only');
+    await ui.tap('关闭试排');
+  });
+  await check('native structured preference preview keeps multiple fixed jumps and only opens on request',async()=>{
+    const before=await api('/plans');
     await ui.scrollTo('按明确偏好试排');
     await ui.tap('按明确偏好试排');
     await ui.waitFor('计算试排');

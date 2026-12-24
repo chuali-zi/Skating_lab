@@ -56,6 +56,41 @@ class StructuredLayoutPreviewTest {
 
     }
 
+    @Test fun exactActionAndJumpTypeExclusionsHaveDifferentMeaning() {
+        val unrestricted = LayoutPreviewInput(3, 1, mapOf(1 to "2A"), required = setOf("3S+2T"), forbidden = setOf("3S"))
+        assertNull(unrestricted.conflict(target.actions))
+        val conditions = target.payload(unrestricted)["conditions"]!!.jsonObject
+        assertEquals("3S+2T", conditions["requiredElements"]!!.jsonArray.single().jsonPrimitive.content)
+        assertEquals("3S", conditions["forbiddenElements"]!!.jsonArray.single().jsonPrimitive.content)
+        assertTrue(unrestricted.permits("3S+2T"))
+        assertFalse(unrestricted.permits("3S"))
+        val forbiddenJump = unrestricted.copy(forbiddenJumps = setOf("3S"))
+        assertFalse(forbiddenJump.permits("3S+2T"))
+        assertFalse(forbiddenJump.permits("3S+2A+SEQ"))
+        assertTrue(forbiddenJump.conflict(target.actions)!!.contains("3S+2T"))
+        assertFails { target.payload(forbiddenJump) }
+        assertEquals("2Lo", target.payload(unrestricted.copy(forbiddenJumps = setOf("2Lo")))["conditions"]!!
+            .jsonObject["forbiddenJumpCodes"]!!.jsonArray.single().jsonPrimitive.content)
+        assertNotNull(unrestricted.copy(required = setOf("3S+3T")).conflict(target.actions))
+        assertNotNull(unrestricted.copy(slots = 1).conflict(target.actions))
+        assertNull(unrestricted.copy(required = setOf("2A"), slots = 1).conflict(target.actions))
+        assertNotNull(LayoutPreviewInput(2, 1, forbidden = target.actions.toSet()).conflict(target.actions))
+    }
+
+    @Test fun checksReturnedCandidatesForAllHardConstraints() {
+        val hard = LayoutPreviewInput(3, 1, mapOf(1 to "2A"), required = setOf("3S+2T"), forbidden = setOf("3S"),
+            forbiddenJumps = setOf("2Lo"))
+        val candidate = StructuredLayoutCandidate(listOf(
+            PlanElement("first", jumps = listOf("2A")),
+            PlanElement("middle", jumps = listOf("3S", "2T")),
+            PlanElement("last", jumps = listOf("2A")),
+        ), Evaluation())
+        assertTrue(hard.matches(candidate))
+        assertFalse(hard.matches(candidate.copy(elements = candidate.elements.map { it.copy(jumps = listOf("2A")) })))
+        assertFalse(hard.matches(candidate.copy(elements = candidate.elements.dropLast(1) + PlanElement("banned", jumps = listOf("3S")))))
+        assertFalse(hard.matches(candidate.copy(elements = candidate.elements.dropLast(1) + PlanElement("banned", jumps = listOf("2A", "2Lo")))))
+    }
+
     @Test fun resultNeverReplacesAnExistingOrChangedDraft() {
         assertTrue(target.canAdopt(state))
         assertFalse(target.canAdopt(state.copy(accountScope = "other")))

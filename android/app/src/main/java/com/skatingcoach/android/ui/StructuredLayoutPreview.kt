@@ -39,8 +39,9 @@ internal data class StructuredLayoutCandidate(
 internal data class StructuredLayoutIssue(val code: String, val subject: String = "") {
     fun label(): String = when (code) {
         "NO_CONFIRMED_ACTIONS" -> "请选择可用动作"
-        "REQUIRED_OR_FIXED_ACTION_FORBIDDEN" -> "固定动作含禁用动作"
-        "REQUIRED_OR_FIXED_ACTION_NOT_SELECTED" -> "固定动作不在已选清单中"
+        "REQUIRED_OR_FIXED_ACTION_FORBIDDEN" -> "必选或固定动作与禁用条件冲突"
+        "REQUIRED_OR_FIXED_ACTION_NOT_SELECTED" -> "必选或固定动作不在已选清单中"
+        "NOT_ENOUGH_FREE_POSITIONS" -> "剩余跳位不足以容纳全部必选动作"
         "FIXED_POSITION_OUT_OF_RANGE" -> "固定跳位超出编排范围"
         "INVALID_ACTION_CODE" -> "动作不符合当前规则"
         "INVALID_PREFERENCE_ACTION" -> "偏好动作格式无效"
@@ -64,7 +65,7 @@ internal data class StructuredLayoutResult(
         "FOUND" -> if (searchComplete) "已完成本次有约束搜索" else "已找到合法候选，搜索预算已用完，可能还有更好方案"
         "NO_LEGAL_LAYOUT" -> if (searchComplete) "已确认没有符合条件的合法编排" else "尚未确认是否有解"
         "SEARCH_BUDGET_EXHAUSTED" -> "搜索预算已用完，尚未找到方案"
-        "INPUT_CONFLICT" -> "输入条件冲突，请检查动作与固定跳位"
+        "INPUT_CONFLICT" -> "输入条件冲突，请检查必选、禁用与固定跳位"
         "RULES_UNRESOLVED" -> "当前规则资料不足，无法确认计分与合法性"
         else -> "未取得可用的求解结果"
     }
@@ -130,18 +131,19 @@ internal data class LayoutPreviewTarget(val accountScope: String, val draft: Loc
     }
 
     fun payload(input: LayoutPreviewInput): JsonObject {
-        val allowed = actions.toSet()
         require(input.slots in 1..maxSlots && input.split in 0..input.slots)
-        require(input.fixedPositions.keys.all { it in 1..input.slots })
-        require(allowed.containsAll(input.fixedPositions.values))
-        require(allowed.containsAll(input.unstable) && allowed.containsAll(input.avoidLate))
+        require(input.conflict(actions) == null) { input.conflict(actions) ?: "无效条件" }
         return buildJsonObject {
             put("ruleProfileId", profile.id)
             (draft.ruleSet ?: profile.ruleSet)?.let { put("ruleSet", it) }
             put("selection", Json.encodeToJsonElement(selection))
             put("slots", input.slots)
             put("secondHalfStartIndex", input.split)
-            if (input.fixedPositions.isNotEmpty()) put("conditions", buildJsonObject {
+            if (input.fixedPositions.isNotEmpty() || input.required.isNotEmpty() ||
+                input.forbidden.isNotEmpty() || input.forbiddenJumps.isNotEmpty()) put("conditions", buildJsonObject {
+                put("requiredElements", Json.encodeToJsonElement(input.required.sorted()))
+                put("forbiddenElements", Json.encodeToJsonElement(input.forbidden.sorted()))
+                put("forbiddenJumpCodes", Json.encodeToJsonElement(input.forbiddenJumps.sorted()))
                 put("fixedPositions", buildJsonObject {
                     input.fixedPositions.toSortedMap().forEach { (position, action) -> put(position.toString(), action) }
                 })
@@ -157,7 +159,27 @@ internal data class LayoutPreviewTarget(val accountScope: String, val draft: Loc
 internal data class LayoutPreviewInput(
     val slots: Int, val split: Int, val fixedPositions: Map<Int, String> = emptyMap(),
     val unstable: Set<String> = emptySet(), val avoidLate: Set<String> = emptySet(),
+    val required: Set<String> = emptySet(), val forbidden: Set<String> = emptySet(),
+    val forbiddenJumps: Set<String> = emptySet(),
 ) {
+    fun permits(action: String): Boolean =
+        action !in forbidden && action.removeSuffix("+SEQ").split('+').none { it in forbiddenJumps }
+
+    fun conflict(actions: List<String>): String? {
+        val selected = actions.toSet()
+        if (fixedPositions.keys.any { it !in 1..slots }) return "固定跳位超出编排范围。"
+        if (!selected.containsAll(required + forbidden + fixedPositions.values + unstable + avoidLate) ||
+            !actions.flatMap { it.removeSuffix("+SEQ").split('+') }.containsAll(forbiddenJumps))
+            return "条件包含未选择的动作。"
+        val needed = required + fixedPositions.values
+        val blocked = needed.filterNot(::permits).sorted()
+        if (blocked.isNotEmpty()) return "必选或固定动作与禁用条件冲突：${blocked.joinToString("、")}。"
+        if ((required - fixedPositions.values.toSet()).size > slots - fixedPositions.size)
+            return "剩余跳位不足，请减少必选动作或解除固定跳位。"
+        if (selected.none(::permits)) return "没有可用动作，请解除部分禁用条件。"
+        return null
+    }
+
     fun strandedPositions(newCount: Int): List<Int> = fixedPositions.keys.filter { it > newCount }.sorted()
 
     fun resize(newCount: Int, bonusLastElements: Int): LayoutPreviewInput? {
@@ -172,9 +194,12 @@ internal data class LayoutPreviewInput(
     }
 
     fun matches(candidate: StructuredLayoutCandidate): Boolean =
-        candidate.elements.size == slots && fixedPositions.all { (position, action) ->
-            candidate.elements.getOrNull(position - 1)?.let(::jumpNotation) == action
-        }
+        candidate.elements.size == slots &&
+            candidate.elements.all { permits(jumpNotation(it)) } &&
+            candidate.elements.map(::jumpNotation).containsAll(required) &&
+            fixedPositions.all { (position, action) ->
+                candidate.elements.getOrNull(position - 1)?.let(::jumpNotation) == action
+            }
 }
 
 internal fun StructuredLayoutResult.adoptableCandidate(index: Int): StructuredLayoutCandidate? {
@@ -203,6 +228,9 @@ internal fun StructuredLayoutDialog(
         initialSlots, ProgramReorderHelper.effectiveSplitIndex(initialSlots, target.draft.secondHalfStartIndex.takeIf { target.draft.elements.size == initialSlots }, target.profile.bonusLastElements)
     )) }
     var selectedPosition by remember(target) { mutableIntStateOf(1) }
+    var hardExpanded by remember(target) { mutableStateOf(false) }
+    val conflict = input.conflict(actions)
+    val jumpCodes = remember(actions) { actions.flatMap { it.removeSuffix("+SEQ").split('+') }.distinct().sorted() }
     var result by remember(target) { mutableStateOf<StructuredLayoutResult?>(null) }
     var baseline by remember(target) { mutableStateOf<Evaluation?>(null) }
     var savedCopies by remember(target) { mutableStateOf<Map<Int, PlanView>>(emptyMap()) }
@@ -224,8 +252,9 @@ internal fun StructuredLayoutDialog(
         title = { Text("按明确偏好试排") },
         text = {
             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("直接计算合法编排。固定跳位是硬条件；不太稳和后半程不宜只改变合法候选的排序。", style = MaterialTheme.typography.bodySmall)
+                Text("直接计算合法编排。固定、必选和禁用是硬条件；不太稳和后半程不宜只改变合法候选的排序。", style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                conflict?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 result?.let { output ->
                     Text(output.statusLabel(), style = MaterialTheme.typography.titleSmall)
                     output.issues.forEach { issue ->
@@ -334,6 +363,42 @@ internal fun StructuredLayoutDialog(
                             label = { Text("固定第 $selectedPosition 跳 $action") })
                     }
                 }
+                HorizontalDivider()
+                OutlinedButton(onClick = { hardExpanded = !hardExpanded }, enabled = !busy) {
+                    Text(if (hardExpanded) "收起必选与禁用" else "设置必选与禁用")
+                }
+                if (input.required.isNotEmpty()) Text("必选：${input.required.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
+                if (input.forbidden.isNotEmpty()) Text("禁用完整动作：${input.forbidden.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
+                if (input.forbiddenJumps.isNotEmpty()) Text("禁用单跳及其连跳：${input.forbiddenJumps.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
+                if (hardExpanded) {
+                    Text("仅影响本次试排，不修改可用动作清单。必选完整动作至少出现一次。", style = MaterialTheme.typography.bodySmall)
+                    Text("必选完整动作", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        actions.forEach { action ->
+                            FilterChip(selected = action in input.required, enabled = !busy, onClick = {
+                                edit(input.copy(required = if (action in input.required) input.required - action else input.required + action))
+                            }, label = { Text("必选 $action") })
+                        }
+                    }
+                    Text("禁用完整动作（不禁止其组成跳）", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        actions.forEach { action ->
+                            FilterChip(selected = action in input.forbidden, enabled = !busy, onClick = {
+                                edit(input.copy(forbidden = if (action in input.forbidden) input.forbidden - action else input.forbidden + action))
+                            }, label = { Text("禁用动作 $action") })
+                        }
+                    }
+                    Text("禁用跳种（连跳、序列中也不得出现）", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        jumpCodes.forEach { code ->
+                            FilterChip(selected = code in input.forbiddenJumps, enabled = !busy, onClick = {
+                                edit(input.copy(forbiddenJumps = if (code in input.forbiddenJumps) input.forbiddenJumps - code else input.forbiddenJumps + code))
+                            }, label = { Text("禁用跳种 $code") })
+                        }
+                    }
+                }
+                conflict?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                HorizontalDivider()
                 Text("不太稳的完整动作（可多选）", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     actions.forEach { action ->
@@ -354,7 +419,7 @@ internal fun StructuredLayoutDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && actions.isNotEmpty() && target.maxSlots > 0, onClick = {
+            TextButton(enabled = !busy && conflict == null && actions.isNotEmpty() && target.maxSlots > 0, onClick = {
                 val submitted = input
                 result = null
                 baseline = null
@@ -366,8 +431,9 @@ internal fun StructuredLayoutDialog(
                         val response = client.post<StructuredLayoutResult>("/api/v1/scoring/solve-layout", target.payload(submitted))
                         if (response.outcome == "FOUND" &&
                             (response.secondHalfStartIndex != submitted.split || response.candidates.isEmpty() ||
-                                response.candidates.any { !submitted.matches(it) })) {
-                            error = "求解结果与本次固定跳位或分界不一致，请重试。"
+                                response.candidates.any { candidate -> !submitted.matches(candidate) ||
+                                    candidate.elements.any { jumpNotation(it) !in actions } })) {
+                            error = "求解结果与本次硬条件、可用动作或分界不一致，请重试。"
                         } else {
                             if (response.outcome == "FOUND" && target.draft.elements.isNotEmpty()) {
                                 try {
