@@ -386,10 +386,23 @@ try {
     await ui.tap('跳位 2');
     await scrollDialogTo('固定第 2 跳 2Lo');
     await ui.tap('固定第 2 跳 2Lo');
-    await scrollDialogTo('1 跳','up');
+    // Collapse without clearing anything, then verify both pins before attempting a count change.
+    await scrollDialogTo('收起固定跳位','up');
+    await ui.tap('收起固定跳位');
+    const bothPins='硬条件：固定：第 1 跳 2A、第 2 跳 2Lo';
+    await scrollDialogTo(bothPins,'up');
+    await ui.waitFor(bothPins);
+    await scrollDialogTo('1 跳');
+    assert(enabledActionVisible(await ui.read(),'1 跳'),'The reduce-count chip must be actually clickable');
     await ui.tap('1 跳');
-    await ui.waitFor('请先解除第 2 跳的固定动作，再减少跳数。');
+    const pinnedWarning='请先解除第 2 跳的固定动作，再减少跳数。';
+    await scrollDialogTo(pinnedWarning);
+    await ui.waitFor(pinnedWarning);
     await ui.capture('structured-preview-pins-protected');
+    await scrollDialogTo(bothPins,'up');
+    await ui.waitFor(bothPins);
+    await scrollDialogTo('本次试排：2 跳 · 第 2 跳起为后半程','up');
+    await ui.waitFor('本次试排：2 跳 · 第 2 跳起为后半程');
     await scrollDialogTo('设置稳定性偏好');
     await ui.tap('设置稳定性偏好');
     await scrollDialogTo('2A 不太稳');

@@ -284,6 +284,7 @@ internal fun StructuredLayoutDialog(
     var baseline by remember(target) { mutableStateOf<Evaluation?>(null) }
     var savedCopies by remember(target) { mutableStateOf<Map<Int, PlanView>>(emptyMap()) }
     var error by remember(target) { mutableStateOf<String?>(null) }
+    var resizeError by remember(target) { mutableStateOf<String?>(null) }
     var busy by remember(target) { mutableStateOf(false) }
     var savingCopy by remember(target) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -294,6 +295,7 @@ internal fun StructuredLayoutDialog(
         baseline = null
         savedCopies = emptyMap()
         error = null
+        resizeError = null
     }
     LaunchedEffect(result) { if (result != null) scroll.scrollTo(0) }
     AlertDialog(
@@ -391,7 +393,7 @@ internal fun StructuredLayoutDialog(
                             val resized = input.resize(count, target.profile.bonusLastElements)
                             if (resized == null) {
                                 val positions = input.strandedPositions(count).joinToString("、")
-                                error = "请先解除第 $positions 跳的固定动作，再减少跳数。"
+                                resizeError = "请先解除第 $positions 跳的固定动作，再减少跳数。"
                             } else {
                                 selectedPosition = selectedPosition.coerceAtMost(count)
                                 edit(resized)
@@ -399,6 +401,7 @@ internal fun StructuredLayoutDialog(
                         }, label = { Text("$count 跳") })
                     }
                 }
+                resizeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Text("后半程分界 · 按跳位，不需填秒数", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     (0..input.slots).forEach { split ->
@@ -524,6 +527,7 @@ internal fun StructuredLayoutDialog(
                 baseline = null
                 savedCopies = emptyMap()
                 error = null
+                resizeError = null
                 busy = true
                 scope.launch {
                     try {
