@@ -1027,6 +1027,138 @@ try {
     assert.deepEqual(await api('/plans/'+a.id),cloud,'Loading the newer version is read-only');
   });
 
+  await check('airplane mode main draft survives process death and explicit reconnect save',async()=>{
+    // Reuse the independently refreshed, saved P18 main program from the prior check.
+    // The flight-mode test runs only against the disposable Android emulator.
+    const app='com.skatingcoach.android';
+    assert((process.env.ADB_SERIAL || 'emulator-5554').startsWith('emulator-'),
+      'Flight-mode acceptance requires a disposable emulator');
+    const source=await api('/plans/'+continuationFixture.id);
+    assert.equal(source.kind,'MAIN');
+    assert.deepEqual(source.body.elements.map(e=>e.jumps.join('+')),['3Lz+2T','2A+2T','2S']);
+    const original=await api('/plans');
+    await awaitRenderedOrder(['3Lz+2T','2A+2T','2S'],'Saved source opens before offline edit');
+    const reversePort=ui.adb('reverse','--list').match(/\btcp:8080\s+(tcp:\d+)\b/)?.[1];
+    assert(reversePort,'Expected disposable loopback service mapping');
+    const networkState=() => ({
+      airplaneMode:ui.adb('shell','settings','get','global','airplane_mode_on').trim(),
+      wifi:ui.adb('shell','settings','get','global','wifi_on').trim(),
+      mobileData:ui.adb('shell','settings','get','global','mobile_data').trim(),
+      backendReverseMapped:/\btcp:8080\s+tcp:\d+\b/.test(ui.adb('reverse','--list')),
+    });
+    const before=networkState();
+    const evidence={sourceRevision:source.revision,before};
+    assert.equal(before.airplaneMode,'0','Baseline must be online');
+    assert.equal(before.backendReverseMapped,true);
+    const assertDisconnected=async phase=>{
+      let observed;
+      for(let n=0;n<12;n++){
+        observed=networkState();
+        if(observed.airplaneMode==='1' && observed.wifi==='0' && !observed.backendReverseMapped) break;
+        await sleep(300);
+      }
+      assert.equal(observed.airplaneMode,'1','Actual emulator flight mode must be enabled');
+      assert.equal(observed.wifi,'0','Wi-Fi must be explicitly disabled');
+      assert.equal(observed.backendReverseMapped,false,'The app loopback path to the test service must be removed');
+      evidence[phase]=observed;
+    };
+    const localOrder=['3Lz+2T','2A+2T','2Lo'];
+    const ensureMainPane=async()=>{
+      await ui.tap('编排');
+      const nodes=await ui.waitFor('主编排');
+      if(!nodes.some(n=>n.text==='保存方案')) await ui.tap('主编排');
+      await ui.waitFor('保存方案');
+    };
+    const verifyLocalMain=async phase=>{
+      await awaitRenderedOrder(localOrder,phase);
+      const nodes=await ui.waitFor('仅本机草稿');
+      assert(nodes.some(n=>n.text==='保存方案'));
+      assert(!enabledActionVisible(nodes,'保存方案'),'Offline mode must not allow cloud save');
+    };
+    try {
+      ui.adb('shell','cmd','connectivity','airplane-mode','enable');
+      ui.adb('shell','svc','wifi','disable');
+      ui.adb('shell','svc','data','disable');
+      ui.adb('reverse','--remove','tcp:8080');
+      await assertDisconnected('beforeOfflineEdit');
+      await ui.tap('档案');
+      await ui.tap('离线编辑');
+      await ui.waitFor('连接服务');
+      await ui.waitFor('仅本机草稿');
+      await ui.scrollTo('03');
+      await editRow('03','2Lo');
+      await verifyLocalMain('Edited in airplane mode');
+      await ui.capture('main-offline-edited');
+      assert.deepEqual(await api('/plans/'+source.id),source,'Offline editing must not alter the hosted source');
+
+      const oldPid=ui.adb('shell','pidof',app).trim();
+      assert.match(oldPid,/^\d+$/);
+      ui.adb('shell','am','force-stop',app);
+      ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+      await ui.waitFor('连接服务');
+      const newPid=ui.adb('shell','pidof',app).trim();
+      assert.match(newPid,/^\d+$/);
+      assert.notEqual(newPid,oldPid,'A new application process must launch');
+      evidence.processRecreated=true;
+      await assertDisconnected('afterProcessRestart');
+      await ensureMainPane();
+      await verifyLocalMain('Reopened local main in flight mode after force stop');
+      await ui.capture('main-offline-reopened');
+      // Read the actual editor field, not just a row label, to verify timing retention.
+      await ui.scrollTo('03');
+      await ui.tap('03');
+      await ui.waitFor('编辑第');
+      await ui.scrollTo('起跳时间');
+      await ui.tap('起跳时间');
+      await ui.scrollTo('合乐参考秒数');
+      const fields=(await ui.read()).filter(n=>n.type.endsWith('EditText'));
+      assert(fields.some(n=>n.text==='2Lo'),'The edited action must persist in its input field');
+      assert(fields.some(n=>n.text==='180'),'The retained third jump time must be 180 seconds');
+      await ui.capture('main-offline-reopened-fields');
+      ui.adb('shell','input','keyevent','KEYCODE_BACK');
+      await verifyLocalMain('Closing the row editor keeps the reopened main');
+      assert.deepEqual(await api('/plans'),original,'No hosted plans changed while offline');
+    } finally {
+      // Restore only the disposable emulator's own recorded network settings.
+      ui.adb('shell','cmd','connectivity','airplane-mode',before.airplaneMode==='1'?'enable':'disable');
+      if(['0','1'].includes(before.wifi)) ui.adb('shell','svc','wifi',before.wifi==='1'?'enable':'disable');
+      if(['0','1'].includes(before.mobileData)) ui.adb('shell','svc','data',before.mobileData==='1'?'enable':'disable');
+      ui.adb('reverse','tcp:8080',reversePort);
+      evidence.restored=networkState();
+      await writeFile(path.join(artifactDir,'main-offline-network.json'),JSON.stringify(evidence,null,2));
+    }
+    assert.equal(evidence.restored.airplaneMode,'0');
+    assert.equal(evidence.restored.backendReverseMapped,true);
+    await ui.tap('连接服务');
+    await ui.waitFor('连接 Skating Lab 服务');
+    await ui.tap('连接',{last:true});
+    await ui.waitFor('切换规则',60000);
+    await ensureMainPane();
+    await awaitRenderedOrder(localOrder,'Reconnection preserves the unsaved offline edit');
+    await awaitSettledSave('保存方案');
+    assert.deepEqual(await api('/plans'),original,'Reconnect is read-only until explicit save');
+    await ui.capture('main-offline-reconnected');
+    await ui.tap('保存方案');
+    const synced=await awaitPlan(p=>p.id===source.id && p.revision>source.revision);
+    assert.equal(synced.revision,source.revision+1,'One explicit save advances exactly one revision');
+    assert.equal(synced.title,source.title);
+    assert.deepEqual(actionRows(synced),actionRows(source).map((e,i)=>i===2?{...e,jumps:['2Lo']}:e));
+    for(const field of ['ruleProfileId','ruleSet','secondHalfStartIndex'])
+      assert.deepEqual(synced.body[field],source.body[field],field);
+    // Availability is a set by contract; JSON array ordering is not an edit.
+    for(const field of ['selectedSingles','selectedCombinations','selectedSequences','globallyExcludedJumps'])
+      assert.deepEqual([...(synced.body.selection[field]??[])].sort(),[...(source.body.selection[field]??[])].sort(),field);
+    const otherPlans=plans=>plans.filter(p=>p.id!==source.id).sort((a,b)=>a.id.localeCompare(b.id));
+    assert.deepEqual(otherPlans(await api('/plans')),otherPlans(original),'Explicit save must not modify any other program or recovery');
+    await awaitSettledSave('保存方案');
+    await ui.capture('main-offline-synced');
+    evidence.reconnectedWithoutSaving=true;
+    evidence.explicitSaveRevision=synced.revision;
+    evidence.offlineBeforeReconnectUnchanged=true;
+    evidence.savedRowIdsPreserved=true;
+    await writeFile(path.join(artifactDir,'main-offline-network.json'),JSON.stringify(evidence,null,2));
+  });
+
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {
   report.finishedAt=new Date().toISOString();

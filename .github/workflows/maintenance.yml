@@ -197,6 +197,17 @@ jobs:
             tmp/ci-device/recovery-merge-conflict.png
             tmp/ci-device/recovery-merge-preview.png
             tmp/ci-device/recovery-merged.png
+            tmp/ci-device/main-offline-edited.png
+            tmp/ci-device/main-offline-edited.json
+            tmp/ci-device/main-offline-reopened.png
+            tmp/ci-device/main-offline-reopened.json
+            tmp/ci-device/main-offline-reopened-fields.png
+            tmp/ci-device/main-offline-reopened-fields.json
+            tmp/ci-device/main-offline-reconnected.png
+            tmp/ci-device/main-offline-reconnected.json
+            tmp/ci-device/main-offline-synced.png
+            tmp/ci-device/main-offline-synced.json
+            tmp/ci-device/main-offline-network.json
             tmp/ci-device/recovery-offline-reopened.png
             tmp/ci-device/recovery-offline-picker.png
             tmp/ci-device/recovery-offline-time.png

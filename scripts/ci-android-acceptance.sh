@@ -142,8 +142,9 @@ jq -e '
     "offline recovery survives process death, logout and exact save acknowledgement",
     "open both seasons and replay historical solo repetition without mutating the stored plan",
     "record a second missed combination without changing the first recovery or the next takeoff",
-    "recover a local main draft after visiting a different program recovery"
+    "recover a local main draft after visiting a different program recovery",
+    "airplane mode main draft survives process death and explicit reconnect save"
   ] | sort)
   and all(.checks[]; .status == "passed")
 ' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
-printf '### Android emulator acceptance\nSixteen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
+printf '### Android emulator acceptance\nSeventeen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
