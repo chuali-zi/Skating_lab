@@ -62,14 +62,21 @@ async function awaitSettledSave(label) {
   throw new Error('Save did not settle in expected pane: '+label);
 }
 async function scrollDialogTo(label,direction="down"){
-  for (let step=0; step<12; step++) {
-    const nodes=await ui.read();
-    const match=nodes.find(n=>n.text===label || n.label===label);
-    if(match) return;
-    const gesture=dialogScrollGesture(nodes,'按明确偏好试排','计算试排',direction);
-    assert(gesture,'Expected one actual dialog scroll viewport');
-    ui.adb('shell','input','swipe',...gesture.map(String),'450');
-    await sleep(350);
+  for (const way of [direction,direction==='down'?'up':'down']) {
+    let previous;
+    for (let step=0; step<12; step++) {
+      const nodes=await ui.read();
+      const match=nodes.find(n=>n.text===label || n.label===label);
+      if(match) return;
+      const gesture=dialogScrollGesture(nodes,'按明确偏好试排','计算试排',way);
+      assert(gesture,'Expected one actual dialog scroll viewport');
+      // Accordion expansion may shift the scroll position. Reverse only at the end.
+      const signature=JSON.stringify(nodes.filter(n=>n.text||n.label).map(n=>[n.text,n.label,n.coordinates]));
+      if(signature===previous) break;
+      previous=signature;
+      ui.adb('shell','input','swipe',...gesture.map(String),'450');
+      await sleep(350);
+    }
   }
   throw new Error('Cannot scroll dialog to '+label);
 }
@@ -239,6 +246,8 @@ try {
     await ui.tap('2 跳');
     await scrollDialogTo('第 2 跳起');
     await ui.tap('第 2 跳起');
+    await scrollDialogTo('设置固定跳位');
+    await ui.tap('设置固定跳位');
     await scrollDialogTo('固定第 1 跳 2A');
     await ui.tap('固定第 1 跳 2A');
     await scrollDialogTo('设置必选与禁用');
@@ -258,7 +267,10 @@ try {
     for(let retries=0; retries<15 && !enabledActionVisible(await ui.read(),'计算试排'); retries++) await sleep(200);
     assert(enabledActionVisible(await ui.read(),'计算试排'),'Removing conflict re-enables solve');
     await ui.tap('计算试排');
+    await ui.waitFor('已完成本次有约束搜索',60000);
+    await scrollDialogTo('候选 1 · 5.17 BV');
     await ui.waitFor('候选 1 · 5.17 BV',60000);
+    await scrollDialogTo('2A → 2Lo');
     await ui.waitFor('2A → 2Lo');
     await ui.capture('structured-hard-result');
     assert.deepEqual(await api('/plans'),before,'Hard constrained trial is read-only');
@@ -273,6 +285,8 @@ try {
     await ui.tap('2 跳');
     await scrollDialogTo('第 2 跳起');
     await ui.tap('第 2 跳起');
+    await scrollDialogTo('设置固定跳位');
+    await ui.tap('设置固定跳位');
     await scrollDialogTo('固定第 1 跳 2A');
     await ui.tap('固定第 1 跳 2A');
     await scrollDialogTo('设置优先动作');
@@ -281,12 +295,78 @@ try {
     await ui.tap('优先 2Lo');
     await ui.capture('structured-priority-selected');
     await ui.tap('计算试排');
+    await ui.waitFor('已完成本次有约束搜索',60000);
+    await scrollDialogTo('候选 1 · 5.17 BV');
     await ui.waitFor('候选 1 · 5.17 BV',60000);
     await scrollDialogTo('优先命中 1/1 个动作');
     await ui.waitFor('优先命中 1/1 个动作');
     await scrollDialogTo('第 2 跳 2Lo · 优先命中');
     await ui.capture('structured-priority-result');
     assert.deepEqual(await api('/plans'),before,'A positive soft preference is still a read-only trial');
+    await ui.tap('关闭试排');
+  });
+  await check('native collapsed trial conditions summarize and reset without changing count split or plans',async()=>{
+    const before=await api('/plans');
+    await ui.scrollTo('按明确偏好试排');
+    await ui.tap('按明确偏好试排');
+    await ui.waitFor('计算试排');
+    await scrollDialogTo('2 跳');
+    await ui.tap('2 跳');
+    await scrollDialogTo('第 2 跳起');
+    await ui.tap('第 2 跳起');
+    await scrollDialogTo('设置固定跳位');
+    assert(!(await ui.read()).some(n=>n.text==='固定第 1 跳 2A'),'Fixed chips must start collapsed');
+    await ui.tap('设置固定跳位');
+    await scrollDialogTo('固定第 1 跳 2A');
+    await ui.tap('固定第 1 跳 2A');
+    await scrollDialogTo('设置必选与禁用');
+    await ui.tap('设置必选与禁用');
+    await scrollDialogTo('必选 2Lo');
+    await ui.tap('必选 2Lo');
+    await scrollDialogTo('禁用动作 2F');
+    await ui.tap('禁用动作 2F');
+    await scrollDialogTo('禁用跳种 1A');
+    await ui.tap('禁用跳种 1A');
+    await scrollDialogTo('设置优先动作');
+    await ui.tap('设置优先动作');
+    await scrollDialogTo('优先 2Lo');
+    await ui.tap('优先 2Lo');
+    await scrollDialogTo('设置稳定性偏好');
+    await ui.tap('设置稳定性偏好');
+    await scrollDialogTo('2A 不太稳');
+    await ui.tap('2A 不太稳');
+    await scrollDialogTo('设置后半程偏好');
+    await ui.tap('设置后半程偏好');
+    await scrollDialogTo('2Lo 后半程不宜');
+    await ui.tap('2Lo 后半程不宜');
+    await scrollDialogTo('收起后半程偏好','up');
+    await ui.tap('收起后半程偏好');
+    const hard='硬条件：固定：第 1 跳 2A · 必选：2Lo · 禁用完整动作：2F · 禁用跳种：1A';
+    const soft='软偏好：不太稳：2A · 后半程不宜：2Lo · 优先：2Lo';
+    await scrollDialogTo(hard,'up');
+    await ui.waitFor(hard);
+    await ui.waitFor(soft);
+    await ui.capture('structured-compact-summary');
+    await ui.tap('计算试排');
+    await ui.waitFor('已完成本次有约束搜索',60000);
+    await scrollDialogTo('候选 1 · 5.17 BV');
+    await ui.waitFor('候选 1 · 5.17 BV');
+    await scrollDialogTo('清空试排条件','up');
+    await ui.tap('清空试排条件');
+    await ui.waitFor('本次试排：2 跳 · 第 2 跳起为后半程');
+    await ui.waitFor('硬条件：无');
+    await ui.waitFor('软偏好：无');
+    const cleared=await ui.read();
+    assert(!cleared.some(n=>n.text==='已完成本次有约束搜索' || n.text==='候选 1 · 5.17 BV' || n.text==='清空试排条件'),
+      'Clearing conditions must invalidate the previous result and remove the reset action');
+    await ui.capture('structured-compact-reset');
+    await ui.tap('计算试排');
+    await ui.waitFor('已完成本次有约束搜索',60000);
+    await scrollDialogTo('候选 1 · 6.93 BV');
+    await scrollDialogTo('2A → 2A');
+    await ui.waitFor('2A → 2A');
+    await ui.capture('structured-compact-recomputed');
+    assert.deepEqual(await api('/plans'),before,'Reset and recomputation must not save or change any plan');
     await ui.tap('关闭试排');
   });
   await check('native structured preference preview keeps multiple fixed jumps and only opens on request',async()=>{
@@ -298,6 +378,8 @@ try {
     await ui.tap('2 跳');
     await scrollDialogTo('第 2 跳起');
     await ui.tap('第 2 跳起');
+    await scrollDialogTo('设置固定跳位');
+    await ui.tap('设置固定跳位');
     await scrollDialogTo('固定第 1 跳 2A');
     await ui.tap('固定第 1 跳 2A');
     await scrollDialogTo('跳位 2','up');
@@ -308,11 +390,17 @@ try {
     await ui.tap('1 跳');
     await ui.waitFor('请先解除第 2 跳的固定动作，再减少跳数。');
     await ui.capture('structured-preview-pins-protected');
+    await scrollDialogTo('设置稳定性偏好');
+    await ui.tap('设置稳定性偏好');
     await scrollDialogTo('2A 不太稳');
     await ui.tap('2A 不太稳');
+    await scrollDialogTo('设置后半程偏好');
+    await ui.tap('设置后半程偏好');
     await scrollDialogTo('2Lo 后半程不宜');
     await ui.tap('2Lo 后半程不宜');
     await ui.tap('计算试排');
+    await ui.waitFor('已完成本次有约束搜索',60000);
+    await scrollDialogTo('候选 1 · 5.17 BV');
     await ui.waitFor('候选 1 ·',60000);
     await scrollDialogTo('第 1 跳 2A · 不太稳');
     await ui.waitFor('第 1 跳 2A · 不太稳');
@@ -354,6 +442,8 @@ try {
     await ui.scrollTo('按明确偏好试排');
     await ui.tap('按明确偏好试排');
     await ui.waitFor('计算试排');
+    await scrollDialogTo('设置固定跳位');
+    await ui.tap('设置固定跳位');
     await scrollDialogTo('固定第 1 跳 2A');
     await ui.tap('固定第 1 跳 2A');
     await scrollDialogTo('跳位 2','up');
@@ -361,6 +451,8 @@ try {
     await scrollDialogTo('固定第 2 跳 2Lo');
     await ui.tap('固定第 2 跳 2Lo');
     await ui.tap('计算试排');
+    await ui.waitFor('已完成本次有约束搜索',60000);
+    await scrollDialogTo('候选 1 · 5.17 BV');
     await ui.waitFor('候选 1 · 5.17 BV',60000);
     await scrollDialogTo('当前 BV 5.28','up');
     await ui.waitFor('当前 BV 5.28');

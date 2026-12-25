@@ -112,6 +112,29 @@ class StructuredLayoutPreviewTest {
         assertTrue(request.priorityFitMatches(missing))
     }
 
+    @Test fun compactSummaryKeepsAllConditionsAndClearRetainsCountAndSplit() {
+        val selected = input.copy(required = setOf("2Lo"), forbidden = setOf("3S"),
+            forbiddenJumps = setOf("2Lo"), preferred = setOf("3S+2T", "2A"))
+        assertTrue(selected.hasConditions)
+        assertEquals("固定：第 1 跳 2A、第 3 跳 3S+2T · 必选：2Lo · 禁用完整动作：3S · 禁用跳种：2Lo", selected.hardSummary())
+        assertEquals("不太稳：3S+2T · 后半程不宜：3S · 优先：2A、3S+2T", selected.softSummary())
+        assertNotNull(selected.conflict(target.actions))
+        val cleared = selected.clearConditions()
+        assertEquals(LayoutPreviewInput(3, 1), cleared)
+        assertFalse(cleared.hasConditions)
+        assertEquals("无", cleared.hardSummary())
+        assertEquals("无", cleared.softSummary())
+        assertNull(cleared.conflict(target.actions))
+        val payload = target.payload(cleared)
+        assertFalse("conditions" in payload)
+        assertEquals(3, payload["slots"]!!.jsonPrimitive.int)
+        assertEquals(1, payload["secondHalfStartIndex"]!!.jsonPrimitive.int)
+        assertTrue(payload["preferences"]!!.jsonObject["lessStableActions"]!!.jsonArray.isEmpty())
+        assertTrue(payload["preferences"]!!.jsonObject["avoidInSecondHalf"]!!.jsonArray.isEmpty())
+        assertFalse("preferredActions" in payload["preferences"]!!.jsonObject)
+        assertEquals(selected.fixedPositions, input.fixedPositions)
+    }
+
     @Test fun resultNeverReplacesAnExistingOrChangedDraft() {
         assertTrue(target.canAdopt(state))
         assertFalse(target.canAdopt(state.copy(accountScope = "other")))

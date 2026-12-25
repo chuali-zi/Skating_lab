@@ -167,6 +167,26 @@ internal data class LayoutPreviewInput(
     val required: Set<String> = emptySet(), val forbidden: Set<String> = emptySet(),
     val forbiddenJumps: Set<String> = emptySet(), val preferred: Set<String> = emptySet(),
 ) {
+    val hasConditions: Boolean get() = fixedPositions.isNotEmpty() || required.isNotEmpty() ||
+        forbidden.isNotEmpty() || forbiddenJumps.isNotEmpty() || unstable.isNotEmpty() ||
+        avoidLate.isNotEmpty() || preferred.isNotEmpty()
+
+    /** Clear only the constraints for this trial. Count, split, and the source draft are independent. */
+    fun clearConditions(): LayoutPreviewInput = LayoutPreviewInput(slots, split)
+
+    fun hardSummary(): String = listOfNotNull(
+        fixedPositions.takeIf { it.isNotEmpty() }?.toSortedMap()?.entries?.joinToString("、") { (position, action) -> "第 $position 跳 $action" }?.let { "固定：$it" },
+        required.takeIf { it.isNotEmpty() }?.sorted()?.joinToString("、")?.let { "必选：$it" },
+        forbidden.takeIf { it.isNotEmpty() }?.sorted()?.joinToString("、")?.let { "禁用完整动作：$it" },
+        forbiddenJumps.takeIf { it.isNotEmpty() }?.sorted()?.joinToString("、")?.let { "禁用跳种：$it" },
+    ).joinToString(" · ").ifEmpty { "无" }
+
+    fun softSummary(): String = listOfNotNull(
+        unstable.takeIf { it.isNotEmpty() }?.sorted()?.joinToString("、")?.let { "不太稳：$it" },
+        avoidLate.takeIf { it.isNotEmpty() }?.sorted()?.joinToString("、")?.let { "后半程不宜：$it" },
+        preferred.takeIf { it.isNotEmpty() }?.sorted()?.joinToString("、")?.let { "优先：$it" },
+    ).joinToString(" · ").ifEmpty { "无" }
+
     fun permits(action: String): Boolean =
         action !in forbidden && action.removeSuffix("+SEQ").split('+').none { it in forbiddenJumps }
 
@@ -232,6 +252,8 @@ internal fun StructuredLayoutResult.adoptableCandidate(index: Int): StructuredLa
     }
 }
 
+private enum class TrialSection { FIXED, HARD, PREFERRED, UNSTABLE, LATE }
+
 @Composable
 internal fun StructuredLayoutDialog(
     target: LayoutPreviewTarget,
@@ -247,8 +269,15 @@ internal fun StructuredLayoutDialog(
         initialSlots, ProgramReorderHelper.effectiveSplitIndex(initialSlots, target.draft.secondHalfStartIndex.takeIf { target.draft.elements.size == initialSlots }, target.profile.bonusLastElements)
     )) }
     var selectedPosition by remember(target) { mutableIntStateOf(1) }
-    var hardExpanded by remember(target) { mutableStateOf(false) }
-    var preferredExpanded by remember(target) { mutableStateOf(false) }
+    var expandedSection by remember(target) { mutableStateOf<TrialSection?>(null) }
+    val fixedExpanded = expandedSection == TrialSection.FIXED
+    val hardExpanded = expandedSection == TrialSection.HARD
+    val preferredExpanded = expandedSection == TrialSection.PREFERRED
+    val unstableExpanded = expandedSection == TrialSection.UNSTABLE
+    val lateExpanded = expandedSection == TrialSection.LATE
+    fun toggle(section: TrialSection) {
+        expandedSection = if (expandedSection == section) null else section
+    }
     val conflict = input.conflict(actions)
     val jumpCodes = remember(actions) { actions.flatMap { it.removeSuffix("+SEQ").split('+') }.distinct().sorted() }
     var result by remember(target) { mutableStateOf<StructuredLayoutResult?>(null) }
@@ -275,6 +304,19 @@ internal fun StructuredLayoutDialog(
                 Text("固定、必选和禁用是硬条件。合法候选按不太稳更少、后半程不宜更少、优先动作命中更多、BV 更高的顺序排序。", style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 conflict?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Text("本次试排：${input.slots} 跳 · ${if (input.split == input.slots) "无后半程" else "第 ${input.split + 1} 跳起为后半程"}",
+                    style = MaterialTheme.typography.titleSmall)
+                Text("硬条件：${input.hardSummary()}", style = MaterialTheme.typography.bodySmall)
+                Text("软偏好：${input.softSummary()}", style = MaterialTheme.typography.bodySmall)
+                if (input.hasConditions) {
+                    TextButton(enabled = !busy, onClick = {
+                        edit(input.clearConditions())
+                        expandedSection = null
+                        selectedPosition = 1
+                        scope.launch { scroll.scrollTo(0) }
+                    }) { Text("清空试排条件") }
+                    Text("仅清空本次硬条件和软偏好，保留跳数、分界及原编排。", style = MaterialTheme.typography.bodySmall)
+                }
                 result?.let { output ->
                     Text(output.statusLabel(), style = MaterialTheme.typography.titleSmall)
                     if (input.preferred.isNotEmpty()) Text("优先：${input.preferred.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
@@ -365,36 +407,37 @@ internal fun StructuredLayoutDialog(
                             label = { Text(if (split == input.slots) "无后半程" else "第 ${split + 1} 跳起") })
                     }
                 }
-                Text("固定跳位（硬条件，可选多个）", style = MaterialTheme.typography.titleSmall)
-                Text("先选择跳位，再选完整动作。再次点击固定动作即可解除。", style = MaterialTheme.typography.bodySmall)
-                if (input.fixedPositions.isNotEmpty()) {
-                    Text(input.fixedPositions.toSortedMap().entries.joinToString(" · ") { (position, action) ->
-                        "第 $position 跳固定 $action"
-                    }, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { toggle(TrialSection.FIXED) }, enabled = !busy) {
+                    Text(if (fixedExpanded) "收起固定跳位" else "设置固定跳位")
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    (1..input.slots).forEach { position ->
-                        FilterChip(selected = selectedPosition == position, enabled = !busy,
-                            onClick = { selectedPosition = position },
-                            label = { Text("跳位 $position") })
+                if (fixedExpanded) {
+                    Text("先选择跳位，再选完整动作。再次点击固定动作即可解除。", style = MaterialTheme.typography.bodySmall)
+                    if (input.fixedPositions.isNotEmpty()) {
+                        Text(input.fixedPositions.toSortedMap().entries.joinToString(" · ") { (position, action) ->
+                            "第 $position 跳固定 $action"
+                        }, style = MaterialTheme.typography.bodySmall)
                     }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    FilterChip(selected = input.fixedPositions[selectedPosition] == null, enabled = !busy,
-                        onClick = { edit(input.pin(selectedPosition, null)) }, label = { Text("解除第 $selectedPosition 跳") })
-                    actions.forEach { action ->
-                        FilterChip(selected = input.fixedPositions[selectedPosition] == action, enabled = !busy,
-                            onClick = { edit(input.pin(selectedPosition, action)) },
-                            label = { Text("固定第 $selectedPosition 跳 $action") })
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        (1..input.slots).forEach { position ->
+                            FilterChip(selected = selectedPosition == position, enabled = !busy,
+                                onClick = { selectedPosition = position },
+                                label = { Text("跳位 $position") })
+                        }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        FilterChip(selected = input.fixedPositions[selectedPosition] == null, enabled = !busy,
+                            onClick = { edit(input.pin(selectedPosition, null)) }, label = { Text("解除第 $selectedPosition 跳") })
+                        actions.forEach { action ->
+                            FilterChip(selected = input.fixedPositions[selectedPosition] == action, enabled = !busy,
+                                onClick = { edit(input.pin(selectedPosition, action)) },
+                                label = { Text("固定第 $selectedPosition 跳 $action") })
+                        }
                     }
                 }
                 HorizontalDivider()
-                OutlinedButton(onClick = { hardExpanded = !hardExpanded }, enabled = !busy) {
+                OutlinedButton(onClick = { toggle(TrialSection.HARD) }, enabled = !busy) {
                     Text(if (hardExpanded) "收起必选与禁用" else "设置必选与禁用")
                 }
-                if (input.required.isNotEmpty()) Text("必选：${input.required.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
-                if (input.forbidden.isNotEmpty()) Text("禁用完整动作：${input.forbidden.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
-                if (input.forbiddenJumps.isNotEmpty()) Text("禁用单跳及其连跳：${input.forbiddenJumps.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
                 if (hardExpanded) {
                     Text("仅影响本次试排，不修改可用动作清单。必选完整动作至少出现一次。", style = MaterialTheme.typography.bodySmall)
                     Text("必选完整动作", style = MaterialTheme.typography.titleSmall)
@@ -424,11 +467,11 @@ internal fun StructuredLayoutDialog(
                 }
                 conflict?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 HorizontalDivider()
-                OutlinedButton(onClick = { preferredExpanded = !preferredExpanded }, enabled = !busy) {
+                OutlinedButton(onClick = { toggle(TrialSection.PREFERRED) }, enabled = !busy) {
                     Text(if (preferredExpanded) "收起优先动作" else "设置优先动作")
                 }
                 if (input.preferred.isNotEmpty()) {
-                    Text("优先：${input.preferred.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
+                    if (preferredExpanded) Text("优先：${input.preferred.sorted().joinToString("、")}", style = MaterialTheme.typography.bodySmall)
                     val blocked = input.preferred.filterNot(input::permits).sorted()
                     if (blocked.isNotEmpty()) Text("被禁用的优先动作不会出现：${blocked.joinToString("、")}", style = MaterialTheme.typography.bodySmall)
                 }
@@ -443,21 +486,32 @@ internal fun StructuredLayoutDialog(
                     }
                 }
                 HorizontalDivider()
-                Text("不太稳的完整动作（可多选）", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    actions.forEach { action ->
-                        FilterChip(selected = action in input.unstable, enabled = !busy, onClick = {
-                            edit(input.copy(unstable = if (action in input.unstable) input.unstable - action else input.unstable + action))
-                        }, label = { Text("$action 不太稳") })
+                OutlinedButton(onClick = { toggle(TrialSection.UNSTABLE) }, enabled = !busy) {
+                    Text(if (unstableExpanded) "收起稳定性偏好" else "设置稳定性偏好")
+                }
+                if (unstableExpanded) {
+                    Text("不太稳的完整动作（可多选）", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        actions.forEach { action ->
+                            FilterChip(selected = action in input.unstable, enabled = !busy, onClick = {
+                                edit(input.copy(unstable = if (action in input.unstable) input.unstable - action else input.unstable + action))
+                            }, label = { Text("$action 不太稳") })
+                        }
                     }
                 }
-                Text("后半程不宜的完整动作（可多选）", style = MaterialTheme.typography.titleSmall)
-                if (input.split == input.slots) Text("本次没有后半程，此项不影响排序。", style = MaterialTheme.typography.bodySmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    actions.forEach { action ->
-                        FilterChip(selected = action in input.avoidLate, enabled = !busy, onClick = {
-                            edit(input.copy(avoidLate = if (action in input.avoidLate) input.avoidLate - action else input.avoidLate + action))
-                        }, label = { Text("$action 后半程不宜") })
+                HorizontalDivider()
+                OutlinedButton(onClick = { toggle(TrialSection.LATE) }, enabled = !busy) {
+                    Text(if (lateExpanded) "收起后半程偏好" else "设置后半程偏好")
+                }
+                if (lateExpanded) {
+                    Text("后半程不宜的完整动作（可多选）", style = MaterialTheme.typography.titleSmall)
+                    if (input.split == input.slots) Text("本次没有后半程，此项不影响排序。", style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        actions.forEach { action ->
+                            FilterChip(selected = action in input.avoidLate, enabled = !busy, onClick = {
+                                edit(input.copy(avoidLate = if (action in input.avoidLate) input.avoidLate - action else input.avoidLate + action))
+                            }, label = { Text("$action 后半程不宜") })
+                        }
                     }
                 }
             }
@@ -465,6 +519,7 @@ internal fun StructuredLayoutDialog(
         confirmButton = {
             TextButton(enabled = !busy && conflict == null && actions.isNotEmpty() && target.maxSlots > 0, onClick = {
                 val submitted = input
+                expandedSection = null
                 result = null
                 baseline = null
                 savedCopies = emptyMap()

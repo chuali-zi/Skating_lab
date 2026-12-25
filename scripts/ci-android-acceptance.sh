@@ -121,7 +121,7 @@ adb -s "$ADB_SERIAL" install -r "$apk"
 adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android/.MainActivity
 printf 'Commit: %s\nDevice: API 36, x86_64, isolated emulator\nAPK SHA256: %s\nBackend: fresh PostgreSQL, dev profile, no configured cloud model\n' "$GITHUB_SHA" "$(sha256sum "$apk" | cut -d ' ' -f 1)" >"$MOBILE_ARTIFACT_DIR/environment.txt"
 node --test tools/mobile-testing/native-ui.test.mjs
-timeout 30m npm run test:plan --prefix tools/mobile-testing
+timeout 35m npm run test:plan --prefix tools/mobile-testing
 # Require the full named acceptance suite, not just a green process or an approximate count.
 jq -e '
   (.checks | map(.name) | sort) == ([
@@ -129,6 +129,7 @@ jq -e '
     "native login and live backend catalogue",
     "native required and forbidden conditions prevent conflicts and constrain read-only trial layouts",
     "native positive soft preference covers exact actions without replacing the draft",
+    "native collapsed trial conditions summarize and reset without changing count split or plans",
     "native structured preference preview keeps multiple fixed jumps and only opens on request",
     "compare and save a trial copy without modifying source draft or its saved recovery",
     "edit and persist two timed jump rows with identities",
@@ -145,4 +146,4 @@ jq -e '
   ] | sort)
   and all(.checks[]; .status == "passed")
 ' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
-printf '### Android emulator acceptance\nFifteen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
+printf '### Android emulator acceptance\nSixteen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
