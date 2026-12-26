@@ -3,8 +3,7 @@ package com.skatingcoach.android.ui
 import com.skatingcoach.android.data.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.*
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -80,7 +79,10 @@ internal data class MainDraftBackup(
         require(target.canRestoreMainBackup()) { "当前已有草稿或编辑，请保留原稿；仅可恢复到空白编排。" }
         val profile = target.ruleProfiles.firstOrNull { it.id == ruleProfileId }
             ?: error("当前没有备份对应的规则。")
-        require(snapshotFingerprint(profile.ruleSet) == ruleFingerprint) {
+        require(snapshotFingerprint(profile.ruleSet) == ruleFingerprint ||
+            // A previous beta used an exact array-order fingerprint. Accept only if
+            // that exact representation still matches the verified live snapshot.
+            draftFingerprint(LocalDraft(ruleSet = profile.ruleSet)) == ruleFingerprint) {
             "当前规则快照与备份不同，暂不恢复，避免改变计分依据。"
         }
         return LocalDraft(
@@ -96,8 +98,28 @@ internal data class MainDraftBackup(
     }
 }
 
+// ScoringModels declares these five paths as Set, not List. Jackson's
+// registry and persisted plan projector can serialize the same Set in different order.
+// Normalize only these known unordered string/enum paths. Never ignore elements,
+// unknown arrays, a rule version, or a changed scoring value.
+private val ruleSetPaths = setOf(
+    "bonus.eligibleTypes", "bonus.eligibleElementKeys", "limits.requiredJumps",
+    "zayak.shortProgramRequirements.axels", "zayak.shortProgramRequirements.otherSolos",
+)
+
+private fun normalizeRuleSets(value: JsonElement, path: String = ""): JsonElement = when (value) {
+    is JsonObject -> JsonObject(value.mapValues { (key, child) ->
+        normalizeRuleSets(child, if (path.isEmpty()) key else "$path.$key")
+    })
+    is JsonArray -> if (path in ruleSetPaths && value.all { it is JsonPrimitive && it.isString } &&
+        value.distinct().size == value.size) {
+        JsonArray(value.sortedBy { (it as JsonPrimitive).content })
+    } else value
+    else -> value
+}
+
 internal fun snapshotFingerprint(snapshot: JsonElement?): String =
-    draftFingerprint(LocalDraft(ruleSet = snapshot))
+    draftFingerprint(LocalDraft(ruleSet = snapshot?.let { normalizeRuleSets(it) }))
 
 internal fun CoachUiState.canRestoreMainBackup(): Boolean {
     val d = draft

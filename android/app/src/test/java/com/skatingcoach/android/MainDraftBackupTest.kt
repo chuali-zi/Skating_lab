@@ -45,6 +45,27 @@ class MainDraftBackupTest {
         assertFalse(MainBackupTarget(scope, LocalDraft()).matches(blank.copy(recoveryMode = true)))
     }
 
+    @Test fun ruleSetSerializationOrderDoesNotChangeBackupButScoringChangesDo() {
+        val original=Json.parseToJsonElement("""{"id":"isu","version":"v2","bonus":{"eligibleTypes":["SINGLE","COMBINATION","SEQUENCE"],"eligibleElementKeys":["2A","3S"],"multiplier":1.10},"limits":{"requiredJumps":["2A","3Lo"]},"zayak":{"shortProgramRequirements":{"axels":["2A","3A"],"otherSolos":["3S","3Lz"]}},"unresolvedClauses":["a","b"]}""")
+        val reorder=Json.parseToJsonElement("""{"unresolvedClauses":["a","b"],"zayak":{"shortProgramRequirements":{"otherSolos":["3Lz","3S"],"axels":["3A","2A"]}},"limits":{"requiredJumps":["3Lo","2A"]},"bonus":{"multiplier":1.1,"eligibleElementKeys":["3S","2A"],"eligibleTypes":["SEQUENCE","SINGLE","COMBINATION"]},"version":"v2","id":"isu"}""")
+        assertNotEquals(draftFingerprint(LocalDraft(ruleSet=original)), draftFingerprint(LocalDraft(ruleSet=reorder)))
+        assertEquals(snapshotFingerprint(original),snapshotFingerprint(reorder))
+        val changed = listOf(
+            reorder.toString().replace("\"multiplier\":1.1","\"multiplier\":1.2"),
+            reorder.toString().replace("\"version\":\"v2\"","\"version\":\"v3\""),
+            reorder.toString().replace("[\"SEQUENCE\",\"SINGLE\",\"COMBINATION\"]","[\"SINGLE\",\"COMBINATION\"]"),
+            reorder.toString().replace("[\"a\",\"b\"]","[\"b\",\"a\"]"),
+            reorder.toString().replace("[\"3Lo\",\"2A\"]","[\"3Lo\",\"3Lo\",\"2A\"]")
+        )
+        changed.forEach { assertNotEquals(snapshotFingerprint(original),snapshotFingerprint(Json.parseToJsonElement(it))) }
+        val sourceRules=source.copy(ruleSet=original)
+        val portable=makeMainBackup(MainBackupTarget(scope,sourceRules))
+        val liveProfiles=blank.ruleProfiles.map { if(it.id==source.ruleProfileId) it.copy(ruleSet=reorder) else it }
+        val live=blank.copy(ruleProfiles=liveProfiles,
+            draft=LocalDraft(ruleSet=reorder,competition=liveProfiles.first { it.id==source.ruleProfileId }.displayName))
+        assertEquals(reorder,portable.restore(live).ruleSet)
+    }
+
     @Test fun strictInvalidFilesAndRuleMismatchRejected() {
         listOf(backup.copy(version = 99), backup.copy(secondHalfStartIndex=3),
             backup.copy(rows = listOf(BackupRow("SINGLE",listOf("2A"), -1.0))),

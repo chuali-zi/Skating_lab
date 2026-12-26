@@ -1243,6 +1243,30 @@ try {
   await check('portable main draft backup protects active edits and restores an independent local copy',async()=>{
     const fixture=actualFixture;
     const before=await api('/plans');
+    // Registry vs PostgreSQL/projected plan: independently prove that only
+    // Java Set paths can differ in representation; log each differing path.
+    const live=(await api('/rule-profiles')).items.find(p=>p.id===fixture.body.ruleProfileId).ruleSet;
+    const setPaths=new Set(['bonus.eligibleTypes','bonus.eligibleElementKeys','limits.requiredJumps',
+      'zayak.shortProgramRequirements.axels','zayak.shortProgramRequirements.otherSolos']);
+    const differences=[];
+    const compare=(a,b,path='')=>{
+      if(Array.isArray(a)&&Array.isArray(b)){
+        if(JSON.stringify(a)===JSON.stringify(b))return;
+        differences.push({path,source:a,registry:b});
+        assert(setPaths.has(path) && a.every(x=>typeof x==='string') && b.every(x=>typeof x==='string'),
+          'Non-set array mismatch at '+path);
+        assert.equal(new Set(a).size,a.length);assert.equal(new Set(b).size,b.length);
+        assert.deepEqual([...a].sort(),[...b].sort(),'Set contents changed at '+path);
+      }else if(a&&b&&typeof a==='object'&&typeof b==='object'){
+        assert.deepEqual(Object.keys(a).sort(),Object.keys(b).sort(),'Rule keys differ at '+path);
+        for(const key of Object.keys(a))compare(a[key],b[key],path?path+'.'+key:key);
+      }else assert.deepEqual(a,b,'Scoring rule changed at '+path);
+    };
+    compare(fixture.body.ruleSet,live);
+    console.log('Backup: projected vs registry rule set order differences '+JSON.stringify(differences));
+    await writeFile(path.join(artifactDir,'main-backup-rule-comparison.json'),JSON.stringify({
+      ruleProfileId:fixture.body.ruleProfileId,ruleVersion:live.version,differences,allScoringValuesEqual:true,
+    },null,2));
     await ui.tap('准备');
     await ui.scrollTo('已保存方案');
     await ui.scrollTo(fixture.title);
