@@ -37,3 +37,12 @@ test('write acknowledgement requires enabled actual control, not merely visible 
   assert.equal(enabledActionVisible([text],'保存预案'),false);
   assert.equal(enabledActionVisible([text,{...parent,enabled:true,coordinates:{x:200,y:80,width:150,height:60}}],'保存预案'),false);
 });
+
+
+test('document picker parsing allows only explicitly named system package',()=>{
+  const xml='<hierarchy><node text="Save" package="com.android.documentsui" bounds="[1,1][10,10]"/><node text="Save" package="other" bounds="[1,1][10,10]"/></hierarchy>';
+  assert.equal(parseUiDump(xml).length,0);
+  const nodes=parseUiDump(xml,['com.android.documentsui']);
+  assert.equal(nodes.length,1);
+  assert.equal(nodes[0].text,'Save');
+});

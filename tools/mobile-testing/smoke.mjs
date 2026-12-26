@@ -1240,6 +1240,97 @@ try {
     await ui.tap('关闭');
   });
 
+  await check('portable main draft backup protects active edits and restores an independent local copy',async()=>{
+    const fixture=actualFixture;
+    const before=await api('/plans');
+    await ui.tap('准备');
+    await ui.scrollTo('已保存方案');
+    await ui.scrollTo(fixture.title);
+    await ui.tap(fixture.title);
+    await awaitRenderedOrder(['3Lz','1A','2Lo'],'Open source for portable backup');
+    await ui.scrollTo('03');
+    await editRow('03','2F');
+    await awaitRenderedOrder(['3Lz','1A','2F'],'Unsaved local edit');
+    await ui.tap('本机草稿备份');
+    const dialog=await ui.waitFor('主编排备份与恢复');
+    assert(!enabledActionVisible(dialog,'选择备份文件'),'Existing active draft must block import');
+    await ui.capture('main-backup-block-overwrite');
+    await ui.tap('导出主编排');
+    await ui.documentsTap('Save');
+    await ui.waitFor('主编排备份已导出。');
+    const app='com.skatingcoach.android';
+    const locations=ui.adb('shell','find /sdcard/Download /sdcard/Documents -name skating-main-draft.json 2>/dev/null || true')
+      .trim().split(/\r?\n/).filter(x=>/^\/sdcard\/(Download|Documents)\/skating-main-draft\.json$/.test(x));
+    assert.equal(locations.length,1,'Expected exact user-exported JSON file in public Documents/Download');
+    const file=JSON.parse(ui.adb('shell','cat',locations[0]));
+    assert.equal(file.format,'skating-lab-main-draft');
+    assert.equal(file.version,1);
+    assert.equal(file.title,fixture.title);
+    assert.match(file.scope,/^draft\.v2\.[a-f0-9]{64}$/);
+    assert.equal(file.ruleProfileId,fixture.body.ruleProfileId);
+    assert.equal(file.secondHalfStartIndex,fixture.body.secondHalfStartIndex);
+    assert.deepEqual(file.rows,actionRows(fixture).map(({id,...row},i)=>i===2?{...row,jumps:['2F']}:row));
+    assert(!('planId' in file) && !('planRevision' in file) && !('baseUrl' in file) && !('token' in file));
+    assert(!file.rows.some(r=>'id' in r));
+    assert.deepEqual(await api('/plans'),before,'Export must not write cloud plans');
+    await ui.capture('main-backup-exported');
+    // This is the final check on the CI-created, wiped disposable emulator only.
+    // It tests a fresh install's empty storage; it is not a signature upgrade test.
+    assert.equal(process.env.GITHUB_ACTIONS,'true','Never clear data outside isolated GitHub CI');
+    assert.equal(process.env.ADB_SERIAL,'emulator-5554');
+    assert.equal(ui.adb('emu','avd','name').split(/\r?\n/)[0].trim(),'skating_api36');
+    assert.match(ui.adb('shell','pm','clear',app),/Success/);
+    ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+    await ui.waitFor('连接服务');
+    await ui.tap('连接服务');
+    await ui.waitFor('连接 Skating Lab 服务');
+    await ui.tap('连接',{last:true});
+    await ui.waitFor('切换规则',60000);
+    await ui.tap('编排');
+    await ui.waitFor('主编排');
+    await ui.tap('本机草稿备份');
+    const blank=await ui.waitFor('主编排备份与恢复');
+    assert(enabledActionVisible(blank,'选择备份文件'),'Fresh authenticated blank editor must allow import');
+    await ui.tap('选择备份文件');
+    await ui.documentsTap('skating-main-draft.json',true);
+    await ui.waitFor('恢复独立本机草稿？');
+    await ui.capture('main-backup-confirm');
+    await ui.tap('确认恢复草稿');
+    await ui.waitFor('已恢复为独立本机主编排');
+    await awaitRenderedOrder(['3Lz','1A','2F'],'Restored independent main, not source cloud version');
+    await ui.capture('main-backup-restored');
+    await ui.scrollTo('03');
+    await ui.tap('03');
+    await ui.waitFor('编辑第');
+    await ui.scrollTo('起跳时间');
+    await ui.tap('起跳时间');
+    await ui.scrollTo('合乐参考秒数');
+    const fields=(await ui.read()).filter(n=>n.type.endsWith('EditText'));
+    assert(fields.some(n=>n.text==='2F'));
+    assert(fields.some(n=>n.text==='180'));
+    await ui.capture('main-backup-restored-fields');
+    ui.adb('shell','input','keyevent','KEYCODE_BACK');
+    const localPrefs=ui.adb('shell','run-as',app,'cat','shared_prefs/local_draft.xml');
+    // Verify the actual persisted local snapshot, without capturing the whole prefs.
+    assert(localPrefs.includes('2F') && localPrefs.includes(fixture.title));
+    assert(!localPrefs.includes(fixture.id),'Restored copy must not bind to original cloud plan');
+    assert.deepEqual(await api('/plans'),before,'Restore must not create or change hosted plans');
+    ui.adb('shell','am','force-stop',app);
+    ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+    await ui.waitFor('连接服务');
+    await ui.tap('编排');
+    await awaitRenderedOrder(['3Lz','1A','2F'],'Restored copy survives process death');
+    await ui.capture('main-backup-reopened');
+    assert.deepEqual(await api('/plans'),before);
+    // Save only synthetic file evidence, with the account-scope hash omitted from annotation.
+    await writeFile(path.join(artifactDir,'main-backup-evidence.json'),JSON.stringify({
+      format:file.format,version:file.version,ruleProfileId:file.ruleProfileId,ruleFingerprint:file.ruleFingerprint,
+      title:file.title,rows:file.rows,secondHalfStartIndex:file.secondHalfStartIndex,
+      blockedOverwrite:true,actualDocumentExport:true,freshLocalStorage:true,sameAccountReconnect:true,
+      sourceCloudUnchanged:true,localCopyUnbound:true,processRecreated:true,
+    },null,2));
+  });
+
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {
   report.finishedAt=new Date().toISOString();

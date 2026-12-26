@@ -12,12 +12,12 @@ const decode = s => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, 
 
 // UI Automator serializes the active Android accessibility window as XML.
 // Read only node attributes; no selectors, screen coordinates or input from external pages.
-export function parseUiDump(xml) {
+export function parseUiDump(xml, packages = ['com.skatingcoach.android']) {
   const nodes = [];
   for (const match of xml.matchAll(/<node\s+([^>]+)>/g)) {
     const a = Object.fromEntries([...match[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, decode(value)]));
     const bounds = /^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/.exec(a.bounds || '');
-    if (!bounds || a.package !== 'com.skatingcoach.android') continue;
+    if (!bounds || !packages.includes(a.package)) continue;
     const [x, y, right, bottom] = bounds.slice(1).map(Number);
     if (right <= x || bottom <= y) continue;
     nodes.push({ text: a.text || '', label: a['content-desc'] || '', type: a.class || '',
@@ -59,13 +59,13 @@ export async function nativeUi({ artifactDir, sdk, serial, device }) {
   await mkdir(artifactDir, { recursive: true });
   const center = ({ x, y, width, height }) => [Math.round(x + width/2), Math.round(y + height/2)];
   const matches = (n, label) => n.text === label || n.label === label;
-  async function read() {
+  async function read(packages) {
     const file = '/data/local/tmp/skating-ui.xml';
     adb('shell', 'rm', '-f', file);
     adb('shell', 'uiautomator', 'dump', file);
     const xml = adb('shell', 'cat', file);
     assert(xml.includes('<hierarchy'), 'Missing actual Android UI tree');
-    return parseUiDump(xml);
+    return parseUiDump(xml, packages);
   }
   async function until(predicate, label, ms = 45000) {
     let lastError;
@@ -100,6 +100,30 @@ export async function nativeUi({ artifactDir, sdk, serial, device }) {
   }
   return {
     adb, read, find,
+    // Android's AOSP/Google Storage Access Framework, explicitly separated from app nodes.
+    async documentsTap(label, filenameFallback = false) {
+      const packages = ['com.android.documentsui','com.google.android.documentsui'];
+      const readPicker = () => read(packages);
+      const deadline=Date.now()+45000;
+      let navigated=false;
+      do {
+        const nodes=await readPicker().catch(()=>[]);
+        const target=nodes.find(n => n.enabled && (n.text===label || n.label===label ||
+          (filenameFallback && n.text===label.replace(/\.json$/,''))));
+        if (target) { await tapElement(target); return; }
+        if (filenameFallback && !navigated) {
+          // File picker sometimes opens Recents instead of the previous save directory.
+          const downloads=nodes.find(n=>n.text==='Downloads' && n.enabled);
+          if (downloads) { await tapElement(downloads); navigated=true; }
+          else {
+            const drawer=nodes.find(n=>n.label==='Show roots' || n.label==='Open navigation drawer');
+            if(drawer?.enabled) await tapElement(drawer);
+          }
+        }
+        await sleep(500);
+      } while(Date.now()<deadline);
+      throw new Error('Storage Access Framework target missing: '+label);
+    },
     waitFor: (label, timeout) => until(nodes => nodes.some(n => n.text.includes(label) || n.label.includes(label)) && nodes, label, timeout),
     async tap(label, opts) { await tapElement(await find(label, { ...opts, enabled: true })); },
     async fill(index, count, value) {

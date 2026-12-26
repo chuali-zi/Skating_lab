@@ -728,6 +728,62 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.value = restored.copy(notice = "已撤销时间修改")
     }
 
+    internal fun prepareMainBackup(target: MainBackupTarget): Boolean {
+        if (!target.matches(state.value) || state.value.busy != null) return false
+        return runCatching { encodeMainBackup(makeMainBackup(target)); true }.getOrElse {
+            mutableState.update { st -> st.copy(error = it.message ?: "当前编排无法备份。") }
+            false
+        }
+    }
+
+    internal fun exportMainBackup(uri: Uri, target: MainBackupTarget) = operation("正在导出主编排备份") {
+        check(target.matches(state.value)) { "选择文件期间编排或账号已变化，请重新导出。" }
+        val bytes = encodeMainBackup(makeMainBackup(target))
+        withContext(Dispatchers.IO) {
+            val resolver = getApplication<Application>().contentResolver
+            val output = resolver.openOutputStream(uri, "wt") ?: error("无法打开所选备份文件。")
+            output.use { it.write(bytes) }
+        }
+        mutableState.update { it.copy(notice = "主编排备份已导出。") }
+    }
+
+    internal fun importMainBackup(uri: Uri, target: MainBackupTarget) = operation("正在读取主编排备份") {
+        check(target.matches(state.value) && state.value.canRestoreMainBackup()) {
+            "当前编辑不再空白，请保留原稿后重新选择。"
+        }
+        val backup = withContext(Dispatchers.IO) {
+            val input = getApplication<Application>().contentResolver.openInputStream(uri)
+                ?: error("无法打开所选备份文件。")
+            input.use(::readMainBackup)
+        }
+        val current = state.value
+        check(target.matches(current) && current.accountScope == draftStorageKey) { "账号或草稿已变化，未恢复。" }
+        val restored = backup.restore(current)
+        // Check persisted data as well as the visible state; a corrupt or hidden draft is
+        // not an empty slot. Neither the original plan nor any recovery is rewritten.
+        check(pendingRecommendation == null && prefs.getString("$draftStorageKey.pendingRecommendation", null) == null &&
+            loadRecoveries(draftStorageKey, current.draft).isEmpty()) {
+            "当前存在尚未处理的本机记录，未恢复。"
+        }
+        prefs.getString(draftStorageKey, null)?.let { raw ->
+            check(sanitizeDraft(json.decodeFromString<LocalDraft>(raw)) == current.draft) { "本机记录不一致，未恢复。" }
+        }
+        check(prefs.edit().putString(draftStorageKey, json.encodeToString(restored)).commit()) {
+            "写入本机草稿失败，请保留备份文件。"
+        }
+        undoDraft = null
+        reviewUndo = null
+        pendingRecoveryMerge.value = null
+        localEditVersion++
+        mutableState.value = current.clearRecovery().copy(
+            draft = restored, localRecoveries = emptyList(), singlesRemovalUndo = null,
+            evaluation = null, candidates = emptyList(), selectedCandidateId = null,
+            explanation = "", recommendationEvidence = emptyList(), destination = Destination.PLAN,
+            notice = "已恢复为独立本机主编排，尚未保存云端。",
+        )
+        refreshComboSuggestions()
+    }
+
     fun newPlan() {
         if (pendingRecommendation != null) rememberRecommendation(null)
         val profile = state.value.activeRuleProfile

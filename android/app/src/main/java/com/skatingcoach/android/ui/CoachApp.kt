@@ -105,6 +105,9 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                             )
+                            if (state.destination == Destination.PLAN && !state.recoveryMode) {
+                                MainDraftBackupActions(state, vm)
+                            }
                         }
 
                         // Right top-bar action: active rule pill when connected, subtle connect button when offline
