@@ -3,6 +3,7 @@ package com.skatingcoach.android
 import com.skatingcoach.android.data.*
 import com.skatingcoach.android.ui.*
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -64,6 +65,21 @@ class MainDraftBackupTest {
         val live=blank.copy(ruleProfiles=liveProfiles,
             draft=LocalDraft(ruleSet=reorder,competition=liveProfiles.first { it.id==source.ruleProfileId }.displayName))
         assertEquals(reorder,portable.restore(live).ruleSet)
+    }
+
+    @Test fun persistedBlankMustExactlyMatchItsOwnStorageEncoding() {
+        val codec=Json { ignoreUnknownKeys=true; explicitNulls=false; coerceInputValues=true }
+        val visible=LocalDraft(ruleSet=Json.parseToJsonElement("""{"id":"isu","bonus":{"threshold":null,"eligibleTypes":["SINGLE","SEQUENCE"]}}"""))
+        val raw=codec.encodeToString(visible)
+        assertTrue(persistedMainBackupMatches(raw,visible,codec))
+        assertTrue(persistedMainBackupMatches(raw.replace("[\"SINGLE\",\"SEQUENCE\"]","[\"SEQUENCE\",\"SINGLE\"]"),visible,codec))
+        assertFalse(persistedMainBackupMatches(raw.replace("[\"SINGLE\",\"SEQUENCE\"]","[\"SINGLE\"]"),visible,codec))
+        assertFalse(persistedMainBackupMatches(codec.encodeToString(visible.copy(title="hidden edit")),visible,codec))
+        assertFalse(persistedMainBackupMatches(codec.encodeToString(visible.copy(planId="hidden remote id")),visible,codec))
+        assertFalse(persistedMainBackupMatches(codec.encodeToString(visible.copy(elements=source.elements)),visible,codec))
+        assertFalse(persistedMainBackupMatches(raw.replaceFirst("{","{\"unknownPersistedRecord\":true,"),visible,codec))
+        assertFalse(persistedMainBackupMatches("{broken",visible,codec))
+        assertFalse(persistedMainBackupMatches(raw,visible.copy(ruleSet=Json.parseToJsonElement("""{"id":"changed"}""")),codec))
     }
 
     @Test fun strictInvalidFilesAndRuleMismatchRejected() {

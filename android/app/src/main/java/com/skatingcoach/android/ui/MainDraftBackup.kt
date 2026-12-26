@@ -133,6 +133,22 @@ internal fun CoachUiState.canRestoreMainBackup(): Boolean {
         (d == default || d == blank)
 }
 
+// Compare the actual storage encoding against the encoding of the confirmed
+// visible draft. Decoding and sanitizing only one side can change nullable/default
+// rule metadata or roster representations even without a user edit. Structural JSON
+// equality keeps unknown/nonempty fields, row identity and every persisted value strict;
+// the same declared Set canonicalization is allowed for rule metadata only.
+internal fun persistedMainBackupMatches(raw: String, current: LocalDraft, codec: Json): Boolean =
+    runCatching {
+        val stored = codec.parseToJsonElement(raw) as? JsonObject ?: return@runCatching false
+        val expected = codec.parseToJsonElement(codec.encodeToString(current)) as? JsonObject ?: return@runCatching false
+        stored == expected || (
+            stored.keys == expected.keys &&
+            stored.filterKeys { it != "ruleSet" } == expected.filterKeys { it != "ruleSet" } &&
+            snapshotFingerprint(stored["ruleSet"]) == snapshotFingerprint(expected["ruleSet"])
+        )
+    }.getOrDefault(false)
+
 internal data class MainBackupTarget(val scope: String, val draft: LocalDraft) {
     fun matches(state: CoachUiState) = scope == state.accountScope && draft == state.draft && !state.recoveryMode && state.destination == Destination.PLAN
 }

@@ -766,7 +766,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             "当前存在尚未处理的本机记录，未恢复。"
         }
         prefs.getString(draftStorageKey, null)?.let { raw ->
-            check(sanitizeDraft(json.decodeFromString<LocalDraft>(raw)) == current.draft) { "本机记录不一致，未恢复。" }
+            check(persistedMainBackupMatches(raw, current.draft, json)) { "本机记录不一致，未恢复。" }
         }
         check(prefs.edit().putString(draftStorageKey, json.encodeToString(restored)).commit()) {
             "写入本机草稿失败，请保留备份文件。"
