@@ -162,6 +162,10 @@ jobs:
             tmp/ci-device/main-backup-reopened.png
             tmp/ci-device/main-backup-reopened.json
             tmp/ci-device/main-backup-evidence.json
+            tmp/ci-device/main-backup-system-save.png
+            tmp/ci-device/main-backup-system-save.json
+            tmp/ci-device/main-backup-system-open.png
+            tmp/ci-device/main-backup-system-open.json
             tmp/ci-device/actual-pop-picker.png
             tmp/ci-device/actual-pop-picker.json
             tmp/ci-device/actual-fall-picker.png

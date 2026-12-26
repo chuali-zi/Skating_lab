@@ -52,6 +52,18 @@ export function enabledActionVisible(nodes, label) {
       return x >= p.x && x < p.x + p.width && y >= p.y && y < p.y + p.height;
     }));
 }
+// SAF button text may be uppercased by the native theme (observed API 36 SAVE).
+// Match only the exact action name, ignoring case for the save button; keep filenames exact.
+export function documentTarget(nodes, label, filenameFallback = false) {
+  const isSave = label.toLowerCase() === 'save';
+  const choices = nodes.filter(n => n.enabled && (isSave
+    ? [n.text, n.label].some(value => value.toLowerCase() === 'save') &&
+      (n.clickable || n.type.endsWith('Button') || enabledActionVisible(nodes, n.text || n.label))
+    : n.text === label || n.label === label ||
+      (filenameFallback && n.text === label.replace(/\.json$/, ''))));
+  const clickable=choices.filter(n=>n.clickable);
+  return choices.length === 1 ? choices[0] : clickable.length === 1 ? clickable[0] : null;
+}
 export async function nativeUi({ artifactDir, sdk, serial, device }) {
   const adbPath = path.join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
   const adb = (...args) => execFileSync(adbPath, ['-s', serial, ...args], { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
@@ -101,16 +113,23 @@ export async function nativeUi({ artifactDir, sdk, serial, device }) {
   return {
     adb, read, find,
     // Android's AOSP/Google Storage Access Framework, explicitly separated from app nodes.
-    async documentsTap(label, filenameFallback = false) {
+    async documentsTap(label, filenameFallback = false, evidenceName = null) {
       const packages = ['com.android.documentsui','com.google.android.documentsui'];
       const readPicker = () => read(packages);
       const deadline=Date.now()+45000;
       let navigated=false;
+      let lastNodes=[];
+      async function capturePicker(nodes) {
+        if (!evidenceName) return;
+        assert(/^[a-z0-9_-]+$/i.test(evidenceName));
+        await writeFile(path.join(artifactDir,evidenceName+'.png'),execFileSync(adbPath,['-s',serial,'exec-out','screencap','-p'],{timeout:20000,maxBuffer:16*1024*1024,windowsHide:true}));
+        await writeFile(path.join(artifactDir,evidenceName+'.json'),JSON.stringify(nodes,null,2));
+      }
       do {
         const nodes=await readPicker().catch(()=>[]);
-        const target=nodes.find(n => n.enabled && (n.text===label || n.label===label ||
-          (filenameFallback && n.text===label.replace(/\.json$/,''))));
-        if (target) { await tapElement(target); return; }
+        lastNodes=nodes;
+        const target=documentTarget(nodes,label,filenameFallback);
+        if (target) { await capturePicker(nodes); await tapElement(target); return; }
         if (filenameFallback && !navigated) {
           // File picker sometimes opens Recents instead of the previous save directory.
           const downloads=nodes.find(n=>n.text==='Downloads' && n.enabled);
@@ -122,6 +141,9 @@ export async function nativeUi({ artifactDir, sdk, serial, device }) {
         }
         await sleep(500);
       } while(Date.now()<deadline);
+      await capturePicker(lastNodes);
+      if (!lastNodes.length) console.error('SAF foreground:', adb('shell','dumpsys','window').split(/\r?\n/).filter(l=>l.includes('mCurrentFocus') || l.includes('mFocusedApp')).join('\n'));
+      console.error('SAF visible labels:', lastNodes.map(({text,label,type,enabled,clickable})=>({text,label,type,enabled,clickable})));
       throw new Error('Storage Access Framework target missing: '+label);
     },
     waitFor: (label, timeout) => until(nodes => nodes.some(n => n.text.includes(label) || n.label.includes(label)) && nodes, label, timeout),

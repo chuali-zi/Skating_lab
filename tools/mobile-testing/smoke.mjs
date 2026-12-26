@@ -1256,7 +1256,7 @@ try {
     assert(!enabledActionVisible(dialog,'选择备份文件'),'Existing active draft must block import');
     await ui.capture('main-backup-block-overwrite');
     await ui.tap('导出主编排');
-    await ui.documentsTap('Save');
+    await ui.documentsTap('Save',false,'main-backup-system-save');
     await ui.waitFor('主编排备份已导出。');
     const app='com.skatingcoach.android';
     const locations=ui.adb('shell','find /sdcard/Download /sdcard/Documents -name skating-main-draft.json 2>/dev/null || true')
@@ -1292,7 +1292,7 @@ try {
     const blank=await ui.waitFor('主编排备份与恢复');
     assert(enabledActionVisible(blank,'选择备份文件'),'Fresh authenticated blank editor must allow import');
     await ui.tap('选择备份文件');
-    await ui.documentsTap('skating-main-draft.json',true);
+    await ui.documentsTap('skating-main-draft.json',true,'main-backup-system-open');
     await ui.waitFor('恢复独立本机草稿？');
     await ui.capture('main-backup-confirm');
     await ui.tap('确认恢复草稿');

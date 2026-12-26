@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseUiDump, visibleRowOrder, dialogScrollGesture, enabledActionVisible } from './native-ui.mjs';
+import { parseUiDump, visibleRowOrder, dialogScrollGesture, enabledActionVisible, documentTarget } from './native-ui.mjs';
 test('parses active app accessibility nodes and escaped text, excluding non-app/empty bounds',()=>{
   const xml='<hierarchy><node text="A&amp;B" content-desc="编辑&#x32;" class="android.widget.EditText" enabled="true" clickable="true" focused="true" package="com.skatingcoach.android" bounds="[10,20][110,120]"/><node text="system" package="com.android.systemui" bounds="[0,0][100,100]"/><node text="hidden" package="com.skatingcoach.android" bounds="[0,0][0,0]"/></hierarchy>';
   assert.deepEqual(parseUiDump(xml),[{text:'A&B',label:'编辑2',type:'android.widget.EditText',enabled:true,clickable:true,focused:true,coordinates:{x:10,y:20,width:100,height:100}}]);
@@ -45,4 +45,14 @@ test('document picker parsing allows only explicitly named system package',()=>{
   const nodes=parseUiDump(xml,['com.android.documentsui']);
   assert.equal(nodes.length,1);
   assert.equal(nodes[0].text,'Save');
+});
+
+
+test('SAF Save matches exact uppercased API 36 button rather than arbitrary text',()=>{
+  const xml='<hierarchy><node text="SAVE" package="com.android.documentsui" class="android.widget.Button" enabled="true" clickable="true" bounds="[812,2163][1043,2259]"/><node text="Save as" package="com.android.documentsui" class="android.widget.Button" enabled="true" clickable="true" bounds="[0,1][10,10]"/></hierarchy>';
+  const nodes=parseUiDump(xml,['com.android.documentsui']);
+  assert.equal(documentTarget(nodes,'Save').text,'SAVE');
+  assert.equal(documentTarget([{...nodes[0],enabled:false}],'Save'),null);
+  assert.equal(documentTarget([{...nodes[0],text:'Save as'}],'Save'),null);
+  assert.equal(documentTarget([{...nodes[0],text:'skating-main-draft'}],'skating-main-draft.json',true).text,'skating-main-draft');
 });
