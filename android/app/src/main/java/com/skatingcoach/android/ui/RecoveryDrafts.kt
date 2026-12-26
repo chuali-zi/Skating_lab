@@ -106,3 +106,12 @@ internal fun CoachUiState.recoveryConflict(): String? {
     if (draft.planId == null) return "请先保存主编排，再保存关联的失误预案。"
     return recoverySourceWarning()
 }
+
+
+// The fall/pop picker records a single actual jump; never infer it from the planned action.
+internal fun explicitFailureSingle(raw: String): String? {
+    val code = raw.trim()
+    return (1..4).asSequence().flatMap { turns ->
+        listOf("T", "S", "Lo", "F", "Lz", "A").asSequence().map { "$turns$it" }
+    }.firstOrNull { it.equals(code, ignoreCase = true) }
+}

@@ -1270,7 +1270,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val profile = snapshot.activeRuleProfile
         if (recovery) {
             // In recovery mode, run deterministic recovery solver directly for sub-second response!
-            solveRecoveryInternal(client, failureElementId = null, failureMode = snapshot.recoveryFailureMode)
+            solveRecoveryInternal(client, failureElementId = null, failureMode = "MISSED_COMBO")
             return@operation
         }
         mutableState.update {
@@ -1619,6 +1619,9 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             source.body.selection?.let { put("selection", json.encodeToJsonElement(it)) }
             put("failureElementId", key.failureElementId)
             put("failureMode", key.failureMode)
+            if (key.failureMode != "MISSED_COMBO") {
+                manual.completedPrefix.lastOrNull()?.jumps?.singleOrNull()?.let { put("customActualJumps", it) }
+            }
         })
         check(api === client && version == localEditVersion && state.value.recoveryBody == manual) {
             "方案在核对期间有修改，请重新预览。"
@@ -1694,7 +1697,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         evaluate(true)
     }
 
-    fun solveRecovery(failureElementId: String? = null, failureMode: String = state.value.recoveryFailureMode, continuation: Boolean = false) =
+    fun solveRecovery(failureElementId: String? = null, failureMode: String = "MISSED_COMBO", continuation: Boolean = false, actual: String? = null) =
         operation("正在求解补救预案") {
             val client = requireApi()
             val snapshot = state.value
@@ -1702,7 +1705,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             val reviewVersion = videoReviewVersion
             if (review != null) mutableState.update { it.copy(pendingVideoReview = null) }
             try {
-                solveRecoveryInternal(client, failureElementId, failureMode, review?.let { ReviewRef(it.id, it.revision) }, continuation)
+                solveRecoveryInternal(client, failureElementId, failureMode, review?.let { ReviewRef(it.id, it.revision) }, continuation, actual)
             } catch (e: Exception) {
                 if (e !is CancellationException && review != null && api === client && reviewVersion == videoReviewVersion) {
                     mutableState.update {
@@ -1719,6 +1722,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         failureMode: String,
         videoReview: ReviewRef? = null,
         continuation: Boolean = false,
+        actual: String? = null,
     ) {
         val snapshot = state.value
         val draft = snapshot.draft
@@ -1730,6 +1734,10 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             check(source.take(frozen.size) == frozen) { "已完成动作与预案不一致。" }
             check(source.drop(frozen.size).any { it.id == failureElementId }) { "请选择尚未完成的跳跃。" }
         }
+        val reported = actual?.let { checkNotNull(explicitFailureSingle(it)) { "请填写实际单跳代码。" } }
+        if (failureMode in setOf("POPPED_TO_SINGLE", "FALL_NO_COMBO")) check(reported != null) { "请明确记录实际单跳。" }
+        val targetIndex = source.indexOfFirst { it.id == failureElementId }
+        if (reported != null) check(targetIndex >= frozen.size) { "请选择尚未完成的失误动作。" }
         val version = localEditVersion
         val profile = previous?.let(snapshot::profileForBody) ?: snapshot.activeRuleProfile
         val split = snapshot.effectiveSplitIndex(continuation)
@@ -1744,11 +1752,19 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
                 put("failureElementId", failureElementId?.let(::JsonPrimitive) ?: JsonNull)
                 put("failureMode", failureMode)
+                reported?.let { put("customActualJumps", it) }
             }
             val solved = client.post<SolvedRecovery>("/api/v1/scoring/solve-recovery", payload)
             check(version == localEditVersion) { "编排已在求解期间修改，请基于当前编排重新求解。" }
             val scenario = checkNotNull(solved.scenario) {
                 solved.instruction.ifBlank { "无法自动确定失误情景，请手动选择动作。" }
+            }
+            if (reported != null) {
+                check(scenario.elementId == failureElementId &&
+                    solved.completedPrefix == source.take(targetIndex) + source[targetIndex].copy(type = "SINGLE", jumps = listOf(reported)) &&
+                    solved.proposedElements.take(solved.completedPrefix.size) == solved.completedPrefix) {
+                    "求解结果与实际记录不一致，请重新求解。"
+                }
             }
             if (previous != null) {
                 check(solved.completedPrefix.size > frozen.size &&

@@ -8,7 +8,7 @@ const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
 const testName = 'MCP-'+Date.now();
 const report = { startedAt: new Date().toISOString(), testName, checks: [] };
-let token, mainPlan, recoveryPlan, mergedPlan, preservedManual, continuationFixture;
+let token, mainPlan, recoveryPlan, mergedPlan, preservedManual, continuationFixture, actualFixture;
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function api(endpoint) {
   const response = await fetch(apiBase+endpoint,{headers:{Authorization:'Bearer '+token}});
@@ -904,6 +904,19 @@ try {
       }})});
     assert(continuation.ok,'Failed to seed isolated second-failure fixture');
     continuationFixture=await continuation.json();
+    const actual=await fetch(apiBase+'/plans',{method:'POST',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({kind:'MAIN',title:'P13-'+testName,body:{
+        ruleProfileId:latest.id,ruleSet:latest,secondHalfStartIndex:1,
+        selection:{selectedSingles:['3Lz','1A','2Lo'],selectedCombinations:[],selectedSequences:[],globallyExcludedJumps:[]},
+        elements:[
+          {id:'p13-lz',type:'SINGLE',jumps:['3Lz'],plannedStartSeconds:20},
+          {id:'p13-axel',type:'SINGLE',jumps:['1A'],plannedStartSeconds:150},
+          {id:'p13-loop',type:'SINGLE',jumps:['2Lo'],plannedStartSeconds:180}
+        ]
+      }})});
+    assert(actual.ok,'Failed to seed isolated explicit actual fixture');
+    actualFixture=await actual.json();
     await ui.tap('连接服务');
     await ui.waitFor('连接 Skating Lab 服务');
     await ui.tap('连接',{last:true});
@@ -1170,6 +1183,61 @@ try {
     evidence.offlineBeforeReconnectUnchanged=true;
     evidence.savedRowIdsPreserved=true;
     await writeFile(path.join(artifactDir,'main-offline-network.json'),JSON.stringify(evidence,null,2));
+  });
+
+  await check('explicit pop and fall preserve reported actuals rather than guessing from plan',async()=>{
+    const original=actualFixture;
+    await ui.tap('准备');
+    await ui.scrollTo('已保存方案');
+    await ui.scrollTo(original.title);
+    await ui.tap(original.title);
+    await awaitRenderedOrder(['3Lz','1A','2Lo'],'Open actual fixture');
+    await ui.tap('演练失误');
+    await ui.waitFor('设定失误情景');
+    await ui.tap('1. 3Lz');
+    await ui.tap('跳空降周');
+    const empty=await ui.waitFor('记录实际发生的单跳');
+    assert(!enabledActionVisible(empty,'计算补救方案'),'Actual must be explicitly selected');
+    await ui.tap('实际 2Lz');
+    await ui.waitFor('实际单跳代码');
+    const selected=await ui.read();
+    assert(selected.some(n=>n.type.endsWith('EditText') && n.text==='2Lz'));
+    assert(enabledActionVisible(selected,'计算补救方案'));
+    await ui.capture('actual-pop-picker');
+    await ui.tap('计算补救方案');
+    await ui.waitFor('已完成 1 项 · 查看情景记录');
+    await ui.waitFor('跳空成 2Lz');
+    await ui.tap('保存预案');
+    const first=await awaitPlan(p=>p.kind==='RECOVERY' && p.body.sourcePlanId===original.id && p.body.completedPrefix.length===1);
+    assert.deepEqual(first.body.completedPrefix.map(x=>[x.id,x.jumps,x.plannedStartSeconds]),[['p13-lz',['2Lz'],20]]);
+    assert.deepEqual(actionRows(first).slice(1),actionRows(original).slice(1));
+    await awaitSettledSave('保存预案');
+    await ui.tap('再次失误');
+    await ui.waitFor('记录再次失误');
+    await ui.tap('3. 2Lo');
+    await ui.tap('摔倒中断');
+    const blank=await ui.waitFor('记录实际发生的单跳');
+    assert(!enabledActionVisible(blank,'计算补救方案'),'Fall actual cannot be guessed');
+    await ui.tap('实际 2Lo');
+    await ui.waitFor('实际单跳代码');
+    await ui.capture('actual-fall-picker');
+    await ui.tap('计算补救方案');
+    await ui.waitFor('已完成 3 项 · 查看情景记录');
+    await ui.waitFor('后续保持原安排');
+    await ui.tap('保存预案');
+    const second=await awaitPlan(p=>p.kind==='RECOVERY' && p.body.sourcePlanId===original.id && p.body.completedPrefix.length===3);
+    assert.deepEqual(second.body.completedPrefix, first.body.elements);
+    assert.deepEqual(actionRows(second),actionRows(first));
+    assert.match(second.body.notes,/落冰失误/);
+    assert.deepEqual(await api('/plans/'+original.id),original);
+    assert.deepEqual(await api('/plans/'+first.id),first);
+    await awaitSettledSave('保存预案');
+    await ui.tap('已完成 3 项 · 查看情景记录');
+    await ui.waitFor('失误情景记录');
+    await ui.waitFor('1. 2Lz');
+    await ui.waitFor('3. 2Lo');
+    await ui.capture('actual-fall-frozen');
+    await ui.tap('关闭');
   });
 
 } catch(error) { console.error(error.stack); process.exitCode=1; }

@@ -556,10 +556,10 @@ internal fun PlanScreen(
             frozenCount = if (continuing) state.recoveryFrozenCount else 0,
             connected = state.connected,
             videoNote = state.pendingVideoReview?.capability_note,
-            onSolveQuick = { elementId, mode ->
+            onSolveQuick = { elementId, mode, actual ->
                 showScenarioSheet = false
                 continuationScenario = false
-                vm.solveRecovery(elementId, mode, continuing)
+                vm.solveRecovery(elementId, mode, continuing, actual)
             },
             onCreateCustom = { idx, actual, desc ->
                 showScenarioSheet = false
@@ -1382,7 +1382,7 @@ private fun RecoveryScenarioSheet(
     frozenCount: Int,
     connected: Boolean,
     videoNote: String?,
-    onSolveQuick: (elementId: String?, mode: String) -> Unit,
+    onSolveQuick: (elementId: String?, mode: String, actual: String?) -> Unit,
     onCreateCustom: (index: Int, actual: String, description: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1393,6 +1393,9 @@ private fun RecoveryScenarioSheet(
     }
     var customActual by rememberSaveable { mutableStateOf(elements.getOrNull(selectedIdx)?.jumps?.firstOrNull().orEmpty()) }
     var customDesc by rememberSaveable { mutableStateOf("连跳第一跳落冰不稳，未接上后跳") }
+    var reportedActual by rememberSaveable { mutableStateOf("") }
+    val requiresActual = mode == "POPPED_TO_SINGLE" || mode == "FALL_NO_COMBO"
+    val actualCode = explicitFailureSingle(reportedActual)
 
     val modes = listOf(
         "MISSED_COMBO" to "连跳漏接",
@@ -1441,6 +1444,7 @@ private fun RecoveryScenarioSheet(
                             onClick = {
                                 selectedIdx = idx
                                 customActual = el.jumps.firstOrNull().orEmpty()
+                                reportedActual = ""
                             },
                             shape = RoundedCornerShape(10.dp),
                             color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -1460,7 +1464,7 @@ private fun RecoveryScenarioSheet(
                     modes.forEach { (code, label) ->
                         val active = mode == code
                         Surface(
-                            onClick = { mode = code },
+                            onClick = { if (mode != code) { mode = code; reportedActual = "" } },
                             shape = RoundedCornerShape(10.dp),
                             color = if (active) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(1.dp, if (active) ext.iceAccent else ext.cardBorder),
@@ -1483,7 +1487,24 @@ private fun RecoveryScenarioSheet(
                     )
                 }
 
-                if (mode == "CUSTOM" || !connected) {
+                if (requiresActual) {
+                    Text("记录实际发生的单跳", style = MaterialTheme.typography.labelLarge)
+                    Text("明确记录实际周数与跳种，再计算后续安排。摔倒扣分和 GOE 不包含在 BV 中。未完成或带判罚符号请选自定义。",
+                        style = MaterialTheme.typography.bodySmall)
+                    val family = elements.getOrNull(selectedIdx)?.jumps?.firstOrNull()?.let(::explicitFailureSingle)?.drop(1)
+                    if (family != null) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            (1..4).map { "$it$family" }.filter { explicitFailureSingle(it) != null }.forEach { jump ->
+                                FilterChip(selected = actualCode == jump, onClick = { reportedActual = jump },
+                                    label = { Text("实际 $jump") })
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = reportedActual, onValueChange = { reportedActual = it },
+                        label = { Text("实际单跳代码") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        isError = reportedActual.isNotBlank() && actualCode == null)
+                }
+                if (mode == "CUSTOM" || (!connected && !requiresActual)) {
                     OutlinedTextField(
                         value = customActual,
                         onValueChange = { customActual = it },
@@ -1511,12 +1532,16 @@ private fun RecoveryScenarioSheet(
                     onClick = {
                         val chosen = elements.getOrNull(selectedIdx)
                         if (mode != "CUSTOM" && connected) {
-                            onSolveQuick(chosen?.id, mode)
+                            onSolveQuick(chosen?.id, mode, if (requiresActual) actualCode else null)
                         } else {
-                            onCreateCustom(selectedIdx, customActual, customDesc)
+                            if (requiresActual) {
+                                val code = actualCode ?: return@Button
+                                val kind = if (mode == "POPPED_TO_SINGLE") "跳空降周" else "摔倒中断"
+                                onCreateCustom(selectedIdx, code, "第 ${selectedIdx + 1} 跳 $kind，实际完成 $code")
+                            } else onCreateCustom(selectedIdx, customActual, customDesc)
                         }
                     },
-                    enabled = selectedIdx in frozenCount until elements.size,
+                    enabled = selectedIdx in frozenCount until elements.size && (!requiresActual || actualCode != null),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {

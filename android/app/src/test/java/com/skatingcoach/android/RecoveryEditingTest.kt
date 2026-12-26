@@ -2,6 +2,7 @@ package com.skatingcoach.android
 
 import com.skatingcoach.android.data.*
 import com.skatingcoach.android.ui.CoachUiState
+import com.skatingcoach.android.ui.explicitFailureSingle
 import com.skatingcoach.android.ui.EvaluationRequests
 import com.skatingcoach.android.ui.recoveryDeltaForDisplay
 import com.skatingcoach.android.ui.savedRecoveryDelta
@@ -12,6 +13,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecoveryEditingTest {
+    @Test fun explicitFallOrPopRequiresOneKnownSingleCode() {
+        assertEquals("2Lz", explicitFailureSingle(" 2lz "))
+        assertEquals("1A", explicitFailureSingle("1A"))
+        assertEquals("2Lo", explicitFailureSingle("2LO"))
+        for (raw in listOf("", "2Lz+2T", "0A", "5S", "2Z", "3T<")) {
+            assertNull(raw, explicitFailureSingle(raw))
+        }
+    }
+
     @Test fun recoverySourceMismatchAndUnsavedMainEditsAreVisible() {
         val row = PlanElement("a", jumps = listOf("3S"))
         val main = PlanView("main", "比赛", revision = 3, body = PlanBody(elements = listOf(row)))

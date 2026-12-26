@@ -186,6 +186,27 @@ class LayoutOptimizerAndRecoveryTest {
     }
 
     @Test
+    void explicitlyReportedPopAndFallPreserveActualIdentityAndTiming() {
+        var original = List.of(
+                new Element("first", ElementType.SINGLE, List.of("3Lz"), new BigDecimal("20")),
+                new Element("axel", ElementType.SINGLE, List.of("1A"), new BigDecimal("150")),
+                new Element("last", ElementType.SINGLE, List.of("2Lo"), new BigDecimal("180")));
+        var selection = new SelectionPolicy(Set.of("3Lz", "1A", "2Lo"), Set.of(), Set.of(), Set.of());
+        var popped = recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, selection, "first", "POPPED_TO_SINGLE", null, "2Lz", null));
+        assertThat(popped.completedPrefix()).containsExactly(
+                new Element("first", ElementType.SINGLE, List.of("2Lz"), new BigDecimal("20")));
+        assertThat(popped.instruction()).contains("跳空成 2Lz");
+        assertThat(popped.proposedElements().subList(1, 3)).isEqualTo(original.subList(1, 3));
+        var fallen = recoverySolver.solve(new SolveRecoveryRequest(popped.proposedElements(), null,
+                registry.defaultProfile().id(), 1, selection, "last", "FALL_NO_COMBO", null, "2Lo", null));
+        assertThat(fallen.completedPrefix()).containsExactlyElementsOf(popped.proposedElements());
+        assertThat(fallen.proposedElements()).isEqualTo(fallen.completedPrefix());
+        assertThat(fallen.instruction()).contains("落冰失误仅成 2Lo", "后续保持原安排");
+        assertThat(fallen.changedElementIds()).isEmpty();
+    }
+
+    @Test
     void untimedRecoveryOnlyAddsASelectedComboToTheSameTakeoff() {
         var original = List.of(new Element("missed", ElementType.COMBINATION, List.of("3S", "2T")),
                 new Element("next", ElementType.SINGLE, List.of("2A")));
