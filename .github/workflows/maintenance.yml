@@ -279,3 +279,68 @@ jobs:
             tmp/ci-device/reorder-restored.json
           if-no-files-found: ignore
           retention-days: 3
+  backup-migration:
+    needs: [server, android]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: skating-migration-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tools/mobile-testing/package-lock.json
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools emulator build-tools;36.0.0'
+      - name: Enable hardware acceleration on disposable runner
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Install API 36 image and pinned UI harness
+        run: |
+          sdkmanager --install 'cmdline-tools;latest' 'system-images;android-36;default;x86_64'
+          npm ci --prefix tools/mobile-testing --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: skating-lab-server-${{ github.sha }}
+          path: server/target
+      - uses: actions/download-artifact@v4
+        with:
+          name: skating-lab-debug-${{ github.sha }}
+          path: review-build
+      - name: Download exact previously delivered APK (read-only cross-run)
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51937438970
+          name: skating-lab-debug-e47774de3c33f26b72abded0aa675865fb03e6f3
+          path: prior-review-build
+      - name: Verify exact binaries and run independent migration acceptance
+        run: |
+          (cd server/target && sha256sum -c SHA256SUMS.txt)
+          (cd review-build && sha256sum -c SHA256SUMS.txt)
+          (cd prior-review-build && sha256sum -c SHA256SUMS.txt)
+          bash scripts/ci-android-acceptance.sh review-build/skating-lab-debug.apk prior-review-build/skating-lab-debug.apk
+      - name: Preserve actual synthetic migration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skating-migration-${{ github.sha }}
+          path: tmp/ci-migration/
+          if-no-files-found: warn
+          retention-days: 6

@@ -8,7 +8,14 @@ bash scripts/ci-android-window-focus.test.sh
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 apk="${1:?Pass the downloaded debug APK path}"
 [[ -f "$apk" ]]
-export MOBILE_ARTIFACT_DIR="$PWD/tmp/ci-device"
+old_apk="${2:-}"
+if [[ -n "$old_apk" ]]; then
+  [[ -f "$old_apk" ]]
+  printf '%s  %s\n' 'cd44144752d0285be62e9683c29bbbeb484046bf21b0328e23d58df0b1247737' "$old_apk" | sha256sum -c -
+  export MOBILE_ARTIFACT_DIR="$PWD/tmp/ci-migration"
+else
+  export MOBILE_ARTIFACT_DIR="$PWD/tmp/ci-device"
+fi
 mkdir -p "$MOBILE_ARTIFACT_DIR"
 scratch="$(mktemp -d)"
 export COMPOSE_PROJECT_NAME="skating-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -117,10 +124,22 @@ if [[ "$home_ready" != true ]]; then
   exit 1
 fi
 adb -s "$ADB_SERIAL" reverse tcp:8080 tcp:8080
-adb -s "$ADB_SERIAL" install -r "$apk"
+adb -s "$ADB_SERIAL" install -r "${old_apk:-$apk}"
 adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android/.MainActivity
 printf 'Commit: %s\nDevice: API 36, x86_64, isolated emulator\nAPK SHA256: %s\nBackend: fresh PostgreSQL, dev profile, no configured cloud model\n' "$GITHUB_SHA" "$(sha256sum "$apk" | cut -d ' ' -f 1)" >"$MOBILE_ARTIFACT_DIR/environment.txt"
 node --test tools/mobile-testing/native-ui.test.mjs
+if [[ -n "$old_apk" ]]; then
+  # Independently verify the two actual APKs signed for their respective CI builds.
+  apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+  "$apksigner" verify --print-certs "$old_apk" >"$MOBILE_ARTIFACT_DIR/old-cert.txt"
+  "$apksigner" verify --print-certs "$apk" >"$MOBILE_ARTIFACT_DIR/candidate-cert.txt"
+  grep -F '5f6ed0ca787d626e808cb5cf6c702d5d9117e181209d68df8a726ed95d2a8404' "$MOBILE_ARTIFACT_DIR/old-cert.txt"
+  printf 'Prior build: e47774de3c33f26b72abded0aa675865fb03e6f3, run 51937438970, artifact 17908186685\nPrior APK SHA256: %s\n' "$(sha256sum "$old_apk" | cut -d ' ' -f 1)" >>"$MOBILE_ARTIFACT_DIR/environment.txt"
+  timeout 18m node tools/mobile-testing/backup-migration.mjs "$old_apk" "$apk"
+  jq -e '.status == "passed" and all(.checks[]; .status == "passed") and ([.checks[].name] == ["old binary export", "byte-identical file after clean candidate install", "candidate restore and independently persisted state", "candidate nonempty refusal and process restart"])' "$MOBILE_ARTIFACT_DIR/migration-report.json" >/dev/null
+  printf '### Cross-version MAIN file migration\nPrior downloaded APK → original SAF JSON → clean candidate install → SAF restore, no in-place update or physical device.\n' >>"$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
 timeout 48m npm run test:plan --prefix tools/mobile-testing
 # Require the full named acceptance suite, not just a green process or an approximate count.
 jq -e '
