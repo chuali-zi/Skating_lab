@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { artifactDir, workspace } from './mobile.mjs';
 import { nativeUi, visibleRowOrder, enabledActionVisible } from './native-ui.mjs';
+import { validatePersistedFields } from './backup-migration-fields.mjs';
 
 // A standalone test on a new CI emulator and a synthetic dev backend.
 // Never point this test at a user's Android device or pre-existing installation.
@@ -69,14 +70,6 @@ function persisted(scope){
   const matches=strings.filter(m=>m[1]===scope);
   assert.equal(matches.length,1,'Expected exactly one authenticated main storage record');
   return JSON.parse(decode(matches[0][2]));
-}
-function assertDraft(d,file) {
-  for(const field of ['title','competition','situation','ruleProfileId','secondHalfStartIndex'])
-    assert.equal(d[field]??null,file[field],field);
-  for(const [dst,src] of Object.entries({selectedSingles:'singles',excludedDefaults:'excludedDefaults',
-    selectedCombinations:'combinations',excludedCombinationDefaults:'excludedCombinationDefaults',selectedSequences:'sequences',globallyExcludedJumps:'excludedJumps'}))
-    assert.deepEqual([...(d[dst]??[])].sort(),file[src],dst);
-  assert.deepEqual(d.elements.map(({type,jumps,plannedStartSeconds})=>({type,jumps,plannedStartSeconds:plannedStartSeconds??null})),file.rows);
 }
 function safeEmulator() {
   assert.equal(process.env.GITHUB_ACTIONS,'true');
@@ -163,7 +156,8 @@ try {
     assert.deepEqual(file.rows,source.body.elements.map(({id,...row},i)=>i===2?{...row,jumps:['2F']}:row));
     assert(!('planId' in file)&&!('token' in file)&&!('baseUrl' in file)&&!('planRevision' in file)&&!file.rows.some(r=>'id' in r));
     oldDraft=persisted(file.scope);
-    assertDraft(oldDraft,file);
+    validatePersistedFields(oldDraft,file);
+    report.priorPersistedFieldNames=Object.keys(oldDraft).sort();
     assert.equal(oldDraft.planId,source.id);
     assert.deepEqual(await api('/plans'),before);
     report.backupSha=sha(originalBytes);
@@ -202,7 +196,8 @@ try {
     await ui.capture('candidate-restored');
     await inspectTime();
     imported=persisted(file.scope);
-    assertDraft(imported,file);
+    const verifiedFields=validatePersistedFields(imported,file);
+    report.candidatePersistedFieldNames=Object.keys(imported).sort();
     assert(!imported.planId&&!imported.planRevision);
     assert.match(imported.localSourceId,/^[a-f0-9-]{36}$/);
     assert.notEqual(imported.localSourceId,oldDraft.localSourceId);
@@ -211,8 +206,7 @@ try {
     assert(newIds.every(id=>!oldDraft.elements.some(e=>e.id===id)));
     assert.deepEqual(await api('/plans'),before);
     // Report actual persisted output fields from synthetic data, excluding account scope.
-    report.restored={title:imported.title,competition:imported.competition,situation:imported.situation,
-      secondHalfStartIndex:imported.secondHalfStartIndex,rows:file.rows,selection:file.singles,localSourceId:imported.localSourceId};
+    report.restored={...verifiedFields,localSourceId:imported.localSourceId};
   });
   await check('candidate nonempty refusal and process restart',async()=>{
     await ui.tap('本机草稿备份');
