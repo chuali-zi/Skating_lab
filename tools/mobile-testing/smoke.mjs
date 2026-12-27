@@ -8,7 +8,7 @@ const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
 const testName = 'MCP-'+Date.now();
 const report = { startedAt: new Date().toISOString(), testName, checks: [] };
-let token, mainPlan, recoveryPlan, mergedPlan, preservedManual, continuationFixture, actualFixture;
+let token, mainPlan, recoveryPlan, mergedPlan, preservedManual, continuationFixture, actualFixture, fatigueFixture;
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function api(endpoint) {
   const response = await fetch(apiBase+endpoint,{headers:{Authorization:'Bearer '+token}});
@@ -917,6 +917,19 @@ try {
       }})});
     assert(actual.ok,'Failed to seed isolated explicit actual fixture');
     actualFixture=await actual.json();
+    const fatigue=await fetch(apiBase+'/plans',{method:'POST',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({kind:'MAIN',title:'P26-'+testName,body:{
+        ruleProfileId:latest.id,ruleSet:latest,secondHalfStartIndex:1,
+        selection:{selectedSingles:['3S','2A'],selectedCombinations:['3S+2T','2A+2T'],
+          selectedSequences:[],globallyExcludedJumps:[]},
+        elements:[
+          {id:'p26-sal',type:'COMBINATION',jumps:['3S','2T'],plannedStartSeconds:20},
+          {id:'p26-axel',type:'SINGLE',jumps:['2A'],plannedStartSeconds:150}
+        ]
+      }})});
+    assert(fatigue.ok,'Failed to seed fatigue fixture');
+    fatigueFixture=await fatigue.json();
     await ui.tap('连接服务');
     await ui.waitFor('连接 Skating Lab 服务');
     await ui.tap('连接',{last:true});
@@ -1238,6 +1251,61 @@ try {
     await ui.waitFor('3. 2Lo');
     await ui.capture('actual-fall-frozen');
     await ui.tap('关闭');
+  });
+
+  await check('reported fatigue avoids extra recovery jumps without changing actual history',async()=>{
+    const original=fatigueFixture;
+    const controlResponse=await fetch(apiBase+'/scoring/solve-recovery',{method:'POST',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({...original.body,failureElementId:'p26-sal',failureMode:'MISSED_COMBO'})});
+    assert(controlResponse.ok);
+    const control=await controlResponse.json();
+    assert.deepEqual(control.proposedElements[1].jumps,['2A','2T']);
+    assert.equal(control.recoveryDeltaBv,1.43);
+    await ui.tap('准备');
+    await ui.scrollTo('已保存方案');
+    await ui.scrollTo(original.title);
+    await ui.tap(original.title);
+    await awaitRenderedOrder(['3S+2T','2A'],'Open fatigue fixture');
+    await ui.tap('演练失误');
+    await ui.waitFor('已完成 1 项 · 查看情景记录');
+    const normalNodes=await ui.waitFor('补接 +2T');
+    const normalInstruction=normalNodes.find(n=>n.text.includes('补接 +2T') && n.text.includes('第 2 跳'));
+    assert(normalInstruction?.text,'Normal recovery instruction should identify the actual proposal');
+    await ui.capture('fatigue-normal-recovery');
+    await ui.tap(normalInstruction.text);
+    await ui.waitFor('设定失误情景');
+    await ui.scrollTo('体力明显下降');
+    await ui.tap('体力明显下降');
+    await ui.waitFor('本次补救不增加后续单组跳数');
+    await ui.capture('fatigue-picker');
+    await ui.tap('计算补救方案');
+    await ui.waitFor('体力下降 · 求解时');
+    await ui.waitFor('补救收益：无明显 BV 变化');
+    await awaitRenderedOrder(['3S','2A'],'Fatigue recovery preserves actual and future takeoff');
+    await ui.capture('fatigue-constrained-recovery');
+    await ui.tap('保存预案');
+    const saved=await awaitPlan(p=>p.kind==='RECOVERY' && p.body.sourcePlanId===original.id
+      && p.body.recoveryBaseline?.avoidAddedLoad===true);
+    assert.deepEqual(saved.body.completedPrefix,control.completedPrefix);
+    assert.deepEqual(saved.body.elements.slice(1),original.body.elements.slice(1));
+    assert.equal(saved.body.recoveryBaseline.unchangedFailureBv,control.unchangedFailureBv);
+    assert.match(saved.body.failureDescription,/体力下降/);
+    assert.deepEqual(await api('/plans/'+original.id),original);
+    await awaitSettledSave('保存预案');
+    await ui.tap('准备');
+    await ui.scrollTo('已保存方案');
+    await ui.scrollTo(saved.title);
+    await ui.tap(saved.title);
+    await ui.waitFor('体力下降 · 求解时');
+    await ui.waitFor('补救收益：无明显 BV 变化');
+    await ui.capture('fatigue-reopened');
+    assert.deepEqual(await api('/plans/'+saved.id),saved);
+    await writeFile(path.join(artifactDir,'fatigue-evidence.json'),JSON.stringify({
+      normal:{delta:control.recoveryDeltaBv,rows:control.proposedElements},
+      constrained:{delta:0,rows:saved.body.elements,baseline:saved.body.recoveryBaseline},
+      savedSourceUnchanged:true,reopened:true
+    },null,2));
   });
 
   await check('portable main draft backup protects active edits and restores an independent local copy',async()=>{

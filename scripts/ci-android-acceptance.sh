@@ -145,8 +145,9 @@ jq -e '
     "recover a local main draft after visiting a different program recovery",
     "airplane mode main draft survives process death and explicit reconnect save",
     "explicit pop and fall preserve reported actuals rather than guessing from plan",
+    "reported fatigue avoids extra recovery jumps without changing actual history",
     "portable main draft backup protects active edits and restores an independent local copy"
   ] | sort)
   and all(.checks[]; .status == "passed")
 ' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
-printf '### Android emulator acceptance\nNineteen native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
+printf '### Android emulator acceptance\nTwenty native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"

@@ -126,6 +126,7 @@ data class RecoveryBaseline(
     val ruleVersion: String? = null,
     val continuation: Boolean = false,
     val timingBasis: String? = null,
+    val avoidAddedLoad: Boolean = false,
 ) {
     fun matches(evaluation: Evaluation?): Boolean = evaluation != null &&
         ruleSetId != null && ruleVersion != null &&
@@ -148,6 +149,7 @@ internal fun SolvedRecovery.recordBaseline(continuation: Boolean = false) = Reco
     ruleVersion = evaluation?.ruleVersion,
     continuation = continuation,
     timingBasis = evaluation?.timingBasis(),
+    avoidAddedLoad = avoidAddedLoad,
 )
 
 @Serializable
@@ -260,6 +262,7 @@ data class SolvedRecovery(
     val secondHalfStartIndex: Int? = null,
     val changedElementIds: List<String> = emptyList(),
     val evaluation: Evaluation? = null,
+    val avoidAddedLoad: Boolean = false,
 )
 
 @Serializable

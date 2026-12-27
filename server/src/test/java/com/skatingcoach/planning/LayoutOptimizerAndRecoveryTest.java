@@ -204,6 +204,7 @@ class LayoutOptimizerAndRecoveryTest {
         assertThat(fallen.proposedElements()).isEqualTo(fallen.completedPrefix());
         assertThat(fallen.instruction()).contains("落冰失误仅成 2Lo", "后续保持原安排");
         assertThat(fallen.changedElementIds()).isEmpty();
+        assertThat(fallen.scenario().description()).doesNotContain("未接后跳");
     }
 
     @Test
@@ -220,6 +221,38 @@ class LayoutOptimizerAndRecoveryTest {
                 new Element("next", ElementType.COMBINATION, List.of("2A", "2T")));
         assertThat(result.recoveryDeltaBv()).isGreaterThan(BigDecimal.ZERO);
         assertThat(result.evaluation().hasViolations()).isFalse();
+    }
+
+    @Test
+    void reportedFatigueRejectsAddedJumpEvenWhenItWouldIncreaseTimedBv() {
+        var missed = new Element("missed", ElementType.COMBINATION, List.of("3S", "2T"), new BigDecimal("20"));
+        var next = new Element("next", ElementType.SINGLE, List.of("2A"), new BigDecimal("150"));
+        var original = List.of(missed, next);
+        var selection = new SelectionPolicy(Set.of("3S", "2A"), Set.of("3S+2T", "2A+2T"), Set.of(), Set.of());
+        var normal = recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, selection, "missed", "MISSED_COMBO", null, null, null));
+        var tired = recoverySolver.solve(new SolveRecoveryRequest(original, null,
+                registry.defaultProfile().id(), 1, selection, "missed", "MISSED_COMBO", null, null, null, null, true));
+        assertThat(normal.avoidAddedLoad()).isFalse();
+        assertThat(normal.recoveryDeltaBv()).isEqualByComparingTo("1.43");
+        assertThat(tired.avoidAddedLoad()).isTrue();
+        assertThat(tired.completedPrefix()).isEqualTo(normal.completedPrefix());
+        assertThat(tired.proposedElements()).containsExactly(normal.completedPrefix().get(0), next);
+        assertThat(tired.recoveryDeltaBv()).isEqualByComparingTo("0.00");
+        assertThat(tired.recoveredBv()).isEqualByComparingTo(tired.unchangedFailureBv());
+        assertThat(tired.evaluation().hasViolations()).isFalse();
+        assertThat(tired.instruction()).contains("体力下降", "后续保持原安排", "非实际兑现收益");
+    }
+
+    @Test
+    void fatigueLoadGuardUsesCountsAndCodedRotationsNotPredictedProbability() {
+        var original = new Element("next", ElementType.COMBINATION, List.of("2A", "2T"));
+        assertThat(RecoverySolver.doesNotAddLoad(original, new Element("next", ElementType.COMBINATION, List.of("2Lo", "2T")))).isTrue();
+        assertThat(RecoverySolver.doesNotAddLoad(original, new Element("next", ElementType.COMBINATION, List.of("3T", "1T")))).isFalse();
+        assertThat(RecoverySolver.doesNotAddLoad(original, new Element("next", ElementType.COMBINATION, List.of("1T", "1T", "1T")))).isFalse();
+        assertThat(RecoverySolver.doesNotAddLoad(
+                new Element("next", ElementType.COMBINATION, List.of("3T", "1T")),
+                new Element("next", ElementType.COMBINATION, List.of("3T", "2T")))).isFalse();
     }
 
     @Test

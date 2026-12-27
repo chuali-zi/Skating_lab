@@ -71,7 +71,7 @@ class RecoveryEditingTest {
     }
 
     @Test fun savedBaselineRoundTripRetainsContinuationAndRequiresMatchingCompleteScore() {
-        val baseline = RecoveryBaseline(12.0, 10.0, "rules", "v1", continuation = true)
+        val baseline = RecoveryBaseline(12.0, 10.0, "rules", "v1", continuation = true, avoidAddedLoad = true)
         val saved = PlanBody(recoveryBaseline = baseline)
         val reopened = Json.decodeFromString<PlanBody>(Json.encodeToString(saved))
         assertEquals(baseline, reopened.recoveryBaseline)
@@ -81,6 +81,7 @@ class RecoveryEditingTest {
         assertNull(savedRecoveryDelta(baseline, current.copy(ruleVersion = "v2")))
         assertNull(savedRecoveryDelta(null, current))
         assertNull(Json.decodeFromString<PlanBody>("{}").recoveryBaseline)
+        assertFalse(Json.decodeFromString<RecoveryBaseline>("{}").avoidAddedLoad)
     }
 
     @Test fun historicalDeltaOnlyComparesTheSameTimingBasis() {

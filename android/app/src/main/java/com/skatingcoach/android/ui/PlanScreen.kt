@@ -556,10 +556,10 @@ internal fun PlanScreen(
             frozenCount = if (continuing) state.recoveryFrozenCount else 0,
             connected = state.connected,
             videoNote = state.pendingVideoReview?.capability_note,
-            onSolveQuick = { elementId, mode, actual ->
+            onSolveQuick = { elementId, mode, actual, avoidAddedLoad ->
                 showScenarioSheet = false
                 continuationScenario = false
-                vm.solveRecovery(elementId, mode, continuing, actual)
+                vm.solveRecovery(elementId, mode, continuing, actual, avoidAddedLoad)
             },
             onCreateCustom = { idx, actual, desc ->
                 showScenarioSheet = false
@@ -983,6 +983,10 @@ private fun RecoveryTelemetryBar(
                     }
                 }
             }
+            if (baseline?.avoidAddedLoad == true || solved?.avoidAddedLoad == true) {
+                Text("体力下降 · 求解时不增加后续单组跳数、总周数或最高周数；以下为理论 BV，并非实际兑现收益。",
+                    style = MaterialTheme.typography.bodySmall, color = ext.amber)
+            }
             if (currentEvaluation?.isPositionEstimate() == true) {
                 Text("后半按位置试算；填写开始时间后可按比赛阈值核对。",
                     style = MaterialTheme.typography.bodySmall, color = ext.amber)
@@ -1382,7 +1386,7 @@ private fun RecoveryScenarioSheet(
     frozenCount: Int,
     connected: Boolean,
     videoNote: String?,
-    onSolveQuick: (elementId: String?, mode: String, actual: String?) -> Unit,
+    onSolveQuick: (elementId: String?, mode: String, actual: String?, avoidAddedLoad: Boolean) -> Unit,
     onCreateCustom: (index: Int, actual: String, description: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1394,6 +1398,8 @@ private fun RecoveryScenarioSheet(
     var customActual by rememberSaveable { mutableStateOf(elements.getOrNull(selectedIdx)?.jumps?.firstOrNull().orEmpty()) }
     var customDesc by rememberSaveable { mutableStateOf("连跳第一跳落冰不稳，未接上后跳") }
     var reportedActual by rememberSaveable { mutableStateOf("") }
+    var avoidAddedLoad by rememberSaveable { mutableStateOf(false) }
+    val canChooseLoad = connected && mode != "CUSTOM" && selectedIdx < elements.lastIndex
     val requiresActual = mode == "POPPED_TO_SINGLE" || mode == "FALL_NO_COMBO"
     val actualCode = explicitFailureSingle(reportedActual)
 
@@ -1523,6 +1529,12 @@ private fun RecoveryScenarioSheet(
                         shape = RoundedCornerShape(12.dp),
                     )
                 }
+                if (canChooseLoad) {
+                    FilterChip(selected = avoidAddedLoad, onClick = { avoidAddedLoad = !avoidAddedLoad },
+                        label = { Text("体力明显下降") })
+                    if (avoidAddedLoad) Text("本次补救不增加后续单组跳数、总周数或最高周数。仅比较理论 BV，不估算完成概率。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 Spacer(Modifier.height(4.dp))
             }
 
@@ -1532,7 +1544,7 @@ private fun RecoveryScenarioSheet(
                     onClick = {
                         val chosen = elements.getOrNull(selectedIdx)
                         if (mode != "CUSTOM" && connected) {
-                            onSolveQuick(chosen?.id, mode, if (requiresActual) actualCode else null)
+                            onSolveQuick(chosen?.id, mode, if (requiresActual) actualCode else null, canChooseLoad && avoidAddedLoad)
                         } else {
                             if (requiresActual) {
                                 val code = actualCode ?: return@Button

@@ -132,7 +132,7 @@ public class RecoverySolver {
                         if (ScoringService.elementKey(target).equals(grp.key())) continue;
                         Element upgraded = new Element(target.id(), grp.type(), grp.jumps(), target.plannedStartSeconds());
                         best = consider(best, prefix, unchangedSuffix, sIdx, upgraded, true,
-                                rules, selection, resolved, effectiveSplit, routeFirst);
+                                rules, selection, resolved, effectiveSplit, routeFirst, request.avoidAddedLoad());
                     }
                 }
             }
@@ -149,7 +149,7 @@ public class RecoverySolver {
                         Element replaced = new Element(target.id(), grp.type(), grp.jumps(), target.plannedStartSeconds());
                         best = consider(best, prefix, unchangedSuffix, sIdx, replaced,
                                 !target.jumps().isEmpty() && grp.jumps().get(0).equals(ScoringService.normalizeJumpCode(target.jumps().get(0))),
-                                rules, selection, resolved, effectiveSplit, routeFirst);
+                                rules, selection, resolved, effectiveSplit, routeFirst, request.avoidAddedLoad());
                     }
                 }
 
@@ -162,7 +162,7 @@ public class RecoverySolver {
                         for (String axel : axelPool) {
                             Element replaced = new Element(target.id(), ElementType.SINGLE, List.of(axel), target.plannedStartSeconds());
                             best = consider(best, prefix, unchangedSuffix, sIdx, replaced, false,
-                                    rules, selection, resolved, effectiveSplit, routeFirst);
+                                    rules, selection, resolved, effectiveSplit, routeFirst, request.avoidAddedLoad());
                         }
                     }
                 }
@@ -181,6 +181,13 @@ public class RecoverySolver {
         }
 
         String instruction = buildInstruction(scenario, mode, unchangedFull, best.elements(), best.changedIds(), routeFirst);
+        if (request.avoidAddedLoad()) {
+            if (best.changedIds().isEmpty() && routeFirst) {
+                instruction = instruction.replace("没有可原路线补接的方案", "未找到符合本次体力限制的原路线补接");
+            }
+            instruction += " 当前体力下降：不增加后续单组跳数、总周数或最高周数（按动作代码）；BV 为理论分值，非实际兑现收益。";
+            if (best.eval().hasViolations()) instruction += " 原安排仍有规则待核对。";
+        }
         if (fixed.keySet().stream().anyMatch(pos -> pos > prefix.size())) {
             instruction += " 已保留后续固定跳位。";
         }
@@ -198,7 +205,7 @@ public class RecoverySolver {
                 List.copyOf(best.elements()),
                 effectiveSplit,
                 List.copyOf(best.changedIds()),
-                best.eval()
+                best.eval(), request.avoidAddedLoad()
         );
     }
 
@@ -227,7 +234,8 @@ public class RecoverySolver {
     private CandidatePlan consider(CandidatePlan currentBest, List<Element> prefix, List<Element> suffix,
                                    int replaceIdx, Element replacement, boolean keptTakeoff,
                                    RuleSet rules, SelectionPolicy selection, ResolvedRule resolved,
-                                   Integer effectiveSplit, boolean legalOnly) {
+                                   Integer effectiveSplit, boolean legalOnly, boolean avoidAddedLoad) {
+        if (avoidAddedLoad && !doesNotAddLoad(suffix.get(replaceIdx), replacement)) return currentBest;
         List<Element> candidate = new ArrayList<>(prefix.size() + suffix.size());
         candidate.addAll(prefix);
         for (int i = 0; i < suffix.size(); i++) {
@@ -252,6 +260,17 @@ public class RecoverySolver {
         if (!better) return currentBest;
 
         return new CandidatePlan(candidate, eval, bv, List.of(replacement.id()), 1, keptTakeoff);
+    }
+
+    static boolean doesNotAddLoad(Element previous, Element proposed) {
+        if (previous.jumps() == null || proposed.jumps() == null
+                || previous.jumps().isEmpty() || proposed.jumps().isEmpty()
+                || proposed.jumps().size() > previous.jumps().size()
+                || previous.jumps().stream().anyMatch(j -> !ScoringService.isPlannedJump(j))
+                || proposed.jumps().stream().anyMatch(j -> !ScoringService.isPlannedJump(j))) return false;
+        var before = previous.jumps().stream().mapToInt(ScoringService::revolutionsOf).summaryStatistics();
+        var after = proposed.jumps().stream().mapToInt(ScoringService::revolutionsOf).summaryStatistics();
+        return after.getSum() <= before.getSum() && after.getMax() <= before.getMax();
     }
 
     private FailureScenario buildScenario(List<Element> original, Evaluation originalEval,
@@ -315,7 +334,8 @@ public class RecoverySolver {
                 ? request.failureDescription()
                 : switch (mode) {
                     case "POPPED_TO_SINGLE" -> "假设第 " + (targetIdx + 1) + " 跳 " + plannedKey + " 跳空成 " + actualKey + "。";
-                    case "FALL_NO_COMBO" -> "假设第 " + (targetIdx + 1) + " 跳 " + plannedKey + " 首跳落冰失误（仅成 " + actualKey + "），未接后跳。";
+                    case "FALL_NO_COMBO" -> "假设第 " + (targetIdx + 1) + " 跳 " + plannedKey + " 落冰失误（实际记录 " + actualKey + "）"
+                            + (failed.jumps().size() > actualJumps.size() ? "，未接后跳。" : "。");
                     default -> "假设第 " + (targetIdx + 1) + " 跳 " + plannedKey + " 漏接，实际仅完成 " + actualKey + "。";
                 };
 

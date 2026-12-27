@@ -149,6 +149,15 @@ jobs:
           path: |
             tmp/ci-device/environment.txt
             tmp/ci-device/smoke-report.json
+            tmp/ci-device/fatigue-normal-recovery.png
+            tmp/ci-device/fatigue-normal-recovery.json
+            tmp/ci-device/fatigue-picker.png
+            tmp/ci-device/fatigue-picker.json
+            tmp/ci-device/fatigue-constrained-recovery.png
+            tmp/ci-device/fatigue-constrained-recovery.json
+            tmp/ci-device/fatigue-reopened.png
+            tmp/ci-device/fatigue-reopened.json
+            tmp/ci-device/fatigue-evidence.json
             tmp/ci-device/main-backup-block-overwrite.png
             tmp/ci-device/main-backup-block-overwrite.json
             tmp/ci-device/main-backup-exported.png

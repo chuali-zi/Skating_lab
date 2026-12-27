@@ -1675,10 +1675,12 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             source.body.selection?.let { put("selection", json.encodeToJsonElement(it)) }
             put("failureElementId", key.failureElementId)
             put("failureMode", key.failureMode)
+            if (manual.recoveryBaseline?.avoidAddedLoad == true) put("avoidAddedLoad", true)
             if (key.failureMode != "MISSED_COMBO") {
                 manual.completedPrefix.lastOrNull()?.jumps?.singleOrNull()?.let { put("customActualJumps", it) }
             }
         })
+        check(solved.avoidAddedLoad == (manual.recoveryBaseline?.avoidAddedLoad == true)) { "当前服务未确认体力限制，保留旧预案。" }
         check(api === client && version == localEditVersion && state.value.recoveryBody == manual) {
             "方案在核对期间有修改，请重新预览。"
         }
@@ -1753,7 +1755,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         evaluate(true)
     }
 
-    fun solveRecovery(failureElementId: String? = null, failureMode: String = "MISSED_COMBO", continuation: Boolean = false, actual: String? = null) =
+    fun solveRecovery(failureElementId: String? = null, failureMode: String = "MISSED_COMBO", continuation: Boolean = false, actual: String? = null, avoidAddedLoad: Boolean = false) =
         operation("正在求解补救预案") {
             val client = requireApi()
             val snapshot = state.value
@@ -1761,7 +1763,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             val reviewVersion = videoReviewVersion
             if (review != null) mutableState.update { it.copy(pendingVideoReview = null) }
             try {
-                solveRecoveryInternal(client, failureElementId, failureMode, review?.let { ReviewRef(it.id, it.revision) }, continuation, actual)
+                solveRecoveryInternal(client, failureElementId, failureMode, review?.let { ReviewRef(it.id, it.revision) }, continuation, actual, avoidAddedLoad)
             } catch (e: Exception) {
                 if (e !is CancellationException && review != null && api === client && reviewVersion == videoReviewVersion) {
                     mutableState.update {
@@ -1779,6 +1781,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         videoReview: ReviewRef? = null,
         continuation: Boolean = false,
         actual: String? = null,
+        avoidAddedLoad: Boolean = false,
     ) {
         val snapshot = state.value
         val draft = snapshot.draft
@@ -1808,10 +1811,12 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 put("selection", sel?.let { json.encodeToJsonElement(it) } ?: JsonNull)
                 put("failureElementId", failureElementId?.let(::JsonPrimitive) ?: JsonNull)
                 put("failureMode", failureMode)
+                if (avoidAddedLoad) put("avoidAddedLoad", true)
                 reported?.let { put("customActualJumps", it) }
             }
             val solved = client.post<SolvedRecovery>("/api/v1/scoring/solve-recovery", payload)
             check(version == localEditVersion) { "编排已在求解期间修改，请基于当前编排重新求解。" }
+            check(solved.avoidAddedLoad == avoidAddedLoad) { "当前服务未确认体力限制，请更新服务后再计算。" }
             val scenario = checkNotNull(solved.scenario) {
                 solved.instruction.ifBlank { "无法自动确定失误情景，请手动选择动作。" }
             }
@@ -1865,6 +1870,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             if (solved.evaluation == null) evaluate(true)
         } catch (e: ApiException) {
             if (!client.isRecoverySolverMissing(e)) throw e
+            check(!avoidAddedLoad) { "当前服务不支持体力限制求解，请更新服务。" }
             check(!continuation) { "当前服务不支持连续失误求解，请使用自定义失误记录。" }
             check(failureMode == "MISSED_COMBO") { "当前服务仅支持默认连跳漏接情景，请用自定义失误记录所选情景。" }
             defaultRecoveryLegacy(client, draft, sel, split, videoReview, failureElementId, version)

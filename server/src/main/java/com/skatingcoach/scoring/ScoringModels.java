@@ -298,14 +298,22 @@ public final class ScoringModels {
             List<Element> completedPrefix,
             String customActualJumps,
             String failureDescription,
-            Map<Integer, String> fixedPositions
+            Map<Integer, String> fixedPositions,
+            boolean avoidAddedLoad
     ) {
         public SolveRecoveryRequest(List<Element> elements, RuleSet ruleSet, String ruleProfileId,
                                     Integer secondHalfStartIndex, SelectionPolicy selection, String failureElementId,
                                     String failureMode, List<Element> completedPrefix, String customActualJumps,
                                     String failureDescription) {
             this(elements, ruleSet, ruleProfileId, secondHalfStartIndex, selection, failureElementId,
-                    failureMode, completedPrefix, customActualJumps, failureDescription, null);
+                    failureMode, completedPrefix, customActualJumps, failureDescription, null, false);
+        }
+        public SolveRecoveryRequest(List<Element> elements, RuleSet ruleSet, String ruleProfileId,
+                                    Integer secondHalfStartIndex, SelectionPolicy selection, String failureElementId,
+                                    String failureMode, List<Element> completedPrefix, String customActualJumps,
+                                    String failureDescription, Map<Integer, String> fixedPositions) {
+            this(elements, ruleSet, ruleProfileId, secondHalfStartIndex, selection, failureElementId,
+                    failureMode, completedPrefix, customActualJumps, failureDescription, fixedPositions, false);
         }
     }
 
@@ -321,6 +329,15 @@ public final class ScoringModels {
             List<Element> proposedElements,
             Integer secondHalfStartIndex,
             List<String> changedElementIds,
-            Evaluation evaluation
-    ) { }
+            Evaluation evaluation,
+            boolean avoidAddedLoad
+    ) {
+        public SolveRecoveryResponse(FailureScenario scenario, String instruction, BigDecimal originalBv,
+                                     BigDecimal unchangedFailureBv, BigDecimal recoveredBv, BigDecimal recoveryDeltaBv,
+                                     List<Element> completedPrefix, List<Element> proposedElements,
+                                     Integer secondHalfStartIndex, List<String> changedElementIds, Evaluation evaluation) {
+            this(scenario, instruction, originalBv, unchangedFailureBv, recoveredBv, recoveryDeltaBv,
+                    completedPrefix, proposedElements, secondHalfStartIndex, changedElementIds, evaluation, false);
+        }
+    }
 }
