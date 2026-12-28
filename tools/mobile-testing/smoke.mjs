@@ -1277,11 +1277,24 @@ try {
     await ui.waitFor('设定失误情景');
     await ui.scrollTo('体力明显下降');
     await ui.tap('体力明显下降');
+    await ui.find('体力明显下降（已选）');
     await ui.waitFor('本次补救不增加后续单组跳数');
+    // Verify the selection is reversible before explicitly reselecting it.
+    await ui.tap('体力明显下降（已选）');
+    await ui.find('体力明显下降');
+    assert(!(await ui.read()).some(n=>n.text.includes('本次补救不增加后续单组跳数')));
+    await ui.tap('体力明显下降');
+    await ui.find('体力明显下降（已选）');
     await ui.capture('fatigue-picker');
     await ui.tap('计算补救方案');
     await ui.waitFor('体力下降 · 求解时');
     await ui.waitFor('补救收益：无明显 BV 变化');
+    const fatigueNodes=await ui.waitFor('后续保持原安排');
+    const instruction=fatigueNodes.find(n=>n.text.includes('第 1 跳') && n.text.includes('后续保持原安排'));
+    assert(instruction?.text.includes('未找到符合本次体力限制的原路线补接'),
+      'Actionable instruction must explain the unchanged arrangement');
+    assert(!fatigueNodes.some(n=>n.text.includes('当前体力下降：不增加后续单组跳数')),
+      'Structured fatigue notice must not also repeat in the action strip');
     await awaitRenderedOrder(['3S','2A'],'Fatigue recovery preserves actual and future takeoff');
     await ui.capture('fatigue-constrained-recovery');
     await ui.tap('保存预案');
@@ -1299,12 +1312,21 @@ try {
     await ui.tap(saved.title);
     await ui.waitFor('体力下降 · 求解时');
     await ui.waitFor('补救收益：无明显 BV 变化');
+    const reopenedNodes=await ui.waitFor('后续保持原安排');
+    assert(reopenedNodes.some(n=>n.text===instruction.text), 'Saved scenario displays the same full action');
+    assert(!reopenedNodes.some(n=>n.text.includes('当前体力下降：不增加后续单组跳数')));
     await ui.capture('fatigue-reopened');
+    await ui.tap('已完成 1 项 · 查看情景记录');
+    await ui.waitFor('失误情景记录');
+    await ui.waitFor('当前体力下降：不增加后续单组跳数');
+    await ui.capture('fatigue-history-full');
+    await ui.tap('关闭');
     assert.deepEqual(await api('/plans/'+saved.id),saved);
     await writeFile(path.join(artifactDir,'fatigue-evidence.json'),JSON.stringify({
       normal:{delta:control.recoveryDeltaBv,rows:control.proposedElements},
       constrained:{delta:0,rows:saved.body.elements,baseline:saved.body.recoveryBaseline},
-      savedSourceUnchanged:true,reopened:true
+      savedSourceUnchanged:true,reopened:true,selectionReversible:true,
+      instruction:instruction.text,fullHistoryRetained:true
     },null,2));
   });
 

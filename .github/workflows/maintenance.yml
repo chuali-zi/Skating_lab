@@ -158,6 +158,8 @@ jobs:
             tmp/ci-device/fatigue-reopened.png
             tmp/ci-device/fatigue-reopened.json
             tmp/ci-device/fatigue-evidence.json
+            tmp/ci-device/fatigue-history-full.png
+            tmp/ci-device/fatigue-history-full.json
             tmp/ci-device/main-backup-block-overwrite.png
             tmp/ci-device/main-backup-block-overwrite.json
             tmp/ci-device/main-backup-exported.png

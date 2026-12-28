@@ -5,6 +5,7 @@ import com.skatingcoach.android.ui.CoachUiState
 import com.skatingcoach.android.ui.explicitFailureSingle
 import com.skatingcoach.android.ui.EvaluationRequests
 import com.skatingcoach.android.ui.recoveryDeltaForDisplay
+import com.skatingcoach.android.ui.recoveryInstructionForDisplay
 import com.skatingcoach.android.ui.savedRecoveryDelta
 import com.skatingcoach.android.ui.stackRecoveryMetrics
 import kotlinx.serialization.encodeToString
@@ -46,6 +47,17 @@ class RecoveryEditingTest {
         val thirdState = secondState.copy(plans = listOf(first, first.copy(id = "second", title = second)))
         assertNotEquals(base, thirdState.nextRecoveryTitle())
         assertNotEquals(second, thirdState.nextRecoveryTitle())
+    }
+
+    @Test fun fatigueInstructionDeduplicatesOnlyExactSolverSentenceAndPreservesOtherWarnings() {
+        val action = "第 1 跳 3S+2T 漏接仅成 3S → 未找到符合本次体力限制的原路线补接，后续保持原安排"
+        val fatigue = " 当前体力下降：不增加后续单组跳数、总周数或最高周数（按动作代码）；BV 为理论分值，非实际兑现收益。"
+        val tail = " 原安排仍有规则待核对。 已保留后续固定跳位。 第 [1] 跳的实际完成与原固定动作不同，保留实际记录。"
+        assertEquals(action + tail, recoveryInstructionForDisplay(action + fatigue + tail, true))
+        assertEquals(action + fatigue + tail, recoveryInstructionForDisplay(action + fatigue + tail, false))
+        val custom = action + " 当前体力下降：后续节奏需另行核对。"
+        assertEquals(custom, recoveryInstructionForDisplay(custom, true))
+        assertEquals("", recoveryInstructionForDisplay("", true))
     }
 
     @Test fun narrowOrLargeTextRecoveryComparisonStacks() {

@@ -983,8 +983,9 @@ private fun RecoveryTelemetryBar(
                     }
                 }
             }
-            if (baseline?.avoidAddedLoad == true || solved?.avoidAddedLoad == true) {
-                Text("体力下降 · 求解时不增加后续单组跳数、总周数或最高周数；以下为理论 BV，并非实际兑现收益。",
+            val constrainedSolve = baseline?.avoidAddedLoad == true || solved?.avoidAddedLoad == true
+            if (constrainedSolve) {
+                Text("体力下降 · 求解时不增加后续单组跳数、总周数或最高周数（按动作代码）。BV 是理论分值，实际收益取决于动作完成。",
                     style = MaterialTheme.typography.bodySmall, color = ext.amber)
             }
             if (currentEvaluation?.isPositionEstimate() == true) {
@@ -1029,7 +1030,8 @@ private fun RecoveryTelemetryBar(
                 }
             }
 
-            // One-line actionable instruction strip
+            // Allow the instruction to wrap; the same control still opens scenario editing.
+            // The full, original solver message remains in the saved scenario record.
             if (description.isNotBlank() || hasMainPlan) {
                 Surface(
                     onClick = onSwitchScenario,
@@ -1043,13 +1045,12 @@ private fun RecoveryTelemetryBar(
                     ) {
                         Icon(Icons.Outlined.Bolt, null, Modifier.size(15.dp), tint = ext.iceAccent)
                         Text(
-                            text = description.ifBlank { "点击选择失误位置，计算补救方案" },
+                            text = recoveryInstructionForDisplay(description, constrainedSolve)
+                                .ifBlank { "点击选择失误位置，计算补救方案" },
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1057,6 +1058,14 @@ private fun RecoveryTelemetryBar(
         }
     }
 }
+
+// Remove only the exact redundant solver sentence if the separate, structured
+// fatigue flag is present. Keep the action, rule warnings, locks and history intact.
+internal fun recoveryInstructionForDisplay(description: String, constrainedSolve: Boolean): String =
+    if (constrainedSolve) description.replace(
+        " 当前体力下降：不增加后续单组跳数、总周数或最高周数（按动作代码）；BV 为理论分值，非实际兑现收益。",
+        "",
+    ) else description
 
 internal fun stackRecoveryMetrics(widthDp: Float, fontScale: Float): Boolean =
     widthDp / fontScale.coerceAtLeast(1f) < 300f
@@ -1530,8 +1539,14 @@ private fun RecoveryScenarioSheet(
                     )
                 }
                 if (canChooseLoad) {
-                    FilterChip(selected = avoidAddedLoad, onClick = { avoidAddedLoad = !avoidAddedLoad },
-                        label = { Text("体力明显下降") })
+                    FilterChip(
+                        selected = avoidAddedLoad,
+                        onClick = { avoidAddedLoad = !avoidAddedLoad },
+                        label = { Text(if (avoidAddedLoad) "体力明显下降（已选）" else "体力明显下降") },
+                        leadingIcon = if (avoidAddedLoad) {
+                            { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                        } else null,
+                    )
                     if (avoidAddedLoad) Text("本次补救不增加后续单组跳数、总周数或最高周数。仅比较理论 BV，不估算完成概率。",
                         style = MaterialTheme.typography.bodySmall)
                 }
