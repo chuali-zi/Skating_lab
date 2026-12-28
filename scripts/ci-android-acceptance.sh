@@ -137,8 +137,8 @@ if [[ -n "$old_apk" ]]; then
   printf 'Prior build: e47774de3c33f26b72abded0aa675865fb03e6f3, run 51937438970, artifact 17908186685\nPrior APK SHA256: %s\n' "$(sha256sum "$old_apk" | cut -d ' ' -f 1)" >>"$MOBILE_ARTIFACT_DIR/environment.txt"
   node --test tools/mobile-testing/backup-migration-fields.test.mjs
   timeout 18m node tools/mobile-testing/backup-migration.mjs "$old_apk" "$apk"
-  jq -e '.status == "passed" and all(.checks[]; .status == "passed") and ([.checks[].name] == ["old binary export", "byte-identical file after clean candidate install", "candidate restore and independently persisted state", "candidate nonempty refusal and process restart"])' "$MOBILE_ARTIFACT_DIR/migration-report.json" >/dev/null
-  printf '### Cross-version MAIN file migration\nPrior downloaded APK → original SAF JSON → clean candidate install → SAF restore, no in-place update or physical device.\n' >>"$GITHUB_STEP_SUMMARY"
+  jq -e '.status == "passed" and all(.checks[]; .status == "passed") and ([.checks[].name] == ["old binary export", "byte-identical file after clean candidate install", "candidate rejects actual historical same-profile backup without writing", "candidate restore and independently persisted state", "candidate nonempty refusal and process restart"])' "$MOBILE_ARTIFACT_DIR/migration-report.json" >/dev/null
+  printf '### Cross-version MAIN file migration\nPrior downloaded APK → original SAF JSON → clean candidate install → mismatched historical rules refused → SAF restore, no in-place update or physical device.\n' >>"$GITHUB_STEP_SUMMARY"
   exit 0
 fi
 timeout 48m npm run test:plan --prefix tools/mobile-testing

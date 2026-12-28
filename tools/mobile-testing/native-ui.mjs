@@ -113,6 +113,33 @@ export async function nativeUi({ artifactDir, sdk, serial, device }) {
   return {
     adb, read, find,
     // Android's AOSP/Google Storage Access Framework, explicitly separated from app nodes.
+    // Rename only the actual prefilled filename in the system CreateDocument UI.
+    // The app, not the harness, creates the JSON payload.
+    async documentsRename(from, to) {
+      assert(/^[a-z0-9-]+\.json$/.test(from) && /^[a-z0-9-]+\.json$/.test(to));
+      const packages=['com.android.documentsui','com.google.android.documentsui'];
+      async function waitField(predicate, message) {
+        const deadline=Date.now()+30000;
+        do {
+          const nodes=await read(packages).catch(()=>[]);
+          const edits=nodes.filter(n=>n.enabled && n.type.endsWith('EditText'));
+          if(edits.length===1 && predicate(edits[0])) return edits[0];
+          await sleep(350);
+        } while(Date.now()<deadline);
+        throw Error('SAF filename field not ready: '+message);
+      }
+      const field=await waitField(n=>n.text===from || n.text===from.slice(0,-5),'expected default name');
+      const actualFrom=field.text;
+      const actualTo=actualFrom.endsWith('.json') ? to : to.slice(0,-5);
+      await tapElement(field);
+      await waitField(n=>n.focused && n.text===actualFrom,'focus filename');
+      adb('shell','input','keyevent','KEYCODE_MOVE_END',...Array(actualFrom.length).fill('KEYCODE_DEL'));
+      await waitField(n=>n.focused && n.text==='','clear filename');
+      adb('shell','input','text',actualTo);
+      await waitField(n=>n.text===actualTo,'type distinct filename');
+      await hideKeyboard();
+      await waitField(n=>n.text===actualTo,'retained filename');
+    },
     async documentsTap(label, filenameFallback = false, evidenceName = null) {
       const packages = ['com.android.documentsui','com.google.android.documentsui'];
       const readPicker = () => read(packages);
