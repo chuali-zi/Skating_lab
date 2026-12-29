@@ -61,10 +61,10 @@ internal fun leadRevolution(jumps: List<String>): Int =
 @Composable
 internal fun SkatingCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surface,
+    containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
     borderColor: Color = SkatingThemeTokens.colors.cardBorder,
     borderWidth: Dp = 1.dp,
-    cornerRadius: Dp = 16.dp,
+    cornerRadius: Dp = 19.dp,
     shadowElevation: Dp = 0.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -121,11 +121,11 @@ internal fun IcePillSwitch(
             options.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
                 val bg by animateColorAsState(
-                    if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                    if (selected) ext.iceAccentSoft else Color.Transparent,
                     label = "pillBg",
                 )
                 val fg by animateColorAsState(
-                    if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (selected) ext.iceAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     label = "pillFg",
                 )
                 Surface(

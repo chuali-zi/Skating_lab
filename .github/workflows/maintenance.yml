@@ -1,7 +1,7 @@
-name: Skating Lab verification
+name: Skating Lab Aurora experiment verification
 on:
   push:
-    branches: [codex/skating-coach-dec-maintenance]
+    branches: [codex/skating-coach-aurora-ui]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -42,11 +42,11 @@ jobs:
           MAVEN_BIN: ${{ steps.maven.outputs.bin }}
         run: '"$MAVEN_BIN" --batch-mode verify'
       - name: Package the tested server for the emulator
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-aurora-ui'
         working-directory: server/target
         run: sha256sum skating-coach-server-0.1.0-SNAPSHOT.jar > SHA256SUMS.txt
       - name: Upload tested server package
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-aurora-ui'
         uses: actions/upload-artifact@v4
         with:
           name: skating-lab-server-${{ github.sha }}
@@ -75,7 +75,7 @@ jobs:
           SKATING_CI_CENTRAL_MIRROR: '1'
         run: bash gradlew --no-daemon testDebugUnitTest assembleDebug
       - name: Prepare debug review bundle
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-aurora-ui'
         run: |
           mkdir -p review-build
           cp android/app/build/outputs/apk/debug/app-debug.apk review-build/skating-lab-debug.apk
@@ -85,7 +85,7 @@ jobs:
             printf 'Commit: %s\nAndroid checks: testDebugUnitTest and assembleDebug passed\nBuild: debug, not production release\nDevice acceptance: not verified by this workflow\n' "$GITHUB_SHA" > BUILD_INFO.txt
           )
       - name: Upload debug review bundle
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-aurora-ui'
         uses: actions/upload-artifact@v4
         with:
           name: skating-lab-debug-${{ github.sha }}
@@ -97,7 +97,7 @@ jobs:
           retention-days: 7
   emulator:
     needs: [server, android]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-aurora-ui'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     concurrency:
@@ -218,6 +218,11 @@ jobs:
             tmp/ci-device/structured-copy-source-kept.json
             tmp/ci-device/untimed-program.png
             tmp/ci-device/untimed-program.json
+            tmp/ci-device/aurora-motion-frame-a.png
+            tmp/ci-device/aurora-motion-frame-a.json
+            tmp/ci-device/aurora-motion-frame-b.png
+            tmp/ci-device/aurora-motion-frame-b.json
+            tmp/ci-device/aurora-preview.mp4
             tmp/ci-device/blank.png
             tmp/ci-device/blank.json
             tmp/ci-device/history.png
@@ -281,68 +286,3 @@ jobs:
             tmp/ci-device/reorder-restored.json
           if-no-files-found: ignore
           retention-days: 3
-  backup-migration:
-    needs: [server, android]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    permissions:
-      contents: read
-      actions: read
-    concurrency:
-      group: skating-migration-${{ github.ref }}
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: tools/mobile-testing/package-lock.json
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools emulator build-tools;36.0.0'
-      - name: Enable hardware acceleration on disposable runner
-        run: |
-          test -c /dev/kvm
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          "$ANDROID_HOME/emulator/emulator" -accel-check
-      - name: Install API 36 image and pinned UI harness
-        run: |
-          sdkmanager --install 'cmdline-tools;latest' 'system-images;android-36;default;x86_64'
-          npm ci --prefix tools/mobile-testing --ignore-scripts
-      - uses: actions/download-artifact@v4
-        with:
-          name: skating-lab-server-${{ github.sha }}
-          path: server/target
-      - uses: actions/download-artifact@v4
-        with:
-          name: skating-lab-debug-${{ github.sha }}
-          path: review-build
-      - name: Download exact previously delivered APK (read-only cross-run)
-        uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51937438970
-          name: skating-lab-debug-e47774de3c33f26b72abded0aa675865fb03e6f3
-          path: prior-review-build
-      - name: Verify exact binaries and run independent migration acceptance
-        run: |
-          (cd server/target && sha256sum -c SHA256SUMS.txt)
-          (cd review-build && sha256sum -c SHA256SUMS.txt)
-          (cd prior-review-build && sha256sum -c SHA256SUMS.txt)
-          bash scripts/ci-android-acceptance.sh review-build/skating-lab-debug.apk prior-review-build/skating-lab-debug.apk
-      - name: Preserve actual synthetic migration evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: skating-migration-${{ github.sha }}
-          path: tmp/ci-migration/
-          if-no-files-found: warn
-          retention-days: 6

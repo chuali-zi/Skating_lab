@@ -12,7 +12,7 @@ const decode = s => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, 
 
 // UI Automator serializes the active Android accessibility window as XML.
 // Read only node attributes; no selectors, screen coordinates or input from external pages.
-export function parseUiDump(xml, packages = ['com.skatingcoach.android']) {
+export function parseUiDump(xml, packages = ['com.skatingcoach.android.aurora']) {
   const nodes = [];
   for (const match of xml.matchAll(/<node\s+([^>]+)>/g)) {
     const a = Object.fromEntries([...match[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, decode(value)]));

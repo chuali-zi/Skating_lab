@@ -125,9 +125,10 @@ internal fun PrepareScreen(
 
             // 1. Rule profile
             item(key = "rule-strip") {
-                SkatingCard(
+                BaikalGlassCard(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    borderColor = ext.iceAccent.copy(alpha = 0.36f),
                     onClick = onOpenRulePicker,
-                    cornerRadius = 14.dp,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),

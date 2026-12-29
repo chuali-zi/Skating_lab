@@ -9,11 +9,11 @@ android {
     namespace = "com.skatingcoach.android"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.skatingcoach.android"
+        applicationId = "com.skatingcoach.android.aurora"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.1.0-aurora-experiment"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

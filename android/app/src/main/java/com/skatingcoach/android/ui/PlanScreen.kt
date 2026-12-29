@@ -16,6 +16,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -732,12 +734,12 @@ private fun MainTelemetryBar(
                     )
                     AnimatedContent(
                         targetState = displayBv?.let(profile::formatBv) ?: "--.--",
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        transitionSpec = { (fadeIn(tween(170)) + slideInVertically(tween(220)) { it / 3 }) togetherWith (fadeOut(tween(120)) + slideOutVertically(tween(170)) { -it / 3 }) },
                         label = "totalBvAnim",
                     ) { scoreStr ->
                         Text(
                             text = scoreStr,
-                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, lineHeight = 28.sp),
+                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 31.sp, lineHeight = 36.sp),
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
@@ -943,9 +945,9 @@ private fun RecoveryTelemetryBar(
             confirmButton = { TextButton(onClick = { showHistory = false }) { Text("关闭") } },
         )
     }
-    SkatingCard(
-        cornerRadius = 14.dp,
+    BaikalGlassCard(
         containerColor = MaterialTheme.colorScheme.surface,
+        borderColor = ext.iceAccent.copy(alpha = 0.38f),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
@@ -1167,7 +1169,7 @@ private fun CompactJumpRow(
         frozen && isFailedRow -> ext.amberSoft
         frozen -> ext.frozenBg
         isChangedRow -> ext.iceAccentSoft
-        else -> MaterialTheme.colorScheme.surface
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
     }
     val railColor = when {
         hasViolation -> ext.rose

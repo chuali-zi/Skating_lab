@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { artifactDir, workspace } from './mobile.mjs';
 import { nativeUi, visibleRowOrder, dialogScrollGesture, enabledActionVisible } from './native-ui.mjs';
@@ -520,6 +521,19 @@ try {
     await ui.waitFor(divider);
     await ui.find('9.79');
     await ui.capture('untimed-program');
+    await ui.capture('aurora-motion-frame-a');
+    await sleep(1800);
+    await ui.capture('aurora-motion-frame-b');
+    // Actual Android recording of the score changing while moving the half split;
+    // no fabricated frames or rendered mockups. Optional on GPU-limited emulators.
+    const adbPath=path.join(process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'),'platform-tools','adb');
+    const recorder=spawn(adbPath,['-s',process.env.ADB_SERIAL || 'emulator-5554','shell','screenrecord',
+      '--time-limit','13','--size','540x1200','--bit-rate','1500000','/sdcard/aurora-preview.mp4'],{stdio:'ignore'});
+    const motionDone=new Promise(resolve=>{
+      recorder.once('error',()=>resolve(false));
+      recorder.once('exit',code=>resolve(code===0));
+    });
+    await sleep(700);
     await ui.drag(divider,'拖动调整第1跳顺序');
     await ui.waitFor('后半程试算 ×1.1（1/3跳）');
     await ui.find('9.23');
@@ -528,6 +542,11 @@ try {
     await ui.tap('撤销');
     await ui.waitFor(divider);
     await ui.find('9.79');
+    const recorded=await Promise.race([motionDone,sleep(18000).then(()=>false)]);
+    if(recorded) {
+      try { ui.adb('pull','/sdcard/aurora-preview.mp4',path.join(artifactDir,'aurora-preview.mp4')); }
+      catch(error) { console.warn('Optional actual motion recording pull unavailable:',error.message); }
+    } else { recorder.kill(); console.warn('Optional actual motion recording unavailable'); }
     await ui.tap('保存方案');
     const untimedPlan=await awaitPlan(p=>p.title===testName);
     assert(untimedPlan.body.elements.every(e=>e.plannedStartSeconds==null));
@@ -740,13 +759,13 @@ try {
     await ui.capture('recovery-merged');
   });
   await check('offline recovery survives process death, logout and exact save acknowledgement',async()=>{
-    const app='com.skatingcoach.android';
+    const app='com.skatingcoach.android.aurora';
     const pending='本机预案草稿 · 待同步';
     const openApp = async (entry = '连接服务') => {
       const pid = ui.adb('shell','pidof',app).trim();
       assert.match(pid,/^\d+$/);
       ui.adb('shell','am','force-stop',app);
-      ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+      ui.adb('shell','am','start','-W','-n',app+'/com.skatingcoach.android.MainActivity');
       await ui.waitFor(entry);
       const next = ui.adb('shell','pidof',app).trim();
       assert.match(next,/^\d+$/);
@@ -1069,7 +1088,7 @@ try {
   await check('airplane mode main draft survives process death and explicit reconnect save',async()=>{
     // Reuse the independently refreshed, saved P18 main program from the prior check.
     // The flight-mode test runs only against the disposable Android emulator.
-    const app='com.skatingcoach.android';
+    const app='com.skatingcoach.android.aurora';
     assert((process.env.ADB_SERIAL || 'emulator-5554').startsWith('emulator-'),
       'Flight-mode acceptance requires a disposable emulator');
     const source=await api('/plans/'+continuationFixture.id);
@@ -1133,7 +1152,7 @@ try {
       const oldPid=ui.adb('shell','pidof',app).trim();
       assert.match(oldPid,/^\d+$/);
       ui.adb('shell','am','force-stop',app);
-      ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+      ui.adb('shell','am','start','-W','-n',app+'/com.skatingcoach.android.MainActivity');
       await ui.waitFor('连接服务');
       const newPid=ui.adb('shell','pidof',app).trim();
       assert.match(newPid,/^\d+$/);
@@ -1372,7 +1391,7 @@ try {
     await ui.tap('导出主编排');
     await ui.documentsTap('Save',false,'main-backup-system-save');
     await ui.waitFor('主编排备份已导出。');
-    const app='com.skatingcoach.android';
+    const app='com.skatingcoach.android.aurora';
     const locations=ui.adb('shell','find /sdcard/Download /sdcard/Documents -name skating-main-draft.json 2>/dev/null || true')
       .trim().split(/\r?\n/).filter(x=>/^\/sdcard\/(Download|Documents)\/skating-main-draft\.json$/.test(x));
     assert.equal(locations.length,1,'Expected exact user-exported JSON file in public Documents/Download');
@@ -1394,7 +1413,7 @@ try {
     assert.equal(process.env.ADB_SERIAL,'emulator-5554');
     assert.equal(ui.adb('emu','avd','name').split(/\r?\n/)[0].trim(),'skating_api36');
     assert.match(ui.adb('shell','pm','clear',app),/Success/);
-    ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+    ui.adb('shell','am','start','-W','-n',app+'/com.skatingcoach.android.MainActivity');
     await ui.waitFor('连接服务');
     await ui.tap('连接服务');
     await ui.waitFor('连接 Skating Lab 服务');
@@ -1430,7 +1449,7 @@ try {
     assert(!localPrefs.includes(fixture.id),'Restored copy must not bind to original cloud plan');
     assert.deepEqual(await api('/plans'),before,'Restore must not create or change hosted plans');
     ui.adb('shell','am','force-stop',app);
-    ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+    ui.adb('shell','am','start','-W','-n',app+'/com.skatingcoach.android.MainActivity');
     await ui.waitFor('连接服务');
     await ui.tap('编排');
     await awaitRenderedOrder(['3Lz','1A','2F'],'Restored copy survives process death');

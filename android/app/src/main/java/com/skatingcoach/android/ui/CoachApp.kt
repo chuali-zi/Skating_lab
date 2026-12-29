@@ -4,6 +4,8 @@ package com.skatingcoach.android.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -23,11 +25,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
@@ -99,12 +105,19 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                                 modifier = Modifier.size(19.dp),
                                 tint = ext.iceAccent,
                             )
-                            Text(
-                                text = "Skating Lab",
-                                style = if (largeText) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                            Column {
+                                Text(
+                                    text = "Skating Lab",
+                                    style = if (largeText) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                if (!largeText) Text(
+                                    text = "AURORA / LAB",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 2.sp, lineHeight = 12.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             if (state.destination == Destination.PLAN && !state.recoveryMode) {
                                 MainDraftBackupActions(state, vm)
                             }
@@ -168,7 +181,9 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                             }
                         }
                     }
-                    HorizontalDivider(color = ext.cardBorder, thickness = 1.dp)
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(Brush.horizontalGradient(
+                        listOf(Color(0xFF173758), ext.iceAccent, Color(0xFF937AFF), Color(0xFF173758))
+                    )))
                 }
             }
         },
@@ -188,6 +203,11 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                         ) {
                             Destination.entries.forEach { destination ->
                                 val selected = state.destination == destination
+                                val iconScale by animateFloatAsState(
+                                    if (selected) 1.13f else 1f,
+                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                                    label = "navigation selection",
+                                )
                                 NavigationBarItem(
                                     selected = selected,
                                     onClick = { vm.destination(destination) },
@@ -207,7 +227,7 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                                                 Destination.MEMORY -> Icons.Outlined.PersonOutline
                                             },
                                             contentDescription = destination.label,
-                                            modifier = Modifier.size(21.dp),
+                                            modifier = Modifier.size(21.dp).scale(iconScale),
                                         )
                                     },
                                     colors = NavigationBarItemDefaults.colors(
