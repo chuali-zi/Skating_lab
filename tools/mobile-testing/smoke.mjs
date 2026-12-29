@@ -1640,11 +1640,30 @@ try {
     await ui.tap('计算补救方案');
     await ui.waitFor('已完成 1 项 · 查看情景记录');
     await ui.waitFor('跳空成 1A');
-    const actualSingle=await localRecovery(singles,1,['1A','3F']);
+    // The existing non-missed-combination solver may construct a standard
+    // Axel sequence from eligible selected singles. Unlike the default missed
+    // combo case, a manually reported pop is allowed to change the suffix.
+    const expectedSingle=await post('/scoring/solve-recovery',{...singles.body,
+      failureElementId:singles.body.elements[0].id,failureMode:'POPPED_TO_SINGLE',customActualJumps:'1A'});
+    assert.equal(expectedSingle.scenario.elementId,singles.body.elements[0].id);
+    assert.deepEqual(expectedSingle.completedPrefix,[
+      {...singles.body.elements[0],type:'SINGLE',jumps:['1A']}
+    ]);
+    assert.deepEqual(expectedSingle.proposedElements,[
+      ...expectedSingle.completedPrefix,
+      {...singles.body.elements[1],type:'SEQUENCE',jumps:['3F','2A']}
+    ],'Explicit pop uses existing standard Axel sequence, not the automatic missed-combo policy');
+    assert.equal(expectedSingle.recoveredBv,10.56);
+    const actualSingle=await localRecovery(singles,1,['1A','3F+2A']);
+    assert.equal(actualSingle.failureMode,'POPPED_TO_SINGLE');
+    assert.deepEqual(actualSingle.rows.map(e=>e.type),['SINGLE','SEQUENCE']);
+    assert.deepEqual(actualSingle.rows.map(e=>({...e,plannedStartSeconds:e.plannedStartSeconds??null})),
+      expectedSingle.proposedElements.map(e=>({...e,plannedStartSeconds:e.plannedStartSeconds??null})));
+    await ui.waitFor('3F+2A+SEQ');
     await ui.capture('default-recovery-single-explicit');
     assert.deepEqual(await api('/plans'),before,'Preview scenarios never modify the cloud plans');
     await writeFile(path.join(artifactDir,'default-recovery-evidence.json'),JSON.stringify({
-      records,allSingles:absent,explicitManualActual:actualSingle,cloudPlansUnchanged:true
+      records,allSingles:absent,explicitManualActual:actualSingle,explicitManualSolver:expectedSingle,cloudPlansUnchanged:true
     },null,2));
   });
 
