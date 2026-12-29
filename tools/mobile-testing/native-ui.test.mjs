@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseUiDump, visibleRowOrder, dialogScrollGesture, enabledActionVisible, documentTarget } from './native-ui.mjs';
+import { parseUiDump, readFreshUiDump, visibleRowOrder, dialogScrollGesture, enabledActionVisible, documentTarget } from './native-ui.mjs';
 test('parses active app accessibility nodes and escaped text, excluding non-app/empty bounds',()=>{
   const xml='<hierarchy><node text="A&amp;B" content-desc="编辑&#x32;" class="android.widget.EditText" enabled="true" clickable="true" focused="true" package="com.skatingcoach.android.aurora" bounds="[10,20][110,120]"/><node text="system" package="com.android.systemui" bounds="[0,0][100,100]"/><node text="hidden" package="com.skatingcoach.android.aurora" bounds="[0,0][0,0]"/></hierarchy>';
   assert.deepEqual(parseUiDump(xml),[{text:'A&B',label:'编辑2',type:'android.widget.EditText',enabled:true,clickable:true,focused:true,coordinates:{x:10,y:20,width:100,height:100}}]);
@@ -55,4 +55,38 @@ test('SAF Save matches exact uppercased API 36 button rather than arbitrary text
   assert.equal(documentTarget([{...nodes[0],enabled:false}],'Save'),null);
   assert.equal(documentTarget([{...nodes[0],text:'Save as'}],'Save'),null);
   assert.equal(documentTarget([{...nodes[0],text:'skating-main-draft'}],'skating-main-draft.json',true).text,'skating-main-draft');
+});
+
+test('recovers transient null-root missing file with a fresh hierarchy, never stale data',async()=>{
+  const actions=[];
+  const xml='<hierarchy><node text="verified" package="com.skatingcoach.android.aurora" bounds="[10,20][110,120]"/></hierarchy>';
+  let attempt=0;
+  const adb=(...args)=>{
+    actions.push(args);
+    if(args[1]==='rm'){attempt++;return '';}
+    if(args[1]==='uiautomator')return '';
+    assert.equal(args[1],'cat');
+    if(attempt===1)throw new Error('cat: /data/local/tmp/skating-ui.xml: No such file or directory');
+    if(attempt===2)return '<hierarchy>';
+    return xml;
+  };
+  const result=await readFreshUiDump(adb,undefined,async()=>{});
+  assert.equal(result[0].text,'verified');
+  assert.deepEqual(actions.map(a=>a[1]),['rm','uiautomator','cat','rm','uiautomator','cat','rm','uiautomator','cat']);
+});
+test('fails closed after three missing trees and does not retry unrelated errors',async()=>{
+  let copies=0;
+  const adb=(...args)=>{
+    if(args[1]==='rm')copies++;
+    if(args[1]==='cat')return '<hierarchy></hierarchy>';
+    return '';
+  };
+  await assert.rejects(readFreshUiDump(adb,undefined,async()=>{}), /Missing actual Android UI tree/);
+  assert.equal(copies,3);
+  copies=0;
+  await assert.rejects(readFreshUiDump((...args)=>{
+    if(args[1]==='rm'){copies++;return '';}
+    throw new Error('device unauthorized');
+  },undefined,async()=>{}), /device unauthorized/);
+  assert.equal(copies,1);
 });

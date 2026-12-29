@@ -64,6 +64,34 @@ export function documentTarget(nodes, label, filenameFallback = false) {
   const clickable=choices.filter(n=>n.clickable);
   return choices.length === 1 ? choices[0] : clickable.length === 1 ? clickable[0] : null;
 }
+// UiAutomator occasionally returns a null root during a real dialog/keyboard
+// transition. Retry only the read, never an input or assertion. Each attempt
+// removes any prior dump, and an incomplete or stale tree cannot drive a gesture.
+export async function readFreshUiDump(adb, packages, pause = sleep) {
+  const file = '/data/local/tmp/skating-ui.xml';
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    adb('shell', 'rm', '-f', file);
+    try {
+      adb('shell', 'uiautomator', 'dump', file);
+      const xml = adb('shell', 'cat', file);
+      assert(xml.includes('<hierarchy') && xml.includes('</hierarchy>') && /<node\s/.test(xml),
+        'Missing actual Android UI tree');
+      return parseUiDump(xml, packages);
+    } catch (error) {
+      const transient = error.code === 'ETIMEDOUT' ||
+        /null root node|Missing actual Android UI tree|skating-ui\.xml: No such file or directory/i.test(
+          [error.message,error.stderr].filter(Boolean).join(' '));
+      if (!transient) throw error;
+      lastError = error;
+      if (attempt < 2) {
+        console.warn('Transient UI dump failure; retrying fresh hierarchy:', error.message);
+        await pause(650);
+      }
+    }
+  }
+  throw lastError;
+}
 export async function nativeUi({ artifactDir, sdk, serial, device }) {
   const adbPath = path.join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
   const adb = (...args) => execFileSync(adbPath, ['-s', serial, ...args], { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
@@ -72,12 +100,7 @@ export async function nativeUi({ artifactDir, sdk, serial, device }) {
   const center = ({ x, y, width, height }) => [Math.round(x + width/2), Math.round(y + height/2)];
   const matches = (n, label) => n.text === label || n.label === label;
   async function read(packages) {
-    const file = '/data/local/tmp/skating-ui.xml';
-    adb('shell', 'rm', '-f', file);
-    adb('shell', 'uiautomator', 'dump', file);
-    const xml = adb('shell', 'cat', file);
-    assert(xml.includes('<hierarchy'), 'Missing actual Android UI tree');
-    return parseUiDump(xml, packages);
+    return readFreshUiDump(adb, packages);
   }
   async function until(predicate, label, ms = 45000) {
     let lastError;
