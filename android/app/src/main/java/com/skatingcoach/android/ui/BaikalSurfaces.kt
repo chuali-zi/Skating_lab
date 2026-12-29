@@ -46,9 +46,9 @@ internal fun BoxScope.BaikalWorkspaceBackdrop() {
         if (animate) {
             var step = 0
             while (true) {
-                delay(2400)
+                delay(5500)
                 step += 1
-                phase.animateTo(step * (Math.PI / 2).toFloat(), tween(1600, easing = FastOutSlowInEasing))
+                phase.animateTo(step * (Math.PI / 2).toFloat(), tween(1400, easing = FastOutSlowInEasing))
                 if (step == 4) {
                     step = 0
                     // Zero and 2π render exactly the same visual position.

@@ -99,7 +99,7 @@ jobs:
     needs: [server, android]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-aurora-ui'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 85
     concurrency:
       group: skating-device-${{ github.ref }}
       cancel-in-progress: true
@@ -218,6 +218,11 @@ jobs:
             tmp/ci-device/structured-copy-source-kept.json
             tmp/ci-device/untimed-program.png
             tmp/ci-device/untimed-program.json
+            tmp/ci-device/aurora-ambient-frame-a.png
+            tmp/ci-device/aurora-ambient-frame-a.json
+            tmp/ci-device/aurora-ambient-frame-b.png
+            tmp/ci-device/aurora-ambient-frame-b.json
+            tmp/ci-device/aurora-ambient.mp4
             tmp/ci-device/aurora-motion-frame-a.png
             tmp/ci-device/aurora-motion-frame-a.json
             tmp/ci-device/aurora-motion-frame-b.png

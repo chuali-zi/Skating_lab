@@ -122,7 +122,7 @@ adb -s "$ADB_SERIAL" install -r "$apk"
 adb -s "$ADB_SERIAL" shell am start -W -n com.skatingcoach.android.aurora/com.skatingcoach.android.MainActivity
 printf 'Commit: %s\nDevice: API 36, x86_64, isolated emulator\nPackage: com.skatingcoach.android.aurora\nAPK SHA256: %s\nBackend: fresh PostgreSQL, dev profile, no configured cloud model\n' "$GITHUB_SHA" "$(sha256sum "$apk" | cut -d ' ' -f 1)" >"$MOBILE_ARTIFACT_DIR/environment.txt"
 node --test tools/mobile-testing/native-ui.test.mjs
-timeout 48m npm run test:plan --prefix tools/mobile-testing
+timeout 72m npm run test:plan --prefix tools/mobile-testing
 # Require the full named acceptance suite, not just a green process or an approximate count.
 jq -e '
   (.checks | map(.name) | sort) == ([

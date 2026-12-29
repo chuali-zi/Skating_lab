@@ -427,6 +427,15 @@ try {
     await ui.waitFor('试排候选 1');
     await awaitRenderedOrder(['2A','2Lo'],'Explicit adoption should show both pinned jumps');
     await ui.capture('structured-preview-adopted');
+    // Capture the ambient motion on this real, already-verified plan before later tests.
+    // Keep it separate from the interactive recording, and do not alter the UI.
+    await ui.capture('aurora-ambient-frame-a');
+    try {
+      ui.adb('shell','screenrecord','--time-limit','12','--size','540x1200','--bit-rate','1000000','/sdcard/aurora-ambient.mp4');
+      ui.adb('pull','/sdcard/aurora-ambient.mp4',path.join(artifactDir,'aurora-ambient.mp4'));
+    } catch(error) { console.warn('Optional actual ambient recording unavailable:',error.message); }
+    await sleep(600);
+    await ui.capture('aurora-ambient-frame-b');
     assert.deepEqual(await api('/plans'),before,'Opening a candidate is a local edit, not a save');
   });
   await check('compare and save a trial copy without modifying source draft or its saved recovery',async()=>{
@@ -437,6 +446,8 @@ try {
     await ui.tap('保存方案');
     const source=await awaitPlan(p=>p.title==='CopySource');
     assert.deepEqual(source.body.elements.map(e=>e.jumps.join('+')),['2A','2Lo']);
+    await awaitSettledSave('保存方案');
+    await awaitRenderedOrder(['2A','2Lo'],'Saved source must finish refreshing before editing');
     // A preexisting, synthetic recovery linked to A. Check the entire persisted object after copying.
     const priorResponse=await fetch(apiBase+'/plans/'+source.id+'/recovery',{
       method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
@@ -450,6 +461,8 @@ try {
     const prior=(await priorResponse.json()).plan;
     const before=await api('/plans');
     assert(before.some(p=>p.id===prior.id));
+    await awaitSettledSave('保存方案');
+    assert(enabledActionVisible(await ui.read(),'02'),'Second row must be actually editable after save');
     await editRow('02','2F');
     await awaitRenderedOrder(['2A','2F'],'Unsaved source edit');
     await ui.tap('准备');
@@ -522,7 +535,7 @@ try {
     await ui.find('9.79');
     await ui.capture('untimed-program');
     await ui.capture('aurora-motion-frame-a');
-    await sleep(4200);
+    await sleep(7200);
     await ui.capture('aurora-motion-frame-b');
     // Actual Android recording of the score changing while moving the half split;
     // no fabricated frames or rendered mockups. Optional on GPU-limited emulators.
