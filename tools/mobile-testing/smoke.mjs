@@ -1445,6 +1445,94 @@ try {
     },null,2));
   });
 
+  await check('native single defaults exclusions group undo and combo search remain independent',async()=>{
+    // This final check starts from a clean synthetic account view, after all other
+    // checks; do not clear data on a developer or physical device.
+    assert.equal(process.env.GITHUB_ACTIONS,'true');
+    assert.equal(process.env.ADB_SERIAL,'emulator-5554');
+    assert.equal(process.env.MOBILE_DEVICE || 'skating_api36','skating_api36');
+    const app='com.skatingcoach.android';
+    const before=await api('/plans');
+    assert.match(ui.adb('shell','pm','clear',app),/Success/);
+    ui.adb('shell','am','start','-W','-n',app+'/.MainActivity');
+    await ui.waitFor('离线草稿模式');
+    await ui.tap('连接服务');
+    await ui.waitFor('访问凭据（本机练习可留空）');
+    await ui.tap('连接',{last:true});
+    await ui.waitFor('切换规则',60000);
+    const catalogue=(await api('/catalog/jumps')).filter(x=>x.code!=='1Eu');
+    const lower=catalogue.filter(x=>x.revolutions<3).map(x=>x.code).sort();
+    assert(lower.includes('2A') && lower.includes('1A'));
+    const snapshots={};
+    const decode=s=>s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi,(_,e)=>
+      e.startsWith('#x')?String.fromCodePoint(parseInt(e.slice(2),16)):
+      e.startsWith('#')?String.fromCodePoint(Number(e.slice(1))):
+      ({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"}[e]));
+    async function roster(name,predicate){
+      for(let i=0;i<10;i++){
+        const xml=ui.adb('shell','run-as',app,'cat','shared_prefs/local_draft.xml');
+        const records=[...xml.matchAll(/<string name="(draft\.v2\.[a-f0-9]{64})">([\s\S]*?)<\/string>/g)];
+        assert.equal(records.length,1,'Clean synthetic account should have one current main record');
+        const d=JSON.parse(decode(records[0][2]));
+        const actual={singles:[...(d.selectedSingles||[])].sort(),excluded:[...(d.excludedDefaults||[])].sort(),
+          combos:[...(d.selectedCombinations||[])].sort(),comboExclusions:[...(d.excludedCombinationDefaults||[])].sort(),
+          global:[...(d.globallyExcludedJumps||[])].sort()};
+        if(predicate(actual)){snapshots[name]=actual;return actual;}
+        await sleep(300);
+      }
+      assert.fail('Unexpected persisted roster: '+name);
+    }
+    const same=(a,b)=>JSON.stringify([...a].sort())===JSON.stringify([...b].sort());
+    await ui.scrollTo('3S');
+    await ui.tap('3S');
+    await roster('tripleAutoLower',r=>same(r.singles,[...lower,'3S']));
+    await ui.scrollTo('2周跳');
+    await ui.tap('2周跳');
+    await ui.scrollTo('2A');
+    await ui.tap('2A');
+    await ui.scrollTo('3周跳','down');
+    await ui.tap('3周跳');
+    await ui.scrollTo('3T');
+    await ui.tap('3T');
+    await roster('manualExclusionPreserved',r=>same(r.singles,[...lower.filter(x=>x!=='2A'),'3S','3T'])&&r.excluded.includes('2A'));
+    await ui.capture('roster-excluded-default');
+    await ui.scrollTo('自定义/校验');
+    await ui.tap('自定义/校验');
+    await ui.waitFor('拼装或校验连跳');
+    await ui.fill(0,1,'3S');
+    await ui.waitFor('匹配候选');
+    await ui.scrollTo('选入匹配组合 3S+3T');
+    await ui.capture('roster-search');
+    await ui.tap('选入匹配组合 3S+3T');
+    await roster('comboAutoLower',r=>same(r.combos,['3S+3T','3S+2T']));
+    ui.adb('shell','input','keyevent','KEYCODE_BACK');
+    await ui.waitFor('可用连跳与连续跳');
+    await ui.scrollTo('移除 3S+2T');
+    await ui.tap('移除 3S+2T');
+    await roster('comboLowerCancelled',r=>same(r.combos,['3S+3T'])&&r.comboExclusions.includes('3S+2T'));
+    await ui.scrollTo('3周跳','down');
+    await ui.scrollTo('3T','up');
+    await ui.tap('3T');
+    await roster('singleAndComboIndependent',r=>!r.singles.includes('3T')&&same(r.combos,['3S+3T'])&&r.global.length===0);
+    await ui.scrollTo('全选4周跳','down');
+    await ui.tap('全选4周跳');
+    await ui.scrollTo('2周跳');
+    await ui.tap('2周跳');
+    await ui.scrollTo('2A');
+    await ui.tap('2A');
+    const beforeRemoval=await roster('beforeGroupRemoval',r=>r.singles.includes('4T')&&r.singles.includes('2A')&&!r.singles.includes('3T')&&same(r.combos,['3S+3T']));
+    await ui.scrollTo('取消2周及更高周单跳','down');
+    await ui.tap('取消2周及更高周单跳');
+    await roster('groupRemoval',r=>same(r.singles,lower.filter(x=>x.startsWith('1')))&&same(r.combos,['3S+3T']));
+    await ui.scrollTo('撤销','down');
+    await ui.capture('roster-group-removed');
+    await ui.tap('撤销');
+    await roster('groupUndo',r=>same(r.singles,beforeRemoval.singles)&&same(r.excluded,beforeRemoval.excluded)&&same(r.combos,beforeRemoval.combos)&&same(r.comboExclusions,beforeRemoval.comboExclusions)&&r.global.length===0);
+    await ui.capture('roster-group-restored');
+    assert.deepEqual(await api('/plans'),before,'Roster selection must not modify cloud plans');
+    await writeFile(path.join(artifactDir,'roster-evidence.json'),JSON.stringify({snapshots,cloudPlansUnchanged:true},null,2));
+  });
+
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {
   report.finishedAt=new Date().toISOString();

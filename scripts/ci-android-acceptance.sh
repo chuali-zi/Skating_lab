@@ -141,7 +141,7 @@ if [[ -n "$old_apk" ]]; then
   printf '### Cross-version MAIN file migration\nPrior downloaded APK → original SAF JSON → clean candidate install → mismatched historical rules refused → SAF restore, no in-place update or physical device.\n' >>"$GITHUB_STEP_SUMMARY"
   exit 0
 fi
-timeout 48m npm run test:plan --prefix tools/mobile-testing
+timeout 52m npm run test:plan --prefix tools/mobile-testing
 # Require the full named acceptance suite, not just a green process or an approximate count.
 jq -e '
   (.checks | map(.name) | sort) == ([
@@ -166,8 +166,9 @@ jq -e '
     "airplane mode main draft survives process death and explicit reconnect save",
     "explicit pop and fall preserve reported actuals rather than guessing from plan",
     "reported fatigue avoids extra recovery jumps without changing actual history",
-    "portable main draft backup protects active edits and restores an independent local copy"
+    "portable main draft backup protects active edits and restores an independent local copy",
+    "native single defaults exclusions group undo and combo search remain independent"
   ] | sort)
   and all(.checks[]; .status == "passed")
 ' "$MOBILE_ARTIFACT_DIR/smoke-report.json" >/dev/null
-printf '### Android emulator acceptance\nTwenty native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"
+printf '### Android emulator acceptance\nTwenty-one native flows and two authenticated backend checks passed against a disposable PostgreSQL backend. No physical device or cloud model tested.\n' >>"$GITHUB_STEP_SUMMARY"

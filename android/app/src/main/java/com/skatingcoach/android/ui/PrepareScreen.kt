@@ -843,6 +843,47 @@ private fun ComboBuilderBottomSheet(
                 }
             }
 
+            // Matching suggestions when searching
+            if (query.isNotEmpty() && matches.isNullOrEmpty()) {
+                Text(
+                    if (matches == null) "正在搜索候选…" else "暂无匹配候选，可输入完整组合校验。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!matches.isNullOrEmpty()) {
+                Text("匹配候选", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    matches.orEmpty().take(12).forEach { s ->
+                        val chosen = SelectionEditor.isCombinationSelected(state.draft.selectedCombinations, s.key)
+                        Surface(
+                            checked = chosen,
+                            modifier = Modifier.semantics {
+                                contentDescription = if (chosen) "移除匹配组合 ${s.key}" else "选入匹配组合 ${s.key}"
+                            },
+                            onCheckedChange = { vm.toggleCombination(s.key) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (chosen) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, if (chosen) ext.iceAccent else ext.cardBorder),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(s.key, style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle))
+                                profile.catalogBv(s.jumps.singleOrNull(), s.baseValue)?.let { bv ->
+                                    Text(profile.formatBv(bv), style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle), color = ext.iceAccent)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Guided tap composer (zero typing required!)
             Text("快速拼装 · 选择首跳", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(
@@ -927,43 +968,7 @@ private fun ComboBuilderBottomSheet(
                 }
             }
 
-            // Matching suggestions when searching
-            if (query.isNotEmpty() && matches.isNullOrEmpty()) {
-                Text(
-                    if (matches == null) "正在搜索候选…" else "暂无匹配候选，可输入完整组合校验。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!matches.isNullOrEmpty()) {
-                Text("匹配候选", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    matches.orEmpty().take(12).forEach { s ->
-                        val chosen = SelectionEditor.isCombinationSelected(state.draft.selectedCombinations, s.key)
-                        Surface(
-                            checked = chosen,
-                            onCheckedChange = { vm.toggleCombination(s.key) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (chosen) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, if (chosen) ext.iceAccent else ext.cardBorder),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(s.key, style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle))
-                                profile.catalogBv(s.jumps.singleOrNull(), s.baseValue)?.let { bv ->
-                                    Text(profile.formatBv(bv), style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle), color = ext.iceAccent)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+
         }
     }
 }
