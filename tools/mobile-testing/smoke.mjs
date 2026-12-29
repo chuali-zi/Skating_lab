@@ -522,13 +522,13 @@ try {
     await ui.find('9.79');
     await ui.capture('untimed-program');
     await ui.capture('aurora-motion-frame-a');
-    await sleep(1800);
+    await sleep(4200);
     await ui.capture('aurora-motion-frame-b');
     // Actual Android recording of the score changing while moving the half split;
     // no fabricated frames or rendered mockups. Optional on GPU-limited emulators.
     const adbPath=path.join(process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'),'platform-tools','adb');
     const recorder=spawn(adbPath,['-s',process.env.ADB_SERIAL || 'emulator-5554','shell','screenrecord',
-      '--time-limit','13','--size','540x1200','--bit-rate','1500000','/sdcard/aurora-preview.mp4'],{stdio:'ignore'});
+      '--time-limit','30','--size','540x1200','--bit-rate','1000000','/sdcard/aurora-preview.mp4'],{stdio:'ignore'});
     const motionDone=new Promise(resolve=>{
       recorder.once('error',()=>resolve(false));
       recorder.once('exit',code=>resolve(code===0));
@@ -542,7 +542,7 @@ try {
     await ui.tap('撤销');
     await ui.waitFor(divider);
     await ui.find('9.79');
-    const recorded=await Promise.race([motionDone,sleep(18000).then(()=>false)]);
+    const recorded=await Promise.race([motionDone,sleep(35000).then(()=>false)]);
     if(recorded) {
       try { ui.adb('pull','/sdcard/aurora-preview.mp4',path.join(artifactDir,'aurora-preview.mp4')); }
       catch(error) { console.warn('Optional actual motion recording pull unavailable:',error.message); }
