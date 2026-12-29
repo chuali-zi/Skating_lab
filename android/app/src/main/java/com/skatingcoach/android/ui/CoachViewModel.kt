@@ -494,7 +494,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.update { it.copy(recoveryMode = value) }
         if (value && state.value.recoveryBody == null && state.value.localRecoveries.isNotEmpty()) {
             resumeLocalRecovery(state.value.localRecoveries.first().id)
-        } else if (value && state.value.recoveryBody == null && state.value.draft.elements.isNotEmpty() && state.value.connected) {
+        } else if (value && state.value.recoveryBody == null && state.value.draft.elements.any { it.jumps.size > 1 } && state.value.connected) {
             solveRecovery()
         }
     }

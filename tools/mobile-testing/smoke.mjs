@@ -8,7 +8,7 @@ const apiBase = 'http://127.0.0.1:8080/api/v1';
 const ui = await nativeUi({artifactDir, sdk:process.env.ANDROID_HOME || path.join(workspace,'android/.tools/sdk'), serial:process.env.ADB_SERIAL || 'emulator-5554', device:process.env.MOBILE_DEVICE || 'skating_api36'});
 const testName = 'MCP-'+Date.now();
 const report = { startedAt: new Date().toISOString(), testName, checks: [] };
-let token, mainPlan, recoveryPlan, mergedPlan, preservedManual, continuationFixture, actualFixture, fatigueFixture;
+let token, mainPlan, recoveryPlan, mergedPlan, preservedManual, continuationFixture, actualFixture, fatigueFixture, defaultFixtures;
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function api(endpoint) {
   const response = await fetch(apiBase+endpoint,{headers:{Authorization:'Bearer '+token}});
@@ -930,6 +930,29 @@ try {
       }})});
     assert(fatigue.ok,'Failed to seed fatigue fixture');
     fatigueFixture=await fatigue.json();
+    // Separate fixtures with no saved recovery. The timed winner receives the
+    // second-half bonus; the tied untimed groups must select the earlier ID.
+    defaultFixtures=[];
+    for(const [suffix,split,rows] of [
+      ['Highest',1,[['3S+2T',20],['3T+2T',150],['2A',180]]],
+      ['Tie',3,[['3F+2T',null],['3Lo+2Lo',null],['2A',null]]],
+      ['Singles',1,[['2A',null],['3F',null]]],
+    ]) {
+      const elements=rows.map(([key,seconds],i)=>({id:'p12-'+suffix.toLowerCase()+'-'+(i+1),
+        type:key.includes('+')?'COMBINATION':'SINGLE',jumps:key.split('+'),plannedStartSeconds:seconds}));
+      const response=await fetch(apiBase+'/plans',{method:'POST',
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({kind:'MAIN',title:'P12-'+suffix+'-'+testName,body:{
+          ruleProfileId:latest.id,ruleSet:latest,secondHalfStartIndex:split,
+          selection:{selectedSingles:[...new Set(elements.flatMap(e=>e.jumps))],
+            selectedCombinations:[...new Set(elements.filter(e=>e.jumps.length>1).map(e=>e.jumps.join('+')))],
+            selectedSequences:[],globallyExcludedJumps:[]},
+          elements
+        }})});
+      assert(response.ok,'P12 isolated fixture '+suffix);
+      defaultFixtures.push(await response.json());
+    }
+
     await ui.tap('连接服务');
     await ui.waitFor('连接 Skating Lab 服务');
     await ui.tap('连接',{last:true});
@@ -1531,6 +1554,98 @@ try {
     await ui.capture('roster-group-restored');
     assert.deepEqual(await api('/plans'),before,'Roster selection must not modify cloud plans');
     await writeFile(path.join(artifactDir,'roster-evidence.json'),JSON.stringify({snapshots,cloudPlansUnchanged:true},null,2));
+  });
+
+  await check('default recovery chooses scored highest and earliest tie but singles require manual actuals',async()=>{
+    const before=await api('/plans');
+    const records=[];
+    async function post(endpoint,payload){
+      const response=await fetch(apiBase+endpoint,{method:'POST',
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      assert(response.ok,endpoint+' HTTP '+response.status);
+      return response.json();
+    }
+    async function open(plan){
+      await ui.tap('准备');
+      await ui.scrollTo('已保存方案');
+      await ui.scrollTo(plan.title);
+      await ui.tap(plan.title);
+      await awaitRenderedOrder(plan.body.elements.map(e=>e.jumps.join('+')),'P12 source');
+      await ui.waitFor('主编排');
+    }
+    const decode=s=>s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi,(_,e)=>
+      e.startsWith('#x')?String.fromCodePoint(parseInt(e.slice(2),16)):
+      e.startsWith('#')?String.fromCodePoint(Number(e.slice(1))):
+      ({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"}[e]));
+    const storedRecoveries=()=>[...ui.adb('shell','run-as','com.skatingcoach.android','cat','shared_prefs/local_draft.xml')
+      .matchAll(/<string name="draft\.v2\.[a-f0-9]{64}\.recoveries\.v1\.[a-f0-9]{64}">([\s\S]*?)<\/string>/g)]
+      .flatMap(m=>JSON.parse(decode(m[1])));
+    async function localRecovery(plan,count,expected) {
+      for(let i=0;i<12;i++){
+        const entry=storedRecoveries().find(r=>r.body.sourcePlanId===plan.id);
+        if(entry){
+          const rows=entry.body.elements;
+          assert.equal(entry.body.completedPrefix.length,count);
+          assert.deepEqual(rows.map(e=>e.jumps.join('+')),expected);
+          assert.deepEqual(rows.map(e=>e.id),plan.body.elements.map(e=>e.id));
+          assert.deepEqual(rows.map(e=>e.plannedStartSeconds??null),plan.body.elements.map(e=>e.plannedStartSeconds??null));
+          assert.deepEqual(entry.body.completedPrefix,rows.slice(0,count));
+          assert(entry.saved==null,'Local preview must not be a cloud recovery');
+          return {failureMode:entry.failureMode,rows,prefix:entry.body.completedPrefix};
+        }
+        await sleep(250);
+      }
+      assert.fail('Expected persisted local recovery '+plan.title);
+    }
+    for(const [i,position,expected] of [[0,2,['3S+2T','3T','2A']],[1,1,['3F','3Lo+2Lo','2A']]]){
+      const plan=defaultFixtures[i];
+      const score=await post('/scoring/evaluate',plan.body);
+      const values=score.elements.slice(0,2).map(row=>row.evaluatedValue);
+      assert(values.every(v=>typeof v==='number'));
+      if(i===0) assert(values[1]>values[0],'Later bonus-adjusted group must score higher');
+      else assert.equal(values[0],values[1],'Tie fixture must score equally');
+      const solved=await post('/scoring/solve-recovery',{...plan.body,failureMode:'MISSED_COMBO'});
+      assert.equal(solved.scenario.elementId,plan.body.elements[position-1].id);
+      assert.deepEqual(solved.completedPrefix,[
+        ...plan.body.elements.slice(0,position-1),
+        {...plan.body.elements[position-1],type:'SINGLE',jumps:[plan.body.elements[position-1].jumps[0]]}
+      ]);
+      assert.deepEqual(solved.proposedElements.slice(position),plan.body.elements.slice(position),'No allowed same-takeoff append; suffix unchanged');
+      await open(plan);
+      await ui.tap(i===0?'失误预案':'演练失误');
+      await ui.waitFor('已完成 '+position+' 项 · 查看情景记录');
+      const original=plan.body.elements[position-1].jumps.join('+');
+      await ui.waitFor('第 '+position+' 跳 '+original+' 漏接仅成');
+      // Equal scored groups are distinct row identities; the actual frozen count must match.
+      const local=await localRecovery(plan,position,expected);
+      await ui.capture(i===0?'default-recovery-highest':'default-recovery-tie');
+      records.push({scenario:solved.scenario,values,proposedElements:solved.proposedElements,local});
+    }
+    const singles=defaultFixtures[2];
+    const absent=await post('/scoring/solve-recovery',{...singles.body,failureMode:'MISSED_COMBO'});
+    assert.equal(absent.scenario??null,null);
+    assert.deepEqual(absent.proposedElements,singles.body.elements);
+    await open(singles);
+    await ui.tap('失误预案');
+    const empty=await ui.waitFor('当前编排没有连跳');
+    assert(!empty.some(n=>n.text.includes('已完成')||n.text==='演练连跳漏接'||n.text.includes('正在求解补救预案')));
+    assert(!storedRecoveries().some(r=>r.body.sourcePlanId===singles.id),'No automatic local recovery for singles');
+    await ui.capture('default-recovery-singles');
+    await ui.tap('自己选失误位置');
+    const choice=await ui.waitFor('记录实际发生的单跳');
+    assert(!enabledActionVisible(choice,'连跳漏接'),'Single cannot be a missed combination');
+    assert(!enabledActionVisible(choice,'计算补救方案'),'No assumed actual action');
+    await ui.capture('default-recovery-manual');
+    await ui.tap('实际 1A');
+    await ui.tap('计算补救方案');
+    await ui.waitFor('已完成 1 项 · 查看情景记录');
+    await ui.waitFor('跳空成 1A');
+    const actualSingle=await localRecovery(singles,1,['1A','3F']);
+    await ui.capture('default-recovery-single-explicit');
+    assert.deepEqual(await api('/plans'),before,'Preview scenarios never modify the cloud plans');
+    await writeFile(path.join(artifactDir,'default-recovery-evidence.json'),JSON.stringify({
+      records,allSingles:absent,explicitManualActual:actualSingle,cloudPlansUnchanged:true
+    },null,2));
   });
 
 } catch(error) { console.error(error.stack); process.exitCode=1; }

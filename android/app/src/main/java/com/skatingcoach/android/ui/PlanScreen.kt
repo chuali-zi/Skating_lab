@@ -248,6 +248,7 @@ internal fun PlanScreen(
                 EmptyProgramPanel(
                     recovery = recovery,
                     hasMainPlan = state.draft.elements.isNotEmpty(),
+                    mainHasCombo = mainHasCombo,
                     onGoPrepare = { vm.destination(Destination.PREPARE) },
                     onAddJump = { vm.addElement(it) },
                     onSolveRecovery = {
@@ -1336,6 +1337,7 @@ private fun InlineAlertStrip(
 private fun EmptyProgramPanel(
     recovery: Boolean,
     hasMainPlan: Boolean,
+    mainHasCombo: Boolean,
     onGoPrepare: () -> Unit,
     onAddJump: (List<String>) -> Unit,
     onSolveRecovery: () -> Unit,
@@ -1346,16 +1348,28 @@ private fun EmptyProgramPanel(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 8.dp)) {
         if (recovery) {
-            Text(if (hasMainPlan) "如果连跳没接上" else "先排一组跳跃", style = MaterialTheme.typography.headlineMedium)
+            Text(when {
+                !hasMainPlan -> "先排一组跳跃"
+                mainHasCombo -> "如果连跳没接上"
+                else -> "当前编排没有连跳"
+            }, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(8.dp))
-            Text(if (hasMainPlan) "先演练分值最高的连跳漏接，或选一跳，记下实际完成的动作。"
-                else "回到主编排，添加跳跃后再来演练失误。", style = MaterialTheme.typography.bodyMedium, color = muted)
+            Text(when {
+                !hasMainPlan -> "回到主编排，添加跳跃后再来演练失误。"
+                mainHasCombo -> "先演练分值最高的连跳漏接，或选一跳，记下实际完成的动作。"
+                else -> "无需默认漏接预案。需要时可自行选择失误位置，记录实际完成的动作。"
+            }, style = MaterialTheme.typography.bodyMedium, color = muted)
             Spacer(Modifier.height(14.dp))
-            Button(onClick = if (hasMainPlan) onSolveRecovery else onMain, shape = RoundedCornerShape(14.dp),
+            Button(onClick = if (!hasMainPlan) onMain else if (mainHasCombo) onSolveRecovery else onChooseScenario,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
-                Text(if (hasMainPlan) "演练连跳漏接" else "回到主编排")
+                Text(when {
+                    !hasMainPlan -> "回到主编排"
+                    mainHasCombo -> "演练连跳漏接"
+                    else -> "自己选失误位置"
+                })
             }
-            if (hasMainPlan) TextButton(onClick = onChooseScenario, modifier = Modifier.heightIn(min = 48.dp)) {
+            if (hasMainPlan && mainHasCombo) TextButton(onClick = onChooseScenario, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("自己选失误位置")
             }
         } else {
@@ -1405,9 +1419,10 @@ private fun RecoveryScenarioSheet(
         mutableStateOf(if (elements.drop(frozenCount).any { it.jumps.size > 1 }) "MISSED_COMBO" else "POPPED_TO_SINGLE")
     }
     var customActual by rememberSaveable { mutableStateOf(elements.getOrNull(selectedIdx)?.jumps?.firstOrNull().orEmpty()) }
-    var customDesc by rememberSaveable { mutableStateOf("连跳第一跳落冰不稳，未接上后跳") }
+    var customDesc by rememberSaveable { mutableStateOf("") }
     var reportedActual by rememberSaveable { mutableStateOf("") }
     var avoidAddedLoad by rememberSaveable { mutableStateOf(false) }
+    val selectedHasCombo = (elements.getOrNull(selectedIdx)?.jumps?.size ?: 0) > 1
     val canChooseLoad = connected && mode != "CUSTOM" && selectedIdx < elements.lastIndex
     val requiresActual = mode == "POPPED_TO_SINGLE" || mode == "FALL_NO_COMBO"
     val actualCode = explicitFailureSingle(reportedActual)
@@ -1460,6 +1475,7 @@ private fun RecoveryScenarioSheet(
                                 selectedIdx = idx
                                 customActual = el.jumps.firstOrNull().orEmpty()
                                 reportedActual = ""
+                                if (mode == "MISSED_COMBO" && el.jumps.size < 2) mode = "POPPED_TO_SINGLE"
                             },
                             shape = RoundedCornerShape(10.dp),
                             color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -1478,8 +1494,10 @@ private fun RecoveryScenarioSheet(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     modes.forEach { (code, label) ->
                         val active = mode == code
+                        val available = code != "MISSED_COMBO" || selectedHasCombo
                         Surface(
                             onClick = { if (mode != code) { mode = code; reportedActual = "" } },
+                            enabled = available,
                             shape = RoundedCornerShape(10.dp),
                             color = if (active) ext.iceAccentSoft else MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(1.dp, if (active) ext.iceAccent else ext.cardBorder),
@@ -1488,7 +1506,8 @@ private fun RecoveryScenarioSheet(
                                 label,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (active) ext.iceAccent else MaterialTheme.colorScheme.onSurface,
+                                color = if (!available) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                    else if (active) ext.iceAccent else MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -1568,7 +1587,8 @@ private fun RecoveryScenarioSheet(
                             } else onCreateCustom(selectedIdx, customActual, customDesc)
                         }
                     },
-                    enabled = selectedIdx in frozenCount until elements.size && (!requiresActual || actualCode != null),
+                    enabled = selectedIdx in frozenCount until elements.size &&
+                        (mode != "MISSED_COMBO" || selectedHasCombo) && (!requiresActual || actualCode != null),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
