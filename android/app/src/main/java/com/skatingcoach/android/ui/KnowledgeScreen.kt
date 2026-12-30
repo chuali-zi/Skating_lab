@@ -147,8 +147,15 @@ private fun DocumentsSubTab(
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 trailingIcon = {
-                    IconButton(onClick = { vm.searchKnowledge(query) }, enabled = state.connected && state.busy == null && query.isNotBlank(), modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.Search, "搜索资料")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = ""; vm.clearKnowledgeSearch() }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Outlined.Close, "清空检索词")
+                            }
+                        }
+                        IconButton(onClick = { vm.searchKnowledge(query) }, enabled = state.connected && state.busy == null && query.isNotBlank(), modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Outlined.Search, "搜索资料")
+                        }
                     }
                 },
             )

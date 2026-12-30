@@ -1794,6 +1794,21 @@ try {
     await ui.scrollTo('刷新');
     await ui.tap('刷新');
     await ui.scrollTo('搜索资料','down');
+    async function setQuery(value) {
+      await ui.scrollTo('搜索资料','down');
+      const nodes=await ui.read();
+      const field=nodes.find(n=>n.type.endsWith('EditText')&&n.enabled);
+      assert(field,'Search field missing');
+      if(field.text===value)return;
+      if(nodes.some(n=>n.label==='清空检索词')) {
+        await ui.tap('清空检索词');
+        const cleared=await ui.waitFor('在已上传资料中检索条款…');
+        assert(!cleared.some(n=>n.text.startsWith('检索方式：')||n.text.startsWith('本次命中：')||n.label==='清空检索词'));
+      }
+      await ui.fill(0,1,value);
+      const actual=(await ui.read()).find(n=>n.type.endsWith('EditText')&&n.enabled);
+      assert.equal(actual?.text,value);
+    }
     async function requireFresh(phase) {
       await ui.scrollTo('搜索资料','down');
       const nodes=await ui.waitFor('请按当前比赛重新搜索。');
@@ -1802,7 +1817,7 @@ try {
     }
     async function search(scope,own,other,phase) {
       await ui.scrollTo('搜索资料','down');
-      await ui.fill(0,1,marker);
+      await setQuery(marker);
       await ui.tap('搜索资料');
       await ui.waitFor('本次命中：2 条');
       const result=await api('/knowledge/search?'+new URLSearchParams({q:marker,competitionKey:scope}));
@@ -1819,9 +1834,9 @@ try {
       return result;
     }
     const resultA=await search(a.displayName,first,second,'a');
-    await ui.fill(0,1,marker+'Edited');
+    await setQuery(marker+'Edited');
     await requireFresh('edited');
-    await ui.fill(0,1,marker);
+    await setQuery(marker);
     await requireFresh('query-return');
     // Search A again before switching so that a real result is actively displayed.
     await ui.tap('搜索资料');
