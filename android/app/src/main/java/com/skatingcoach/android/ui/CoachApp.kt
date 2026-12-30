@@ -387,12 +387,8 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(detail.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(detail.title, style = MaterialTheme.typography.headlineSmall)
                         StatusPill(knowledgeStatusLabel(detail.source), ext.iceAccentSoft, ext.iceAccent)
                     }
                 }

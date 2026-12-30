@@ -141,7 +141,7 @@ private fun DocumentsSubTab(
         item {
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = { if (it != query) { query = it; vm.clearKnowledgeSearch() } },
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("在已上传资料中检索条款…", style = MaterialTheme.typography.bodySmall) },
                 singleLine = true,
@@ -159,6 +159,7 @@ private fun DocumentsSubTab(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(if (result.mode == "lexical") "检索方式：关键词" else if (result.mode == "hybrid") "检索方式：混合检索" else "检索结果",
                         style = MaterialTheme.typography.labelMedium)
+                    Text("本次命中：${result.items.size} 条", style = MaterialTheme.typography.labelMedium)
                     result.warnings.forEach { warning ->
                         Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -171,10 +172,19 @@ private fun DocumentsSubTab(
                 SkatingCard(onClick = { vm.readKnowledge(hit.sourceId) }, cornerRadius = 12.dp) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(hit.title, style = MaterialTheme.typography.titleSmall)
+                        state.knowledge.firstOrNull { it.id == hit.sourceId }?.let { source ->
+                            Text(knowledgeScopeLabel(source), style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (hit.locator.isNotBlank()) Text(hit.locator, style = MaterialTheme.typography.labelSmall, color = ext.iceAccent)
                         Text(hit.text, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
+        }
+
+        if (query.isNotBlank() && (state.searchResult == null || state.searchScope != state.draft.competition || state.submittedSearchQuery != query)) {
+            item { Text("请按当前比赛重新搜索。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
 
         item {
@@ -183,7 +193,7 @@ private fun DocumentsSubTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("我的资料（${state.knowledge.size}）", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("全部个人资料（${state.knowledge.size}）", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 IconButton(onClick = vm::refresh, enabled = state.busy == null && state.connected, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Outlined.Refresh, "刷新", Modifier.size(18.dp))
                 }
@@ -203,13 +213,16 @@ private fun DocumentsSubTab(
             items(state.knowledge, key = { it.id }) { item ->
                 SkatingCard(onClick = { vm.readKnowledge(item.id) }, cornerRadius = 13.dp) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             StatusPill(
                                 text = knowledgeStatusLabel(item),
                                 containerColor = if (item.status.lowercase() in setOf("ready", "available")) ext.validGreenSoft else ext.iceAccentSoft,
                                 contentColor = if (item.status.lowercase() in setOf("ready", "available")) ext.validGreen else ext.iceAccent,
                             )
+                            if (!item.competitionKey.isNullOrBlank() && item.competitionKey != state.draft.competition) {
+                                Text("其他比赛", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         Text(knowledgeScopeLabel(item), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)

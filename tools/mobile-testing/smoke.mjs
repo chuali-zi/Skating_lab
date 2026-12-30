@@ -1767,6 +1767,89 @@ try {
     await writeFile(path.join(artifactDir,'knowledge-status-evidence.json'),JSON.stringify({textDetail,partial,visual,result,cloudPlansUnchanged:true},null,2));
   });
 
+  await check('native material search isolates competition scopes and invalidates stale results',async()=>{
+    const before=await api('/plans');
+    await ui.scrollTo('录入规则/笔记','down');
+    const current=(await ui.waitFor('当前比赛：')).find(n=>n.text.startsWith('当前比赛：')).text.slice('当前比赛：'.length);
+    const profiles=(await api('/rule-profiles')).items;
+    const a=profiles.find(p=>p.displayName===current);
+    assert(a,'Current scope must be an actual rule profile');
+    const b=profiles.find(p=>p.season!==a.season&&p.level===a.level&&p.discipline===a.discipline&&p.segment===a.segment);
+    assert(b,'Independent alternate season fixture is required');
+    const marker='ScopeMemo'+Date.now();
+    async function add(suffix,scope) {
+      const title=marker+'-'+suffix;
+      const body=marker+' '+suffix+' source text';
+      const response=await fetch(apiBase+'/knowledge/text',{method:'POST',
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({title,text:body,competitionKey:scope,requestId:testName+'-'+title})});
+      assert(response.ok,'Scope fixture HTTP '+response.status);
+      const source=await response.json();
+      assert.equal(source.competitionKey??null,scope);
+      return {source,body};
+    }
+    const first=await add('Alpha',a.displayName);
+    const second=await add('Bravo',b.displayName);
+    const common=await add('Common',null);
+    await ui.scrollTo('刷新');
+    await ui.tap('刷新');
+    await ui.scrollTo('搜索资料','down');
+    async function requireFresh(phase) {
+      await ui.scrollTo('搜索资料','down');
+      const nodes=await ui.waitFor('请按当前比赛重新搜索。');
+      assert(!nodes.some(n=>n.text.startsWith('检索方式：')||n.text.startsWith('本次命中：')),phase+' retains old search state');
+      await ui.capture('knowledge-scope-'+phase);
+    }
+    async function search(scope,own,other,phase) {
+      await ui.scrollTo('搜索资料','down');
+      await ui.fill(0,1,marker);
+      await ui.tap('搜索资料');
+      await ui.waitFor('本次命中：2 条');
+      const result=await api('/knowledge/search?'+new URLSearchParams({q:marker,competitionKey:scope}));
+      assert.equal(result.mode,'lexical');
+      assert.deepEqual(result.items.map(hit=>hit.sourceId).sort(),[own.source.id,common.source.id].sort());
+      assert(!result.items.some(hit=>hit.sourceId===other.source.id));
+      // Only actual result cards show these bodies; the all-material list contains titles/status/scope, not body text.
+      await ui.scrollTo(own.body);
+      await ui.capture('knowledge-scope-'+phase+'-own');
+      await ui.scrollTo('搜索资料','down');
+      await ui.scrollTo(common.body);
+      await ui.capture('knowledge-scope-'+phase+'-general');
+      await ui.scrollTo('搜索资料','down');
+      return result;
+    }
+    const resultA=await search(a.displayName,first,second,'a');
+    await ui.fill(0,1,marker+'Edited');
+    await requireFresh('edited');
+    await ui.fill(0,1,marker);
+    await requireFresh('query-return');
+    // Search A again before switching so that a real result is actively displayed.
+    await ui.tap('搜索资料');
+    await ui.waitFor('本次命中：2 条');
+    async function switchTo(p) {
+      await ui.tap('切换规则');
+      await ui.waitFor('选择赛季与比赛规则');
+      await ui.tap(p.season);
+      await ui.waitFor(p.displayName);
+      await ui.tap('应用此规则');
+      await ui.waitFor('当前比赛：'+p.displayName);
+    }
+    await switchTo(b);
+    await requireFresh('switched');
+    const resultB=await search(b.displayName,second,first,'b');
+    await switchTo(a);
+    await requireFresh('scope-return');
+    const resultAReturn=await search(a.displayName,first,second,'a-return');
+    await ui.scrollTo('刷新');
+    await ui.tap('刷新');
+    await requireFresh('refreshed');
+    assert.deepEqual(await api('/plans'),before,'Scope and material search must not change cloud plans');
+    await writeFile(path.join(artifactDir,'knowledge-scope-evidence.json'),JSON.stringify({
+      scopes:[a.displayName,b.displayName],fixtures:[first,second,common],resultA,resultB,resultAReturn,
+      queryEditAndReturnInvalidated:true,scopeSwitchAndReturnInvalidated:true,explicitRefreshInvalidated:true,cloudPlansUnchanged:true
+    },null,2));
+  });
+
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {
   report.finishedAt=new Date().toISOString();

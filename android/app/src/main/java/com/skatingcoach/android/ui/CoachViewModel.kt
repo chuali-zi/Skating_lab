@@ -353,6 +353,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     internal val connectedApi get() = api
     private var conversationId: String? = null
     private var localEditVersion = 0L
+    private var knowledgeSearchGeneration = 0L
     private val evaluationRequests = EvaluationRequests()
     private val pendingRecoveryMerge = MutableStateFlow<PendingRecoveryMerge?>(null)
     internal val recoveryMerge = pendingRecoveryMerge.asStateFlow()
@@ -441,6 +442,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
 
     fun editOffline() {
         if (state.value.busy != null || !state.value.connected) return
+        clearKnowledgeSearch()
         resetSession()
         mutableState.update { it.copy(destination = Destination.PLAN, connected = false,
             evaluatingMain = false, evaluatingRecovery = false, comboSuggestionsLoading = false,
@@ -491,7 +493,15 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.update { it.copy(pendingVideoReview = null) }
     }
 
-    fun destination(value: Destination) { mutableState.update { it.copy(destination = value) } }
+    fun destination(value: Destination) {
+        if (state.value.destination == Destination.KNOWLEDGE && value != Destination.KNOWLEDGE) clearKnowledgeSearch()
+        mutableState.update { it.copy(destination = value) }
+    }
+
+    fun clearKnowledgeSearch() {
+        knowledgeSearchGeneration++
+        mutableState.update { it.copy(searchResult = null, searchScope = null, submittedSearchQuery = null) }
+    }
     fun showRecovery(value: Boolean) {
         mutableState.update { it.copy(recoveryMode = value) }
         if (value && state.value.recoveryBody == null && state.value.localRecoveries.isNotEmpty()) {
@@ -559,6 +569,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val previous = before.draft
         val next = transform(previous)
         if (next == previous) return
+        if (previous.competition != next.competition) clearKnowledgeSearch()
         reviewUndo = null
         val rosterChanged = previous.selectedSingles != next.selectedSingles ||
             previous.selectedCombinations != next.selectedCombinations ||
@@ -1109,7 +1120,10 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         if (state.value.recoveryBody != null) evaluate(true)
     }
 
-    fun refresh() = operation("正在同步") { refreshAll(requireApi()) }
+    fun refresh() = operation("正在同步") {
+        clearKnowledgeSearch()
+        refreshAll(requireApi())
+    }
 
     private suspend fun refreshAll(client: CoachApi) {
         val plans = client.get<List<PlanView>>("/api/v1/plans")
@@ -1121,6 +1135,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
             .getOrDefault(emptyList())
             .ifEmpty { state.value.ruleProfiles }
         val revoked = privacyEpoch != null && privacyEpoch != memories.privacyEpoch
+        if (revoked || state.value.knowledge != knowledge.items) clearKnowledgeSearch()
         if (revoked) undoDraft = null
         privacyEpoch = memories.privacyEpoch
         mutableState.update {
@@ -2078,6 +2093,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
                 put("requestId", id)
             })
         }
+        clearKnowledgeSearch()
         mutableState.update { it.copy(knowledge = listOf(saved) + it.knowledge.filterNot { row -> row.id == saved.id }) }
         confirmed()
         refreshAfterWrite(client, "资料已提交处理")
@@ -2113,6 +2129,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
         val saved = submitWrite("/api/v1/knowledge/upload", uri.toString(), contentHash, fileName, mimeType, competition) { id ->
             client.upload(fileName, fileName, mimeType, body, competition, id)
         }
+        clearKnowledgeSearch()
         mutableState.update { it.copy(knowledge = listOf(saved) + it.knowledge.filterNot { row -> row.id == saved.id }) }
         refreshAfterWrite(client, "资料已上传")
     }
@@ -2125,6 +2142,7 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteKnowledge(id: String) = operation("正在撤回资料") {
         val client = requireApi()
         client.delete("/api/v1/knowledge/$id")
+        clearKnowledgeSearch()
         mutableState.update {
             it.copy(knowledge = it.knowledge.filterNot { row -> row.id == id }, knowledgeDetail = null, searchResult = null)
         }
@@ -2132,11 +2150,17 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchKnowledge(query: String) = operation("正在搜索资料") {
+        clearKnowledgeSearch()
+        val generation = knowledgeSearchGeneration
         val scope = state.value.draft.competition
-        val result = requireApi().get<SearchResult>(
+        val client = requireApi()
+        val result = client.get<SearchResult>(
             "/api/v1/knowledge/search?q=${Uri.encode(query)}&competitionKey=${Uri.encode(scope)}"
         )
-        mutableState.update { it.copy(searchResult = result, searchScope = scope, submittedSearchQuery = query) }
+        if (generation == knowledgeSearchGeneration && api === client && state.value.draft.competition == scope &&
+            state.value.destination == Destination.KNOWLEDGE) {
+            mutableState.update { it.copy(searchResult = result, searchScope = scope, submittedSearchQuery = query) }
+        }
     }
 
     private fun requireApi(): CoachApi = api ?: error("请先连接服务；当前输入已保存在本地草稿中。")

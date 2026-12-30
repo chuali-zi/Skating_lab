@@ -99,7 +99,7 @@ jobs:
     needs: [server, android]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 90
     concurrency:
       group: skating-device-${{ github.ref }}
       cancel-in-progress: true
@@ -150,6 +150,29 @@ jobs:
             tmp/ci-device/environment.txt
             tmp/ci-device/smoke-report.json
             tmp/ci-device/knowledge-status-evidence.json
+            tmp/ci-device/knowledge-scope-evidence.json
+            tmp/ci-device/knowledge-scope-a-own.png
+            tmp/ci-device/knowledge-scope-a-own.json
+            tmp/ci-device/knowledge-scope-a-general.png
+            tmp/ci-device/knowledge-scope-a-general.json
+            tmp/ci-device/knowledge-scope-edited.png
+            tmp/ci-device/knowledge-scope-edited.json
+            tmp/ci-device/knowledge-scope-query-return.png
+            tmp/ci-device/knowledge-scope-query-return.json
+            tmp/ci-device/knowledge-scope-switched.png
+            tmp/ci-device/knowledge-scope-switched.json
+            tmp/ci-device/knowledge-scope-b-own.png
+            tmp/ci-device/knowledge-scope-b-own.json
+            tmp/ci-device/knowledge-scope-b-general.png
+            tmp/ci-device/knowledge-scope-b-general.json
+            tmp/ci-device/knowledge-scope-scope-return.png
+            tmp/ci-device/knowledge-scope-scope-return.json
+            tmp/ci-device/knowledge-scope-a-return-own.png
+            tmp/ci-device/knowledge-scope-a-return-own.json
+            tmp/ci-device/knowledge-scope-a-return-general.png
+            tmp/ci-device/knowledge-scope-a-return-general.json
+            tmp/ci-device/knowledge-scope-refreshed.png
+            tmp/ci-device/knowledge-scope-refreshed.json
             tmp/ci-device/knowledge-text-source.png
             tmp/ci-device/knowledge-text-source.json
             tmp/ci-device/knowledge-search-lexical.png
