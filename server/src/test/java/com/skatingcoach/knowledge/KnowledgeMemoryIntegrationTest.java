@@ -595,6 +595,11 @@ class KnowledgeMemoryIntegrationTest {
         var detail=knowledge.detail(alice,source.id());
         assertThat(detail.source().status()).isEqualTo("partial");assertThat(detail.blocks()).isNotEmpty();
         assertThat(detail.blocks().get(0).text()).contains("3S+3T");
+        assertThat(knowledge.unresolved(alice,null)).contains("training.txt：partial");
+        assertThat(knowledge.unresolved(bob,null)).isEmpty();
+        var context=contexts.build(alice,"training context",null,null);
+        assertThat(context.text()).contains("3S+3T training context","training.txt：partial","不能把部分内容视为完整规则");
         knowledge.delete(alice,source.id());
+        assertThat(knowledge.unresolved(alice,null)).doesNotContain("training.txt：partial");
     }
 }

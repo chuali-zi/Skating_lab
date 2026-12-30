@@ -106,6 +106,14 @@ private fun DocumentsSubTab(
     ) {
         // Top quick actions + search
         item {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("当前比赛：${state.draft.competition}", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("录入及搜索按当前比赛关联，通用资料也可检索。", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { showAddTextSheet = true },
@@ -139,14 +147,23 @@ private fun DocumentsSubTab(
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 trailingIcon = {
-                    IconButton(onClick = { if (query.isNotBlank()) vm.searchKnowledge(query) }, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = { vm.searchKnowledge(query) }, enabled = state.connected && state.busy == null && query.isNotBlank(), modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Search, "搜索资料")
                     }
                 },
             )
         }
 
-        state.searchResult?.let { result ->
+        state.searchResult?.takeIf { state.searchScope == state.draft.competition && state.submittedSearchQuery == query }?.let { result ->
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(if (result.mode == "lexical") "检索方式：关键词" else if (result.mode == "hybrid") "检索方式：混合检索" else "检索结果",
+                        style = MaterialTheme.typography.labelMedium)
+                    result.warnings.forEach { warning ->
+                        Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
             if (result.items.isEmpty()) {
                 item { Text("未找到匹配内容，可换关键词或补充资料。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
@@ -189,15 +206,17 @@ private fun DocumentsSubTab(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             StatusPill(
-                                text = friendlyStatusLabel(item.status),
+                                text = knowledgeStatusLabel(item),
                                 containerColor = if (item.status.lowercase() in setOf("ready", "available")) ext.validGreenSoft else ext.iceAccentSoft,
                                 contentColor = if (item.status.lowercase() in setOf("ready", "available")) ext.validGreen else ext.iceAccent,
                             )
                         }
+                        Text(knowledgeScopeLabel(item), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (item.status == "awaiting_visual") {
                                 TextButton(onClick = { onOpenVideoReview(item) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                                    Text("复核视频", style = MaterialTheme.typography.labelMedium)
+                                    Text("若为视频，复核", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                             TextButton(onClick = { vm.readKnowledge(item.id) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
@@ -278,6 +297,8 @@ private fun DocumentsSubTab(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("录入自定义规则或笔记", style = MaterialTheme.typography.headlineSmall)
+                Text("关联比赛：${state.draft.competition}。可直接填写零散说明，不需要固定格式。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },

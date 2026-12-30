@@ -76,7 +76,10 @@ public class CoachContextService {
         text.append("\n未解决事项：\n");
         if(mandatory.isEmpty())text.append("没有本场单独上传的完整规程，全部参赛条件仍需核对。\n");
         for(String warning:search.warnings())text.append(warning).append('\n');
-        for(String pending:knowledge.unresolved(actor,competitionKey))text.append("资料仍需处理：").append(pending).append('\n');
+        for(String pending:knowledge.unresolved(actor,competitionKey)) {
+            text.append("资料仍需处理：").append(pending).append('\n');
+            if(pending.endsWith("：partial"))text.append("可引用已提取文字，但版式、图片、表格及缺失条款尚未复核；不能把部分内容视为完整规则。\n");
+        }
         text.append("上传资料的结构化规则尚需核对；引用文件不等于已经机器验证合规。\n");
         return new CoachContext(initial[0],initial[1],initial[2],text.toString(),List.copyOf(evidence));
     }

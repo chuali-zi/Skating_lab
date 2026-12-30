@@ -393,7 +393,18 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(detail.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                        StatusPill(friendlyStatusLabel(detail.status), ext.iceAccentSoft, ext.iceAccent)
+                        StatusPill(knowledgeStatusLabel(detail.source), ext.iceAccentSoft, ext.iceAccent)
+                    }
+                }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(knowledgeScopeLabel(detail.source), style = MaterialTheme.typography.labelMedium)
+                        Text(knowledgeReviewMessage(detail.source), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { vm.readKnowledge(detail.source.id) }, enabled = state.busy == null && state.connected) {
+                            Text("刷新资料状态")
+                        }
+                        if (detail.blocks.isNotEmpty()) Text("已提取的资料文字", style = MaterialTheme.typography.titleSmall)
                     }
                 }
                 items(detail.blocks, key = { it.id }) { block ->
@@ -402,19 +413,6 @@ private fun ScopedCoachApp(vm: CoachViewModel, state: CoachUiState) {
                             Text(block.locator, style = MaterialTheme.typography.labelMedium, color = ext.iceAccent)
                         }
                         Text(block.text, style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
-                if (detail.blocks.isEmpty()) {
-                    item {
-                        Text(
-                            when (detail.status.lowercase()) {
-                                "awaiting_visual" -> "文件已保存。可前往「视频观察」授权采样复核。"
-                                "failed" -> "资料处理未完成，可稍后刷新重试。"
-                                else -> "资料正在解析中，稍后刷新可查看原文。"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
                 item { Spacer(Modifier.height(16.dp)) }

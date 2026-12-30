@@ -1667,6 +1667,106 @@ try {
     },null,2));
   });
 
+  await check('native materials distinguish retrieved text from incomplete or unreadable evidence',async()=>{
+    const before=await api('/plans');
+    const initialKnowledge=await api('/knowledge');
+    const marker='RuleMemo'+Date.now();
+    const title=marker+'Text';
+    const freeText=marker+':3S+2T-review';
+    await ui.tap('资料');
+    await ui.tap('我的资料');
+    await ui.waitFor('当前比赛：');
+    await ui.tap('录入规则/笔记');
+    await ui.waitFor('录入自定义规则或笔记');
+    await ui.waitFor('不需要固定格式');
+    await ui.fill(0,2,title);
+    await ui.fill(1,2,freeText);
+    await ui.tap('提交资料');
+    await ui.waitFor('录入规则/笔记');
+    await ui.scrollTo(title);
+    async function waitSource(id, status){
+      const deadline=Date.now()+60000;
+      do{
+        const detail=await api('/knowledge/'+id);
+        if(detail.source.status===status)return detail;
+        if(detail.source.status==='failed')assert.fail('Knowledge worker failed: '+detail.source.errorCode);
+        await sleep(600);
+      }while(Date.now()<deadline);
+      assert.fail('Source not processed as '+status);
+    }
+    let textSource;
+    for(let i=0;i<30&&!textSource;i++){
+      textSource=(await api('/knowledge')).items.find(item=>item.title===title);
+      if(!textSource)await sleep(300);
+    }
+    assert(textSource,'Free-form material was not stored by the app');
+    const textDetail=await waitSource(textSource.id,'ready');
+    assert.equal(textDetail.source.sourceKind,'private_rule');
+    assert(textDetail.source.competitionKey);
+    assert.equal(textDetail.blocks.map(b=>b.text).join(''),freeText);
+    await ui.tap(title);
+    await ui.waitFor('未自动替换计分规则');
+    await ui.scrollTo(freeText);
+    await ui.capture('knowledge-text-source');
+    ui.adb('shell','input','keyevent','KEYCODE_BACK');
+    await ui.waitFor('录入规则/笔记');
+    // Seed real uploaded bytes via the isolated test backend, not fabricated states.
+    // The worker's real text parser and visual deferral determine their statuses.
+    async function upload(name,content,mime,filename){
+      const form=new FormData();
+      form.append('title',name);
+      form.append('requestId',testName+'-'+name);
+      form.append('file',new Blob([content],{type:mime}),filename);
+      const response=await fetch(apiBase+'/knowledge/upload',{method:'POST',headers:{Authorization:'Bearer '+token},body:form});
+      assert(response.ok,'Upload fixture HTTP '+response.status);
+      return response.json();
+    }
+    const partialTitle=marker+'Partial', visualTitle=marker+'Image';
+    const partialText=marker+'Fragment: event exception needs review';
+    const fragment=await upload(partialTitle,partialText,'text/plain','fragment.txt');
+    const image=await upload(visualTitle,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAIklEQVR4nGP8//8/AzUAE1VMGTVo1KBRg0YNGjVo1CCKAAAZ0QMtxqFhfwAAAABJRU5ErkJggg==','base64'),'image/png','sample.png');
+    const partial=await waitSource(fragment.id,'partial');
+    const visual=await waitSource(image.id,'awaiting_visual');
+    assert.equal(partial.source.errorCode,'LAYOUT_REVIEW_REQUIRED');
+    assert(partial.blocks.some(b=>b.text.includes(partialText)));
+    assert.equal(visual.source.errorCode,'VISUAL_PROVIDER_REQUIRED');
+    assert.equal(visual.blocks.length,0);
+    await ui.tap('刷新');
+    await ui.waitFor(visualTitle);
+    await ui.fill(0,1,marker+'Fragment');
+    await ui.tap('搜索资料');
+    await ui.waitFor('检索方式：关键词');
+    await ui.waitFor('尚未配置 Embedding');
+    await ui.waitFor(partialTitle);
+    await ui.capture('knowledge-search-lexical');
+    const result=await api('/knowledge/search?'+new URLSearchParams({q:marker+'Fragment',competitionKey:textSource.competitionKey}));
+    assert.equal(result.mode,'lexical');
+    assert(result.items.some(hit=>hit.sourceId===fragment.id&&hit.text.includes(partialText)));
+    assert(!result.items.some(hit=>hit.sourceId===image.id));
+    await ui.tap(partialTitle);
+    await ui.waitFor('部分文字可检索');
+    await ui.waitFor('仍需复核');
+    await ui.scrollTo(partialText);
+    await ui.capture('knowledge-partial-source');
+    ui.adb('shell','input','keyevent','KEYCODE_BACK');
+    await ui.waitFor('录入规则/笔记');
+    await ui.scrollTo(visualTitle);
+    await ui.tap(visualTitle);
+    await ui.waitFor('待识别复核');
+    await ui.waitFor('暂未提取到可靠文字');
+    await ui.tap('刷新资料状态');
+    await ui.waitFor('暂未提取到可靠文字');
+    await ui.capture('knowledge-visual-source');
+    ui.adb('shell','input','keyevent','KEYCODE_BACK');
+    const currentKnowledge=await api('/knowledge');
+    assert(currentKnowledge.items.some(s=>s.id===textSource.id&&s.status==='ready'));
+    assert(currentKnowledge.items.some(s=>s.id===fragment.id&&s.status==='partial'));
+    assert(currentKnowledge.items.some(s=>s.id===image.id&&s.status==='awaiting_visual'));
+    assert(initialKnowledge.items.every(s=>currentKnowledge.items.some(c=>c.id===s.id)));
+    assert.deepEqual(await api('/plans'),before,'Materials retrieval must not change saved layouts or rule snapshots');
+    await writeFile(path.join(artifactDir,'knowledge-status-evidence.json'),JSON.stringify({textDetail,partial,visual,result,cloudPlansUnchanged:true},null,2));
+  });
+
 } catch(error) { console.error(error.stack); process.exitCode=1; }
 finally {
   report.finishedAt=new Date().toISOString();

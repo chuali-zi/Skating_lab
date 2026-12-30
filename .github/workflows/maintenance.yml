@@ -99,7 +99,7 @@ jobs:
     needs: [server, android]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/skating-coach-dec-maintenance'
     runs-on: ubuntu-24.04
-    timeout-minutes: 72
+    timeout-minutes: 80
     concurrency:
       group: skating-device-${{ github.ref }}
       cancel-in-progress: true
@@ -149,6 +149,15 @@ jobs:
           path: |
             tmp/ci-device/environment.txt
             tmp/ci-device/smoke-report.json
+            tmp/ci-device/knowledge-status-evidence.json
+            tmp/ci-device/knowledge-text-source.png
+            tmp/ci-device/knowledge-text-source.json
+            tmp/ci-device/knowledge-search-lexical.png
+            tmp/ci-device/knowledge-search-lexical.json
+            tmp/ci-device/knowledge-partial-source.png
+            tmp/ci-device/knowledge-partial-source.json
+            tmp/ci-device/knowledge-visual-source.png
+            tmp/ci-device/knowledge-visual-source.json
             tmp/ci-device/default-recovery-evidence.json
             tmp/ci-device/default-recovery-highest.png
             tmp/ci-device/default-recovery-highest.json

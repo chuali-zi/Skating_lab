@@ -156,7 +156,7 @@ public class KnowledgeService {
              """+COMPETITION_FILTER+" order by b.ordinal",KnowledgeService::mapEvidence,block,competitionKey(competition)));
     }
     public List<String> unresolved(CurrentActor actor,String competition) {
-        return tenant.read(actor,()->jdbc.query("select title,status from knowledge_source s where status in ('queued','processing','awaiting_visual','failed') and "+COMPETITION_FILTER,
+        return tenant.read(actor,()->jdbc.query("select title,status from knowledge_source s where status in ('queued','processing','awaiting_visual','failed','partial') and "+COMPETITION_FILTER,
                 (r,n)->r.getString("title")+"："+r.getString("status"),competitionKey(competition)));
     }
     void replaceBlocks(UUID source,List<ParsedPart> parts) {

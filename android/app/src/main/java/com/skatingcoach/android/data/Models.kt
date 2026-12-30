@@ -331,6 +331,7 @@ data class KnowledgeItem(
     val revision: Long = 1,
     val sourceUrl: String? = null,
     val createdAt: String = "",
+    val competitionKey: String? = null,
 )
 
 @Serializable

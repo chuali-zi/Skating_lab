@@ -101,6 +101,8 @@ data class CoachUiState(
     val professionalSources: List<ProfessionalSource> = emptyList(),
     val knowledgeDetail: KnowledgeDetail? = null,
     val searchResult: SearchResult? = null,
+    val searchScope: String? = null,
+    val submittedSearchQuery: String? = null,
     val explanation: String = "",
     val candidates: List<Candidate> = emptyList(),
     val selectedCandidateId: String? = null,
@@ -2130,10 +2132,11 @@ class CoachViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchKnowledge(query: String) = operation("正在搜索资料") {
+        val scope = state.value.draft.competition
         val result = requireApi().get<SearchResult>(
-            "/api/v1/knowledge/search?q=${Uri.encode(query)}&competitionKey=${Uri.encode(state.value.draft.competition)}"
+            "/api/v1/knowledge/search?q=${Uri.encode(query)}&competitionKey=${Uri.encode(scope)}"
         )
-        mutableState.update { it.copy(searchResult = result) }
+        mutableState.update { it.copy(searchResult = result, searchScope = scope, submittedSearchQuery = query) }
     }
 
     private fun requireApi(): CoachApi = api ?: error("请先连接服务；当前输入已保存在本地草稿中。")
